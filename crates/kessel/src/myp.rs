@@ -1,0 +1,179 @@
+//! MYP archives (.tor): a 40-byte header, then a linked list of file tables, each a 12-byte header
+//! and 34-byte entries. The header's u32 at byte 28, which FR-KESSEL-028 records as the number of
+//! file tables, is not the length of the list in 67 of the live install's 101 archives, so the
+//! list is followed to its end and not bounded by it. An entry's bytes start at its position plus its header size and run for
+//! its packed size; flag 0 is stored, flag 1 is Zstandard when the bytes start with the zstd magic
+//! and zlib only when they do not.
+
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{Read as _, Seek as _, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use crate::Error;
+
+/// The zstd frame magic, 28 B5 2F FD.
+pub(crate) const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+/// The most packed bytes the first block of a zstd frame can take: its frame header (at most 18
+/// bytes), its block header (3) and a block of at most 128 KB.
+const FIRST_BLOCK: u64 = 128 * 1024 + 32;
+
+/// One archive: its file name, what its header gives, and its entries.
+pub(crate) struct Archive {
+    pub(crate) name: String,
+    pub(crate) file_tables: u32,
+    pub(crate) file_count: u32,
+    pub(crate) entries: Vec<Entry>,
+    file: File,
+    path: PathBuf,
+}
+
+/// One file entry of an archive's file tables.
+#[derive(Debug, Clone)]
+pub(crate) struct Entry {
+    pub(crate) position: u64,
+    pub(crate) header_size: u32,
+    pub(crate) packed_size: u32,
+    pub(crate) size: u32,
+    pub(crate) key: u64,
+    pub(crate) crc32: u32,
+    pub(crate) compression: u16,
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+fn u64_at(b: &[u8], at: usize) -> u64 {
+    let mut eight = [0; 8];
+    eight.copy_from_slice(&b[at..at + 8]);
+    u64::from_le_bytes(eight)
+}
+
+impl Archive {
+    /// Reads the header and every file table of the archive at `path`; an entry at position 0 is
+    /// an empty slot and is not an entry.
+    pub(crate) fn open(path: &Path) -> Result<Self, Error> {
+        let io = |source| Error::Io {
+            path: path.to_owned(),
+            source,
+        };
+        let mut file = File::open(path).map_err(io)?;
+        let mut header = [0; 40];
+        file.read_exact(&mut header).map_err(io)?;
+        if &header[..3] != b"MYP" {
+            return Err(Error::Archive(path.to_owned(), "no MYP magic".to_owned()));
+        }
+        let mut table = u64_at(&header, 12);
+        let (file_count, file_tables) = (u32_at(&header, 24), u32_at(&header, 28));
+        let mut entries = Vec::new();
+        let mut seen = HashSet::new();
+        while table != 0 {
+            if !seen.insert(table) {
+                return Err(Error::Archive(
+                    path.to_owned(),
+                    format!("the file table list returns to {table}"),
+                ));
+            }
+            file.seek(SeekFrom::Start(table)).map_err(io)?;
+            let mut head = [0; 12];
+            file.read_exact(&mut head).map_err(io)?;
+            let count = usize::try_from(u32_at(&head, 0)).unwrap_or(usize::MAX);
+            let mut slots = vec![0; count.saturating_mul(34)];
+            file.read_exact(&mut slots).map_err(io)?;
+            entries.extend(slots.as_chunks::<34>().0.iter().filter_map(|e| {
+                let position = u64_at(e, 0);
+                (position != 0).then(|| Entry {
+                    position,
+                    header_size: u32_at(e, 8),
+                    packed_size: u32_at(e, 12),
+                    size: u32_at(e, 16),
+                    key: u64_at(e, 20),
+                    crc32: u32_at(e, 28),
+                    compression: u16::from_le_bytes([e[32], e[33]]),
+                })
+            }));
+            table = u64_at(&head, 4);
+        }
+        Ok(Self {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            file_tables,
+            file_count,
+            entries,
+            file,
+            path: path.to_owned(),
+        })
+    }
+
+    /// Up to `n` packed bytes of `entry`.
+    fn packed(&mut self, entry: &Entry, n: u64) -> Result<Vec<u8>, Error> {
+        let io = |source| Error::Io {
+            path: self.path.clone(),
+            source,
+        };
+        let at = entry.position + u64::from(entry.header_size);
+        self.file.seek(SeekFrom::Start(at)).map_err(io)?;
+        let mut packed = Vec::new();
+        (&mut self.file)
+            .take(n.min(u64::from(entry.packed_size)))
+            .read_to_end(&mut packed)
+            .map_err(io)?;
+        Ok(packed)
+    }
+
+    /// The bytes of `entry`, decompressed.
+    pub(crate) fn read(&mut self, entry: &Entry) -> Result<Vec<u8>, Error> {
+        let packed = self.packed(entry, u64::MAX)?;
+        decompress(entry, &packed).map_err(|e| self.entry_error(entry, &e))
+    }
+
+    /// The first four bytes of `entry`, decompressed, or fewer when the entry is shorter. A zstd
+    /// entry decodes only its first block.
+    pub(crate) fn head(&mut self, entry: &Entry) -> Result<Vec<u8>, Error> {
+        let packed = self.packed(entry, FIRST_BLOCK)?;
+        let mut head = Vec::with_capacity(4);
+        let read = match (entry.compression, packed.starts_with(&ZSTD_MAGIC)) {
+            (0, _) => {
+                head.extend(packed.iter().take(4));
+                Ok(())
+            }
+            (1, true) => zstd::stream::read::Decoder::with_buffer(packed.as_slice())
+                .and_then(|d| d.take(4).read_to_end(&mut head).map(drop)),
+            (1, false) => flate2::read::ZlibDecoder::new(packed.as_slice())
+                .take(4)
+                .read_to_end(&mut head)
+                .map(drop),
+            (flag, _) => return Err(self.entry_error(entry, &format!("compression flag {flag}"))),
+        };
+        read.map_err(|e| self.entry_error(entry, &e))?;
+        Ok(head)
+    }
+
+    fn entry_error(&self, entry: &Entry, why: &dyn std::fmt::Display) -> Error {
+        Error::Archive(
+            self.path.clone(),
+            format!("entry {:016x}: {why}", entry.key),
+        )
+    }
+}
+
+/// `packed` as `entry`'s compression flag says: 0 stored; 1 Zstandard when the bytes start with
+/// the zstd magic, else zlib.
+fn decompress(entry: &Entry, packed: &[u8]) -> Result<Vec<u8>, String> {
+    match (entry.compression, packed.starts_with(&ZSTD_MAGIC)) {
+        (0, _) => Ok(packed.to_vec()),
+        (1, true) => zstd::decode_all(packed).map_err(|e| format!("zstd: {e}")),
+        (1, false) => {
+            let mut out = Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0));
+            flate2::read::ZlibDecoder::new(packed)
+                .read_to_end(&mut out)
+                .map_err(|e| format!("zlib: {e}"))?;
+            Ok(out)
+        }
+        (flag, _) => Err(format!("compression flag {flag}")),
+    }
+}
