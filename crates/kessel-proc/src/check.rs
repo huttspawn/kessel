@@ -2,9 +2,10 @@
 //! branch's previous build, as `spice_check` rows. It reads spice through a read-only connection
 //! of its own; rannoch's built-in store only writes the rows it gives.
 
+use std::collections::HashSet;
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Map, Value, json};
 
 use crate::{gives, lookup3, row};
@@ -115,18 +116,20 @@ impl Check<'_> {
             "SELECT DISTINCT bucket_name FROM spice_bucket_listed WHERE pbck IN {UNITS} \
              ORDER BY bucket_name"
         ))?;
-        let mut read = self.conn.prepare(
-            "SELECT EXISTS (SELECT 1 FROM spice_file f JOIN spice_unit_in u ON u.file = f.content \
-             WHERE f.build = ?1 AND f.key = ?2)",
-        )?;
-        let mut missing = Vec::new();
-        for name in &listed {
-            let key = lookup3(&format!("{BUCKETS}{name}")).cast_signed();
-            if !read.query_row(params![self.build, key], |r| r.get::<_, bool>(0))? {
-                missing.push(name.clone());
-            }
-        }
-        drop(read);
+        // The keys of the build's files that hold units, read in one pass: spice_file's key comes
+        // after its archive in the primary key, so a lookup per bucket would scan the build's files.
+        let read: HashSet<i64> = self
+            .column::<i64>(
+                "SELECT DISTINCT f.key FROM spice_file f WHERE f.build = ?1 \
+                 AND EXISTS (SELECT 1 FROM spice_unit_in u WHERE u.file = f.content)",
+            )?
+            .into_iter()
+            .collect();
+        let missing: Vec<String> = listed
+            .iter()
+            .filter(|name| !read.contains(&lookup3(&format!("{BUCKETS}{name}")).cast_signed()))
+            .cloned()
+            .collect();
         let expected = i64::try_from(listed.len()).unwrap_or(i64::MAX);
         self.all_and_missing("buckets", expected, &missing);
         Ok(())
@@ -201,9 +204,10 @@ impl Check<'_> {
             "(SELECT value FROM spice_fact WHERE tree IN {trees} AND value IS NOT NULL \
              UNION SELECT key FROM spice_fact WHERE tree IN {trees} AND key IS NOT NULL)"
         );
+        // Non-correlated, so SQLite builds the build's GUIDs once: spice_object.guid has no index.
         let guid = format!(
-            "SELECT count(*), coalesce(sum(EXISTS (SELECT 1 FROM spice_object o \
-             WHERE o.guid = v.int AND o.content IN {UNITS})), 0) \
+            "SELECT count(*), coalesce(sum(v.int IN (SELECT guid FROM spice_object \
+             WHERE content IN {UNITS} AND guid IS NOT NULL)), 0) \
              FROM spice_value v WHERE v.value IN {held} AND v.tag = 1 \
              AND ((v.int >> 48) & 65535) = 57344"
         );
