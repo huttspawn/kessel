@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kessel-proc", "crates/kessel-spice"]
+members = ["crates/kessel", "crates/kessel-proc", "crates/kessel-spice"]
 
 [workspace.package]
 edition = "2024"
