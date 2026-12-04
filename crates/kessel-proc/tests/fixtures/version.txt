@@ -1,0 +1,10 @@
+apesVersion=3106.1.2
+codeBranch=launch_ep
+codeChangelist=1078953
+defsChangelist=1078953
+byfBranch=launch_ep
+byfChangelist=10936218
+assetBranch=launch_ep
+assetChangelist=10327132
+dbVersion=20261107163121
+compatibleClient=3106.1.2

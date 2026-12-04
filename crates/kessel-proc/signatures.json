@@ -1,0 +1,17 @@
+[
+  { "action": "read_header", "takes": { "content": "string" },
+    "gives": { "spice_object": "any", "spice_object_class": "list<string>" } },
+  { "action": "read_prot", "takes": { "content": "string" },
+    "gives": { "spice_object": "any" } },
+  { "action": "read_stb", "takes": { "content": "string", "path": "string" },
+    "gives": { "spice_stb": "any", "spice_string": "list<string>" } },
+  { "action": "read_client_gom", "takes": { "content": "string" },
+    "gives": { "spice_gom_type": "list<string>", "spice_gom_field_of": "list<string>",
+      "spice_gom_member": "list<string>" } },
+  { "action": "read_pinf", "takes": { "content": "string" },
+    "gives": { "spice_prototype": "list<string>" } },
+  { "action": "read_pbck", "takes": { "content": "string" },
+    "gives": { "spice_bucket_listed": "list<string>" } },
+  { "action": "read_version", "takes": { "content": "string" },
+    "gives": { "apes_version": "string", "code_changelist": "number", "db_version": "number" } }
+]

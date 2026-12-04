@@ -71,4 +71,36 @@ impl ByteStore {
         fs::rename(&partial, &path).map_err(io(&path))?;
         Ok(hash)
     }
+
+    /// The bytes the store holds under `hash` (lowercase hex sha256), decompressed.
+    ///
+    /// # Errors
+    /// [`Error::Io`] when the store holds no file for `hash` or its file cannot be read or
+    /// decompressed.
+    pub fn get(&self, hash: &str) -> Result<Vec<u8>, Error> {
+        let path = self.path(hash);
+        let io = |source| Error::Io {
+            path: path.clone(),
+            source,
+        };
+        let compressed = fs::read(&path).map_err(io)?;
+        zstd::decode_all(compressed.as_slice()).map_err(io)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::ByteStore;
+
+    #[test]
+    fn get_gives_back_the_bytes_put_stored() {
+        let root =
+            std::env::temp_dir().join(format!("kessel-byte-store-get-{}", std::process::id()));
+        let store = ByteStore::new(&root);
+        let hash = store.put(b"cnv.test.alex.taxi").unwrap();
+        assert_eq!(store.get(&hash).unwrap(), b"cnv.test.alex.taxi");
+        assert!(store.get(&"0".repeat(64)).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
