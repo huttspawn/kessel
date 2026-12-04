@@ -1,0 +1,21 @@
+[package]
+name = "kessel-spice"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sha2 = "0.10"
+thiserror = "2"
+zstd = "0.13"
+
+[dev-dependencies]
+migratr = "0.3"
+rstest = "0.26"
+rstest-bdd = "0.6"
+rstest-bdd-macros = "0.6"
+rusqlite = { version = "0.41", features = ["bundled"] }
+
+[lints]
+workspace = true

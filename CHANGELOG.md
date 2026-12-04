@@ -7,6 +7,10 @@ Versions follow [Cargo semver](https://doc.rust-lang.org/cargo/reference/semver.
 
 ## [Unreleased]
 
+### Added
+
+- **kessel-spice: the spice tables and the byte store (#434)** -- the rebuild's first crate and the cargo workspace. One migratr migration creates spice's 20 tables (builds and files, units, objects, trees as nodes and facts, values, string tables, the client's registers and schema, labels, checks), exposed as `MIGRATIONS_DIR` for the app's build. `ByteStore` keeps each unit's raw bytes once, by sha256, zstd-compressed at `<root>/<first two hex>/<sha256>.zst`, outside SQLite. Scenarios for FR-KESSEL-027, 033 and 040.
+
 ### Removed
 
 - **The repository restarts empty (#432)** -- the extractor, its discovery tools, toys and docs leave the tree for the three-store rebuild (spice, ryll, glitterstim). The previous tree is kept whole on the `oracle` branch, and code returns only as the new design asks for it. The entries below describe that previous tree.
