@@ -87,6 +87,20 @@ Feature: Every GOM object is recorded with its header facts, its mixed-in classe
     When read_header reads it
     Then spice_object_class holds 0x8000000967453DBA
 
+  @criterion-01a24289-b6e3-7183-9a0f-f9e6170e80db
+  # crate: kessel-proc
+  Scenario: A decode run is recorded
+    Given an object unit
+    When it is decoded
+    Then spice_decode holds a row for that unit and decoder with its status and the number of values read
+
+  @criterion-01a24289-b6e3-7183-9a0f-f9f8c745b480
+  # crate: kessel-proc
+  Scenario: A failed decode run is recorded with its error
+    Given an object unit whose field stream cannot be decoded
+    When it is decoded
+    Then spice_decode holds a row for that unit and decoder with a failed status and its error
+
   @criterion-01a2428e-7722-7f51-a98a-48b9d8842fe8
   # crate: kessel-proc
   Scenario: A described object's layout is recorded

@@ -1,17 +1,22 @@
 //! Kessel's processors: the rannoch actions spice's flows call.
 //!
-//! Each reader is a function over a unit's bytes, and its action reads those bytes from the byte
-//! store by the unit's content hash (the `content` field it takes). A reader gives a row as an
-//! object whose fields are its table's columns, and the rows a unit fans out into as a list of
-//! such objects, each named after its table; `read_version` gives its three values as fields.
-//! Numbers above `i64::MAX` (GUIDs, class ids) are given as their bits in an i64, as spice stores
-//! them.
+//! Each reader and `decode_stream` is a function over a unit's bytes, and its action reads those
+//! bytes from the byte store by the unit's content hash (the `content` field it takes). A reader
+//! gives a row as an object whose fields are its table's columns, and the rows a unit fans out
+//! into as a list of such objects, each named after its table; `read_version` gives its three
+//! values as fields. `unpack` gives a fanned-out row's fields as values a `store` step can read,
+//! and `check` reads spice through a read-only connection of its own. Numbers above `i64::MAX`
+//! (GUIDs, class ids) are given as their bits in an i64, as spice stores them.
 
+mod check;
 mod client_gom;
+mod decode;
+mod lookup3;
 mod object;
 mod registers;
 mod stb;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kessel_spice::ByteStore;
@@ -21,13 +26,22 @@ use serde_json::{Map, Value};
 /// Every action's signature, a JSON array of rannoch `Sig`s; the app's build gathers it.
 pub const SIGNATURES: &str = include_str!("../signatures.json");
 
-/// The crate's actions, one per signature, each reading units' bytes from `store`.
+pub use lookup3::lookup3;
+
+/// The crate's actions, one per signature: the readers and `decode_stream` read units' bytes from
+/// `store`, and `check` reads the spice database at `spice`.
 #[must_use]
-pub fn actions(store: &ByteStore) -> Vec<Arc<dyn Action>> {
+pub fn actions(store: &ByteStore, spice: &Path) -> Vec<Arc<dyn Action>> {
     let sigs: Vec<Sig> = serde_json::from_str(SIGNATURES).unwrap_or_default();
     sigs.into_iter()
         .filter_map(|sig| {
             let read: Read = match sig.action.as_str() {
+                "unpack" => return Some(Arc::new(Unpack(sig)) as Arc<dyn Action>),
+                "check" => {
+                    let spice = spice.to_owned();
+                    return Some(Arc::new(Check { sig, spice }) as Arc<dyn Action>);
+                }
+                "decode_stream" => decode::decode_stream,
                 "read_header" => object::read_header,
                 "read_prot" => object::read_prot,
                 "read_stb" => stb::read_stb,
@@ -77,6 +91,39 @@ impl Action for Reader {
         let content = content.ok_or_else(|| format!("{}: no content", self.sig.action))?;
         let bytes = self.store.get(content).map_err(|e| e.to_string())?;
         (self.read)(&bytes, input).map_err(|e| format!("{} {content}: {e}", self.sig.action))
+    }
+}
+
+/// `unpack`: the fields of the object its input holds in `row`, as its output.
+struct Unpack(Sig);
+
+impl Action for Unpack {
+    fn sig(&self) -> &Sig {
+        &self.0
+    }
+
+    fn run(&self, _: &Value, input: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+        input
+            .get("row")
+            .and_then(Value::as_object)
+            .cloned()
+            .ok_or_else(|| "unpack: row is not an object".to_owned())
+    }
+}
+
+/// `check`: the build's `spice_check` rows, read from the spice database at `spice`.
+struct Check {
+    sig: Sig,
+    spice: PathBuf,
+}
+
+impl Action for Check {
+    fn sig(&self) -> &Sig {
+        &self.sig
+    }
+
+    fn run(&self, _: &Value, input: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+        check::check(&self.spice, input)
     }
 }
 
@@ -163,8 +210,24 @@ mod tests {
     fn every_signature_has_its_action() {
         let store = ByteStore::new("unused");
         let sigs: Vec<Sig> = serde_json::from_str(SIGNATURES).unwrap();
-        assert_eq!(actions(&store).len(), sigs.len());
-        assert_eq!(sigs.len(), 7);
+        assert_eq!(actions(&store, Path::new("unused")).len(), sigs.len());
+        assert_eq!(sigs.len(), 10);
+    }
+
+    #[test]
+    fn unpack_gives_the_fields_of_its_row() {
+        let unpack =
+            Unpack(serde_json::from_value(serde_json::json!({ "action": "unpack" })).unwrap());
+        let row = serde_json::json!({ "content": "c", "guid": 7 });
+        let out = unpack
+            .run(&Value::Null, &gives([("row", row.clone())]))
+            .unwrap();
+        assert_eq!(Value::Object(out), row);
+        assert!(
+            unpack
+                .run(&Value::Null, &gives([("row", Value::Null)]))
+                .is_err()
+        );
     }
 
     #[test]

@@ -1,17 +1,23 @@
-//! Runs kessel-proc's scenarios from `tests/features/`: FR-KESSEL-031's objects, FR-KESSEL-034's
-//! string tables, FR-KESSEL-035's client.gom and FR-KESSEL-036's registers.
+//! Runs kessel-proc's scenarios from `tests/features/`: FR-KESSEL-031's objects and decode runs,
+//! FR-KESSEL-032's trees, FR-KESSEL-033's string refs, FR-KESSEL-034's string tables,
+//! FR-KESSEL-035's client.gom, FR-KESSEL-036's registers, FR-KESSEL-038's check and
+//! FR-KESSEL-039's unpack and object flow.
 //!
-//! Each scenario writes its unit's bytes to a byte store and sends the unit's event through a
-//! rannoch Processor running the crate's actions over test flows; each row reaches a flow of its
-//! own, `unpack.store`, as spice's real flows (#438) will run them. `unpack` here is a stand-in
-//! for kessel-proc's own (#436). The rows are then read back from the store.
+//! Each scenario writes its units' bytes to a byte store and sends their events through a rannoch
+//! Processor running the crate's actions over test flows; each fanned-out row reaches a flow of
+//! its own, `unpack.store`, as spice's real flows (#438) will run them. The rows are then read back
+//! from the store. The check's scenarios set their builds up from rows the test writes (decided by
+//! kessel on #436, 2026-12-04).
 //!
 //! The fixtures in `tests/fixtures/` were cut from the live install (~/swtor/Assets, version.txt
 //! 3106.1.2 / 1078953 / 20261107163121) on 2026-12-04:
 //! - `*.obj`: one bucket object each, from its header to its payload's end:
 //!   `abl.sith_warrior.ravage` (125.bkt), `itmRatingTablePrototype` (351.bkt), `emt.cold` (82.bkt,
 //!   decimal-guid), `phs.all` (354.bkt, described), `pth.space_combat.m06` (7.bkt, an empty
-//!   stream), and the Republic fleet lobby `vendor_guild_registrar` (158.bkt, one glommed class id).
+//!   stream), the Republic fleet lobby `vendor_guild_registrar` (158.bkt, one glommed class id),
+//!   `lgcVentures_Prototype` (408.bkt, tuples), `itmBudgetedAttributesPrototype` (24.bkt, the
+//!   singleton of 3,780,778 stream bytes) and `npc.blueprints.creature.cat.krakjya_a01.strong`
+//!   (`npc.krakjya_a01.strong.obj`, a locTextRetrieverMap string ref and a list).
 //! - `conversation.node`: the install's smallest prototype, 16141005784235985217.node.
 //! - `version.txt`, `buckets.info`, `mount.stb`, `title.stb` and `darth_malgus.stb`
 //!   (cnv/location/flashpoint/shared/ilum/multi): whole files.
@@ -20,33 +26,50 @@
 //! - `prototypes.info`: its header, the first three records of each flag, and D3; the count
 //!   keeps its CA form, set to the nine records.
 //! - `client.gom`: 'DBLB' and version, the first instance, enum, field, association and class
-//!   (with up to six property refs) records with their padding, and the zero length.
+//!   (with up to six property refs) records, and the first field record declaring tag 0x05, with
+//!   their padding, in file order, and the zero length.
+//!
+//! No object of the live install holds a tag 0x11 timer (all 715,742 bucket objects and 10,752
+//! conversations decoded, and the 747,155 of the 8.0 PTS), so the timer scenarios read synthetic
+//! bytes in the layout claim 31 of 01a1c428 gives.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use kessel_spice::ByteStore;
 use rannoch_core::{Config, Event, Rannoch, Status};
 use rannoch_events::Events;
-use rannoch_processor::{Action, FlowDoc, Processor, Sig, check};
+use rannoch_processor::{FlowDoc, Processor, Sig, check};
 use rannoch_queue::{Queue, Settings};
 use rstest_bdd_macros::{given, scenarios, then, when};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// What a scenario holds between its steps.
 #[derive(Default)]
 struct World {
-    /// The unit's bytes and, for a string table, its path.
+    /// The unit's bytes and, for a string table, its path; for a unit decoded, its kind.
     unit: Vec<u8>,
     path: String,
-    /// The store the unit's rows were written to.
-    db: Option<Connection>,
+    kind: String,
+    /// Further units a scenario decodes beside `unit`.
+    others: Vec<Vec<u8>>,
+    /// The spice a scenario's units were loaded into.
+    spice: Option<Spice>,
+    /// Rows counted before a second load.
+    before: Option<Vec<Value>>,
+    /// `decode_stream`'s output, when a scenario calls it outside a flow.
+    decoded: Option<Map<String, Value>>,
+    /// The value a number scenario expects, and the build a check scenario checks.
+    expected: Option<i64>,
+    build: String,
 }
 
 #[rstest::fixture]
@@ -121,6 +144,8 @@ const TABLES: &[(u16, &str, &[&str])] = &[
             "parent1",
             "parent2",
             "declared_tag",
+            "default",
+            "enum_type",
         ],
     ),
     (
@@ -135,9 +160,40 @@ const TABLES: &[(u16, &str, &[&str])] = &[
         "spice_bucket_listed",
         &["pbck", "position", "bucket_name"],
     ),
+    (
+        30,
+        "spice_decode",
+        &["content", "decoder", "status", "error", "values_read"],
+    ),
+    (
+        31,
+        "spice_node",
+        &["tree", "node", "parent", "tag", "class_id"],
+    ),
+    (
+        32,
+        "spice_fact",
+        &["tree", "node", "slot", "field", "value", "key", "child"],
+    ),
+    (
+        33,
+        "spice_value",
+        &["value", "tag", "int", "real", "text", "x", "y", "z"],
+    ),
+    (
+        34,
+        "spice_check",
+        &["build", "check", "subject", "expected", "found", "missing"],
+    ),
 ];
 
-/// A step that calls `action`, sending its row to `to` and each item of each list to its flow.
+/// The `ty` of `table`'s row flow.
+fn to(table: &str) -> u16 {
+    TABLES.iter().find(|t| t.1 == table).unwrap().0
+}
+
+/// A step that calls `action`, sending its row to its table's flow and each item of each list to
+/// its own.
 fn reader(
     name: &str,
     ty: u16,
@@ -146,38 +202,43 @@ fn reader(
     row: Option<&str>,
     lists: &[&str],
 ) -> Value {
-    let to = |table: &str| TABLES.iter().find(|t| t.1 == table).unwrap().0;
     let mut steps = vec![json!({ "do": action })];
     if let Some(table) = row {
         steps[0]["next"] = json!({ "ty": to(table), "shape": { "row": format!("${table}") } });
     }
-    for list in lists {
-        steps.push(json!({ "do": "emit",
-            "next": { "ty": to(list), "each": list, "shape": { "row": "$item" } } }));
-    }
+    steps.extend(lists.iter().map(|list| each(list)));
     json!({ "name": name, "ty": ty, "takes": takes.clone(), "steps": steps })
+}
+
+/// A step that fans each item of `list` out to its table's flow.
+fn each(list: &str) -> Value {
+    json!({ "do": "emit", "next": { "ty": to(list), "each": list, "shape": { "row": "$item" } } })
+}
+
+/// A flow that reads a unit with `read` and decodes it with `decode_stream`: the object's row is
+/// stored with its tree, and the unit's row, decode run and tree rows after it.
+fn decoding(name: &str, ty: u16, read: &str, lists: &[&str]) -> Value {
+    let mut steps = vec![json!({ "do": format!("{read}.decode_stream"),
+        "next": { "ty": to("spice_object"),
+            "shape": { "row": "$spice_object", "tree": "$tree" } } })];
+    steps.extend(lists.iter().map(|list| each(list)));
+    steps.push(json!({ "do": "emit",
+        "next": { "ty": to("spice_decode"), "shape": { "row": "$spice_decode" } } }));
+    steps.extend(["spice_node", "spice_fact", "spice_value"].map(each));
+    steps.push(
+        json!({ "do": "store", "with": { "store": { "table": "spice_unit",
+        "row": { "content": "$content", "kind": "$kind", "tree": "$tree" } } } }),
+    );
+    json!({ "name": name, "ty": ty, "takes": { "content": "string", "kind": "string" },
+        "steps": steps })
 }
 
 /// The test flows: one per reader, one per table its rows go to, and the version's.
 fn flows() -> Vec<(String, FlowDoc)> {
     let content = json!({ "content": "string" });
     let mut docs = vec![
-        reader(
-            "object",
-            1,
-            &content,
-            "read_header",
-            Some("spice_object"),
-            &["spice_object_class"],
-        ),
-        reader(
-            "conversation",
-            2,
-            &content,
-            "read_prot",
-            Some("spice_object"),
-            &[],
-        ),
+        decoding("object", 1, "read_header", &["spice_object_class"]),
+        decoding("conversation", 2, "read_prot", &[]),
         reader(
             "stb",
             3,
@@ -208,20 +269,34 @@ fn flows() -> Vec<(String, FlowDoc)> {
                 "row": { "build": { "$concat": ["$branch", ":", "$code_changelist", ":", "$db_version"] },
                     "branch": "$branch", "apes_version": "$apes_version",
                     "code_changelist": "$code_changelist", "db_version": "$db_version" } } } }] }),
+        reader(
+            "check",
+            9,
+            &json!({ "build": "string" }),
+            "check",
+            None,
+            &["spice_check"],
+        ),
     ];
     for (ty, table, columns) in TABLES {
-        let row: Map<String, Value> = columns
+        let mut row: Map<String, Value> = columns
             .iter()
             .map(|c| ((*c).to_owned(), json!(format!("${c}"))))
             .collect();
         // A reader's own row is an object (any); rannoch's shape vocabulary types a list of
         // objects as list<string>, so a fanned-out row's item is typed string.
-        let item = if ["spice_object", "spice_stb"].contains(table) {
+        let item = if ["spice_object", "spice_stb", "spice_decode"].contains(table) {
             "any"
         } else {
             "string"
         };
-        docs.push(json!({ "name": table, "ty": ty, "takes": { "row": item },
+        let mut takes = json!({ "row": item });
+        // An object's row is stored with the tree decode_stream gave it.
+        if *table == "spice_object" {
+            takes["tree"] = json!("string");
+            row.insert("tree".to_owned(), json!("$tree"));
+        }
+        docs.push(json!({ "name": table, "ty": ty, "takes": takes,
             "steps": [{ "do": "unpack.store", "with": { "store": { "table": table, "row": row } } }] }));
     }
     docs.into_iter()
@@ -234,132 +309,143 @@ fn flows() -> Vec<(String, FlowDoc)> {
         .collect()
 }
 
-/// A stand-in for kessel-proc's `unpack` (#436): gives the fields of the object in `row`, which
-/// its flow takes.
-struct Unpack(Sig);
-
-impl Action for Unpack {
-    fn sig(&self) -> &Sig {
-        &self.0
-    }
-
-    fn run(&self, _: &Value, input: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-        input["row"]
-            .as_object()
-            .cloned()
-            .ok_or_else(|| "unpack: row is not an object".to_owned())
-    }
+/// A spice for one scenario: its byte store and its database, migrated as the app's build
+/// gathers rannoch's tables and spice's.
+struct Spice {
+    store: ByteStore,
+    db: PathBuf,
 }
 
-/// A store holding rannoch's tables and spice's, migrated as the app's build gathers them.
-fn spice_db(dir: &Path) -> PathBuf {
-    let gathered = dir.join("migrations");
-    fs::create_dir_all(&gathered).unwrap();
-    for from in [rannoch_events::MIGRATIONS_DIR, kessel_spice::MIGRATIONS_DIR] {
-        for entry in fs::read_dir(from).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|x| x == "json") {
-                fs::copy(&path, gathered.join(path.file_name().unwrap())).unwrap();
+impl Spice {
+    fn new() -> Self {
+        let dir = fresh_dir();
+        let gathered = dir.join("migrations");
+        fs::create_dir_all(&gathered).unwrap();
+        for from in [rannoch_events::MIGRATIONS_DIR, kessel_spice::MIGRATIONS_DIR] {
+            for entry in fs::read_dir(from).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|x| x == "json") {
+                    fs::copy(&path, gathered.join(path.file_name().unwrap())).unwrap();
+                }
             }
         }
+        let db = dir.join("spice.sqlite");
+        let conn = Connection::open(&db).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let mut exec = migratr::RusqliteExecutor::new(conn);
+        migratr::up(&mut exec, &migratr::load_dir(&gathered).unwrap(), None).unwrap();
+        Self {
+            store: ByteStore::new(dir.join("bytes")),
+            db,
+        }
     }
-    let db = dir.join("spice.sqlite");
-    let conn = Connection::open(&db).unwrap();
-    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-    let mut exec = migratr::RusqliteExecutor::new(conn);
-    migratr::up(&mut exec, &migratr::load_dir(&gathered).unwrap(), None).unwrap();
-    db
-}
 
-/// Writes the scenario's unit to a byte store and runs an event of `ty` for it, with `data`
-/// beside its content hash, through the actions and the test flows, until every event has its 2.
-fn load(world: &mut World, ty: u16, mut data: Map<String, Value>) {
-    let dir = fresh_dir();
-    let store = ByteStore::new(dir.join("bytes"));
-    data.insert("content".to_owned(), json!(store.put(&world.unit).unwrap()));
-    let db = spice_db(&dir);
-    let docs = flows();
-    let unpack: Sig = serde_json::from_value(json!({ "action": "unpack" })).unwrap();
-    let mut sigs: Vec<Sig> = serde_json::from_str(kessel_proc::SIGNATURES).unwrap();
-    sigs.push(unpack.clone());
-    check(&docs, &sigs).unwrap_or_else(|errors| panic!("the test flows: {}", errors.join("\n")));
-    let flows = serde_json::to_string(&docs.into_iter().map(|d| d.1).collect::<Vec<_>>()).unwrap();
-    let mut actions = kessel_proc::actions(&store);
-    actions.push(Arc::new(Unpack(unpack)));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let processor = Arc::new(
-            Processor::<u16, Value>::new(&flows, actions, Connection::open(&db).unwrap()).unwrap(),
-        );
-        let (signal, wake) = tokio::sync::mpsc::unbounded_channel();
-        let append =
-            Events::new(Connection::open(&db).unwrap(), signal).with_writes(processor.writes());
-        let rannoch = Rannoch::<u16, Value>::open(Config {
-            append: Some(Arc::new(append)),
-            ..Config::default()
-        })
-        .unwrap();
-        let settings = Settings::new(Duration::from_millis(100));
-        let queue = Queue::start(
-            Connection::open(&db).unwrap(),
-            wake,
-            rannoch.sender(),
-            processor,
-            settings,
-        );
-        let event = Event {
-            id: Uuid::nil(),
-            source: None,
-            ty,
-            data: Value::Object(data),
-            run_at: None,
-            status: Status::Added,
-        };
-        rannoch.sender().send(event).unwrap();
-        let reads = Connection::open(&db).unwrap();
-        let pending = "SELECT count(*) FROM _events e WHERE e.status = 0 AND NOT EXISTS \
-            (SELECT 1 FROM _events r WHERE r.source = e.id AND r.status = 2)";
-        for _ in 0..400 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let failed: Option<String> = reads
-                .query_row("SELECT data FROM _events WHERE status = -1", [], |r| {
-                    r.get(0)
-                })
-                .ok();
-            assert!(failed.is_none(), "an event failed: {failed:?}");
-            let (all, left): (i64, i64) = reads
-                .query_row(
-                    &format!("SELECT (SELECT count(*) FROM _events), ({pending})"),
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
+    fn conn(&self) -> Connection {
+        Connection::open(&self.db).unwrap()
+    }
+
+    /// Runs `events`, each a `ty` and its data, through the actions and the test flows, until
+    /// every event has its 2.
+    fn run(&self, events: Vec<(u16, Map<String, Value>)>) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let docs = flows();
+        let sigs: Vec<Sig> = serde_json::from_str(kessel_proc::SIGNATURES).unwrap();
+        check(&docs, &sigs)
+            .unwrap_or_else(|errors| panic!("the test flows: {}", errors.join("\n")));
+        let flows =
+            serde_json::to_string(&docs.into_iter().map(|d| d.1).collect::<Vec<_>>()).unwrap();
+        let actions = kessel_proc::actions(&self.store, &self.db);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let processor =
+                Arc::new(Processor::<u16, Value>::new(&flows, actions, self.conn()).unwrap());
+            let (signal, wake) = tokio::sync::mpsc::unbounded_channel();
+            let append = Events::new(self.conn(), signal).with_writes(processor.writes());
+            let rannoch = Rannoch::<u16, Value>::open(Config {
+                append: Some(Arc::new(append)),
+                ..Config::default()
+            })
+            .unwrap();
+            let settings = Settings::new(Duration::from_millis(100));
+            let queue = Queue::start(self.conn(), wake, rannoch.sender(), processor, settings);
+            for (ty, data) in events {
+                let event = Event {
+                    id: Uuid::from_u128(u128::from(NEXT.fetch_add(1, Ordering::Relaxed))),
+                    source: None,
+                    ty,
+                    data: Value::Object(data),
+                    run_at: None,
+                    status: Status::Added,
+                };
+                rannoch.sender().send(event).unwrap();
+            }
+            let reads = self.conn();
+            let pending = "SELECT count(*) FROM _events e WHERE e.status = 0 AND NOT EXISTS \
+                (SELECT 1 FROM _events r WHERE r.source = e.id AND r.status = 2)";
+            for _ in 0..2000 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let failed: Option<String> = reads
+                    .query_row("SELECT data FROM _events WHERE status = -1", [], |r| {
+                        r.get(0)
+                    })
+                    .ok();
+                assert!(failed.is_none(), "an event failed: {failed:?}");
+                let (all, left): (i64, i64) = reads
+                    .query_row(
+                        &format!("SELECT (SELECT count(*) FROM _events), ({pending})"),
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap();
+                if all > 0 && left == 0 {
+                    break;
+                }
+            }
+            tokio::task::spawn_blocking(move || rannoch.shutdown())
+                .await
                 .unwrap();
-            if all > 0 && left == 0 {
-                break;
-            }
-        }
-        tokio::task::spawn_blocking(move || rannoch.shutdown())
-            .await
-            .unwrap();
-        tokio::task::spawn_blocking(move || queue.join())
-            .await
-            .unwrap()
-            .unwrap();
-    });
-    world.db = Some(Connection::open(&db).unwrap());
+            tokio::task::spawn_blocking(move || queue.join())
+                .await
+                .unwrap()
+                .unwrap();
+        });
+    }
+
+    /// Stores `unit`'s bytes and gives the event data that names it, with `data`.
+    fn unit(&self, unit: &[u8], mut data: Map<String, Value>) -> Map<String, Value> {
+        data.insert("content".to_owned(), json!(self.store.put(unit).unwrap()));
+        data
+    }
 }
 
-fn db(world: &World) -> &Connection {
-    world.db.as_ref().unwrap()
+/// Loads the scenario's unit through the flow of `ty`, with `data` beside its content hash.
+fn load(world: &mut World, ty: u16, data: Map<String, Value>) {
+    let spice = Spice::new();
+    let event = spice.unit(&world.unit, data);
+    spice.run(vec![(ty, event)]);
+    world.spice = Some(spice);
+}
+
+/// The data of an event of the decoding flows: a unit of `kind`.
+fn of_kind(kind: &str) -> Map<String, Value> {
+    Map::from_iter([("kind".to_owned(), json!(kind))])
+}
+
+fn db(world: &World) -> Connection {
+    world.spice.as_ref().unwrap().conn()
 }
 
 /// Every row of `sql`, each column as JSON.
 fn rows(world: &World, sql: &str) -> Vec<Vec<Value>> {
-    let mut statement = db(world).prepare(sql).unwrap();
+    query(&db(world), sql)
+}
+
+fn query(conn: &Connection, sql: &str) -> Vec<Vec<Value>> {
+    let mut statement = conn.prepare(sql).unwrap();
     let n = statement.column_count();
     let out = statement
         .query_map([], |r| {
@@ -497,12 +583,12 @@ fn node(world: &mut World) {
 #[when("read_header reads it")]
 #[when("read_header reads them")]
 fn read_header(world: &mut World) {
-    load(world, 1, Map::new());
+    load(world, 1, of_kind("object"));
 }
 
 #[when("read_prot reads it")]
 fn read_prot(world: &mut World) {
-    load(world, 2, Map::new());
+    load(world, 2, of_kind("node"));
 }
 
 /// The object's name: the text from header byte 42 to its NUL.
@@ -752,10 +838,12 @@ fn kind_of(r: &[u8]) -> usize {
 #[given("a class record of client.gom")]
 #[given("a class record of client.gom with property refs")]
 #[given("an enum record of the live install's client.gom")]
+#[given("a field record of the live install's client.gom")]
+#[given("a field record of the live install's client.gom whose declared tag is 0x05")]
 fn client_gom(world: &mut World) {
     world.unit = fixture("client.gom");
     let kinds: Vec<usize> = records(&world.unit).iter().map(|r| kind_of(r)).collect();
-    assert_eq!(kinds.len(), 5);
+    assert_eq!(kinds.len(), 6);
     assert!((1..=5).all(|k| kinds.contains(&k)));
 }
 
@@ -1018,6 +1106,1515 @@ fn build_version(world: &World) {
             json!(1_078_953),
             json!(20_261_107_163_121_i64)
         ]]
+    );
+}
+
+#[then(
+    "spice_gom_type records the raw byte at the record's offset 0x20 as its declared tag and records its default as null"
+)]
+fn declared_tag_no_default(world: &World) {
+    let fields: Vec<&[u8]> = records(&world.unit)
+        .into_iter()
+        .filter(|r| kind_of(r) == 3)
+        .collect();
+    assert_eq!(fields.len(), 2);
+    for field in fields {
+        let got = rows(
+            world,
+            &format!(
+                "SELECT declared_tag, \"default\" FROM spice_gom_type WHERE id = {}",
+                u64_at(field, 8)
+            ),
+        );
+        assert_eq!(got, [vec![json!(field[0x20]), Value::Null]]);
+    }
+    let defaults = rows(
+        world,
+        "SELECT count(*) FROM spice_gom_type WHERE \"default\" IS NOT NULL",
+    );
+    assert_eq!(defaults, [vec![json!(0)]]);
+}
+
+#[then(
+    "spice_gom_type records the u64 little-endian at the record's offset 0x21 as the field's enum type"
+)]
+fn enum_type(world: &World) {
+    let field = records(&world.unit)
+        .into_iter()
+        .find(|r| kind_of(r) == 3 && r[0x20] == 0x05)
+        .unwrap();
+    let got = rows(
+        world,
+        &format!(
+            "SELECT enum_type FROM spice_gom_type WHERE id = {}",
+            u64_at(field, 8)
+        ),
+    );
+    assert_eq!(got, [vec![json!(u64_at(field, 0x21))]]);
+    assert_eq!(got[0][0], bits(0xE101_EDF7));
+    let others = rows(
+        world,
+        "SELECT count(*) FROM spice_gom_type WHERE enum_type IS NOT NULL",
+    );
+    assert_eq!(others, [vec![json!(1)]]);
+}
+
+// FR-KESSEL-031's decode runs and FR-KESSEL-032's trees.
+
+/// A 0x0E (stored) object named `dec.synthetic` whose payload is `stream`, its stream starting
+/// the payload: header, name, one 00, then the stream.
+fn stored(stream: &[u8]) -> Vec<u8> {
+    let fqn = b"dec.synthetic";
+    let start = 42 + fqn.len() + 1 + 1;
+    let mut b = vec![0; 42];
+    b[8] = 0x0E;
+    let h10 = u16::try_from(start + 8).unwrap();
+    b[10..12].copy_from_slice(&h10.to_le_bytes());
+    b[30..32].copy_from_slice(&h10.to_le_bytes());
+    b[32..36].copy_from_slice(&u32::try_from(stream.len()).unwrap().to_le_bytes());
+    b[36..38].copy_from_slice(&h10.to_le_bytes());
+    b.extend_from_slice(fqn);
+    b.extend_from_slice(&[0, 0]);
+    b.extend_from_slice(stream);
+    b
+}
+
+/// An object of class 1 holding one field, id 5, of `tag` with `value`'s bytes.
+fn one_field(tag: u8, value: &[u8]) -> Vec<u8> {
+    let mut stream = vec![0x01, 0x01, 0x05, tag];
+    stream.extend_from_slice(value);
+    stored(&stream)
+}
+
+/// `unit` re-stored: its zstd payload decompressed and written as a 0x0E object, so its bytes
+/// differ and its stream does not.
+fn restored(unit: &[u8]) -> Vec<u8> {
+    assert_eq!(unit[8], 0x0F);
+    let start = u16_at(unit, 10) - 8;
+    let mut payload = Vec::new();
+    zstd::stream::read::Decoder::new(&unit[start..])
+        .unwrap()
+        .single_frame()
+        .read_to_end(&mut payload)
+        .unwrap();
+    let mut b = unit[..start].to_vec();
+    b[8] = 0x0E;
+    b.extend_from_slice(&payload);
+    assert_eq!(b.len(), u16_at(unit, 36) - 8 + u32_at(unit, 32) as usize);
+    b
+}
+
+#[given("an object unit")]
+#[given("an object unit from the live install")]
+#[given("a unit event of kind object from the live install")]
+fn an_object_unit(world: &mut World) {
+    world.unit = fixture("abl.sith_warrior.ravage.obj");
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("an object unit whose field stream cannot be decoded")]
+#[given("synthetic object bytes whose field stream cannot be decoded")]
+fn undecodable(world: &mut World) {
+    // A field of tag 0x0A, which the grammar does not have.
+    world.unit = one_field(0x0A, &[1]);
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("an object whose field holds a list")]
+fn holds_a_list(world: &mut World) {
+    world.unit = one_field(0x07, &[0x01, 2, 2, 0, 10, 1, 20]);
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("an embedded object whose second field's id delta is 1")]
+fn delta_one(world: &mut World) {
+    world.unit = stored(&[0x01, 0x02, 0x10, 0x01, 7, 0x01, 0x01, 8]);
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("a list")]
+fn a_list(world: &mut World) {
+    // Two elements whose wire indices are 3 and 7.
+    world.unit = one_field(0x07, &[0x01, 2, 2, 3, 30, 7, 70]);
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("a map whose second entry has key 7")]
+fn map_key_seven(world: &mut World) {
+    world.unit = one_field(0x08, &[0x01, 0x01, 2, 2, 3, 30, 7, 70]);
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("a tag 0x18 tuple of three elements in lgcVentures_Prototype")]
+fn ventures(world: &mut World) {
+    world.unit = fixture("lgcVentures_Prototype.obj");
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("a field of tag 0x12")]
+fn vector(world: &mut World) {
+    let mut v = Vec::new();
+    for f in [1.0_f32, -2.5, 3.25] {
+        v.extend_from_slice(&f.to_le_bytes());
+    }
+    world.unit = one_field(0x12, &v);
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("a field of tag 0x01 whose value bytes are C9 03 E8")]
+fn thousand(world: &mut World) {
+    world.unit = one_field(0x01, &[0xC9, 0x03, 0xE8]);
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("a field of tag 0x06")]
+fn string_field(world: &mut World) {
+    world.unit = one_field(0x06, b"\x05hello");
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("a map whose key tag is 0x00")]
+fn signed_keys(world: &mut World) {
+    // Keys -5 (C0 05) and 300 (C9 01 2C), each mapping to an unsigned number.
+    world.unit = one_field(
+        0x08,
+        &[0x00, 0x01, 2, 2, 0xC0, 0x05, 1, 0xC9, 0x01, 0x2C, 2],
+    );
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("a conversation whose field stream is empty")]
+#[given("a unit of kind node from the live install")]
+fn conversation(world: &mut World) {
+    world.unit = fixture("conversation.node");
+    "node".clone_into(&mut world.kind);
+}
+
+#[given("an object whose header gives a field stream length of 0")]
+fn no_stream(world: &mut World) {
+    world.unit = fixture("pth.space_combat.m06.obj");
+    "object".clone_into(&mut world.kind);
+    assert_eq!(u32_at(&world.unit, 32), 0);
+}
+
+#[given("the singleton itmBudgetedAttributesPrototype from the live install")]
+fn budgeted(world: &mut World) {
+    world.unit = fixture("itmBudgetedAttributesPrototype.obj");
+    "object".clone_into(&mut world.kind);
+}
+
+/// A timer in claim 31's layout: state since 0, state 1, real-time flag 1, start, stop, last
+/// fired, fire rate and elapsed 0, marker 0xDEADBEEF (CB DE AD BE EF), script 0, then the tick
+/// count 7 and elapsed ticks -8 the marker brings.
+const TIMER: &[u8] = &[
+    0, 1, 1, 0, 0, 0, 0, 0, 0xCB, 0xDE, 0xAD, 0xBE, 0xEF, 0, 7, 0xC0, 8,
+];
+
+#[given("a field of tag 0x11")]
+#[given(
+    "synthetic 0x11 timer bytes in the HeroTimer layout of 01a1c428-0cc8 claim 31 (state-since, state, a one-byte real-time flag, start, stop, last-fired, fire-rate, elapsed, marker and script), because no object in the live or PTS install holds a timer"
+)]
+fn timer(world: &mut World) {
+    // No object of the live install holds a tag 0x11 field: see this file's header.
+    world.unit = one_field(0x11, TIMER);
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("a number whose first byte is 0xD0 in a field read as {read}")]
+fn d0(world: &mut World, read: String) {
+    let (tag, bytes, expected): (u8, &[u8], i64) = match read.as_str() {
+        "unsigned" => (0x01, &[0xD0, 0xF0], 0xF0),
+        "signed" => (0x02, &[0xD0], 0),
+        other => panic!("no read {other}"),
+    };
+    // A second field follows, id 6, the number 9: it decodes only if the read continues where
+    // the scenario says.
+    let mut stream = vec![0x01, 0x02, 0x05, tag];
+    stream.extend_from_slice(bytes);
+    stream.extend_from_slice(&[0x01, 0x01, 9]);
+    world.unit = stored(&stream);
+    "object".clone_into(&mut world.kind);
+    world.expected = Some(expected);
+}
+
+#[given("a number whose first byte is 0xD2 in a field read as {read}")]
+fn d2(world: &mut World, read: String) {
+    let (tag, bytes, expected): (u8, &[u8], i64) = match read.as_str() {
+        "unsigned" => (0x01, &[0xD2, 0xC9, 0x03, 0xE8], 1000),
+        "signed" => (0x02, &[0xD2, 0x03, b'1', b'2', b'3'], 123),
+        other => panic!("no read {other}"),
+    };
+    world.unit = one_field(tag, bytes);
+    "object".clone_into(&mut world.kind);
+    world.expected = Some(expected);
+}
+
+#[given("an object from the live install whose field holds a list")]
+#[given("an object holding a string ref")]
+fn krakjya(world: &mut World) {
+    world.unit = fixture("npc.krakjya_a01.strong.obj");
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("two trees with the same facts whose root nodes differ in class id")]
+fn two_classes(world: &mut World) {
+    world.unit = stored(&[0x01, 0x01, 0x05, 0x01, 9]);
+    world.others = vec![stored(&[0x02, 0x01, 0x05, 0x01, 9])];
+    "object".clone_into(&mut world.kind);
+}
+
+#[given("two object units whose bytes differ and whose canonical decodings are the same")]
+fn two_encodings(world: &mut World) {
+    world.unit = fixture("abl.sith_warrior.ravage.obj");
+    world.others = vec![restored(&world.unit)];
+    "object".clone_into(&mut world.kind);
+    assert_ne!(world.unit, world.others[0]);
+}
+
+#[given("two objects from the live install holding the same tag and value")]
+fn two_objects(world: &mut World) {
+    world.unit = fixture("abl.sith_warrior.ravage.obj");
+    world.others = vec![fixture("vendor_guild_registrar.obj")];
+    "object".clone_into(&mut world.kind);
+}
+
+/// The flow of a decoded unit of `kind`.
+fn ty_of(kind: &str) -> u16 {
+    if kind == "node" { 2 } else { 1 }
+}
+
+/// Decodes the scenario's unit and its others through their flow, in one spice.
+fn decode_all(world: &mut World) {
+    let spice = Spice::new();
+    let kind = world.kind.clone();
+    let events = std::iter::once(&world.unit)
+        .chain(&world.others)
+        .map(|unit| (ty_of(&kind), spice.unit(unit, of_kind(&kind))))
+        .collect();
+    spice.run(events);
+    world.spice = Some(spice);
+}
+
+/// Calls `decode_stream` on the scenario's unit outside any flow, with a byte store and no spice.
+fn decode_alone(world: &mut World) {
+    let dir = fresh_dir();
+    let store = ByteStore::new(dir.join("bytes"));
+    let spice = dir.join("no-spice.sqlite");
+    let content = store.put(&world.unit).unwrap();
+    let actions = kessel_proc::actions(&store, &spice);
+    let decode = actions
+        .iter()
+        .find(|a| a.sig().action == "decode_stream")
+        .unwrap();
+    let input = Map::from_iter([
+        ("content".to_owned(), json!(content)),
+        ("kind".to_owned(), json!(world.kind)),
+    ]);
+    world.decoded = Some(decode.run(&Value::Null, &input).unwrap());
+    assert!(!spice.exists(), "decode_stream opened spice");
+}
+
+#[when("decode_stream decodes it")]
+#[when("decode_stream decodes them")]
+#[when("the object flow stores the decode")]
+#[when("decode_stream decodes both")]
+#[when("it is decoded")]
+#[when("decode_stream decodes the inner object")]
+#[when("their hashes are computed")]
+#[when("the object flow runs")]
+fn decode_stream(world: &mut World) {
+    if world.spice.is_none() && world.kind == "object" && world.path == "no spice" {
+        decode_alone(world);
+    } else {
+        decode_all(world);
+    }
+}
+
+#[when("decode_stream decodes it from hdr[36] - hdr[10] of its decompressed payload")]
+#[when("decode_stream is given its content and kind node")]
+fn decode_stream_alone(world: &mut World) {
+    decode_alone(world);
+}
+
+/// The trees of spice's objects, in content order.
+fn trees(world: &World) -> Vec<String> {
+    rows(world, "SELECT tree FROM spice_object ORDER BY content")
+        .into_iter()
+        .map(|r| r[0].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A `spice_fact` row as stored: slot, field, key, value and child.
+type StoredFact = (
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+);
+
+/// The canonical bytes of `tree`'s node `node`, rebuilt from spice's rows.
+fn node_bytes(conn: &Connection, tree: &str, node: i64, out: &mut Vec<u8>) {
+    let (tag, class_id): (String, Option<i64>) = conn
+        .query_row(
+            "SELECT tag, class_id FROM spice_node WHERE tree = ?1 AND node = ?2",
+            params![tree, node],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let code = ["object", "list", "map", "tuple", "timer"]
+        .iter()
+        .position(|t| *t == tag)
+        .unwrap();
+    out.push(u8::try_from(code + 1).unwrap());
+    out.extend_from_slice(&class_id.unwrap_or(0).to_le_bytes());
+    let mut facts = conn
+        .prepare(
+            "SELECT slot, field, key, value, child FROM spice_fact WHERE tree = ?1 AND node = ?2",
+        )
+        .unwrap();
+    let mut facts: Vec<StoredFact> = facts
+        .query_map(params![tree, node], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    // Slot order, the slot read as the u64 it is.
+    facts.sort_by_key(|f| f.0.cast_unsigned());
+    out.extend_from_slice(&u32::try_from(facts.len()).unwrap().to_le_bytes());
+    let hash = |h: &str| -> Vec<u8> {
+        (0..32)
+            .map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
+    };
+    for (slot, field, key, value, child) in facts {
+        out.extend_from_slice(&slot.to_le_bytes());
+        out.extend_from_slice(&field.unwrap_or(0).to_le_bytes());
+        out.extend(key.map_or(vec![0; 32], |k| hash(&k)));
+        match (value, child) {
+            (Some(v), None) => {
+                out.push(0);
+                out.extend(hash(&v));
+            }
+            (None, Some(c)) => {
+                out.push(1);
+                node_bytes(conn, tree, c, out);
+            }
+            other => panic!("a fact holds {other:?}"),
+        }
+    }
+}
+
+/// sha256 as lowercase hex.
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |mut out, b| {
+            use std::fmt::Write as _;
+            write!(out, "{b:02x}").unwrap();
+            out
+        })
+}
+
+/// Each `spice_value` row's key, and the sha256 of its canonical bytes rebuilt from its columns.
+fn value_keys(world: &World) -> Vec<(String, String)> {
+    let conn = db(world);
+    let mut statement = conn
+        .prepare("SELECT value, tag, int, real, text, x, y, z FROM spice_value")
+        .unwrap();
+    statement
+        .query_map([], |r| {
+            let mut bytes = u16::try_from(r.get::<_, i64>(1)?)
+                .unwrap()
+                .to_le_bytes()
+                .to_vec();
+            if let Some(int) = r.get::<_, Option<i64>>(2)? {
+                bytes.extend_from_slice(&int.to_le_bytes());
+            }
+            if let Some(real) = r.get::<_, Option<f64>>(3)? {
+                bytes.extend_from_slice(&real.to_le_bytes());
+            }
+            if let Some(text) = r.get::<_, Option<String>>(4)? {
+                bytes.extend_from_slice(&u32::try_from(text.len()).unwrap().to_le_bytes());
+                bytes.extend_from_slice(text.as_bytes());
+            }
+            for i in 5..8 {
+                if let Some(v) = r.get::<_, Option<f64>>(i)? {
+                    bytes.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            Ok((r.get(0)?, sha256(&bytes)))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[then("its tree key is the sha256 of its root node's canonical bytes")]
+fn tree_key(world: &World) {
+    let [tree] = trees(world).try_into().unwrap();
+    let mut bytes = Vec::new();
+    node_bytes(&db(world), &tree, 0, &mut bytes);
+    assert_eq!(sha256(&bytes), tree);
+    let values = value_keys(world);
+    assert!(!values.is_empty());
+    for (key, rebuilt) in values {
+        assert_eq!(key, rebuilt);
+    }
+}
+
+#[then("both units name the same tree")]
+fn same_tree(world: &World) {
+    let got = rows(world, "SELECT content, tree FROM spice_unit");
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0][1], got[1][1]);
+    assert_eq!(got[0][1].as_str().unwrap().len(), 64);
+}
+
+/// Counts of `spice_node`, `spice_fact` and `spice_value` rows.
+fn tree_rows(world: &World) -> Vec<Value> {
+    rows(
+        world,
+        "SELECT (SELECT count(*) FROM spice_node), (SELECT count(*) FROM spice_fact), \
+         (SELECT count(*) FROM spice_value)",
+    )
+    .remove(0)
+}
+
+#[given("a tree spice already holds")]
+fn a_tree_held(world: &mut World) {
+    let spice = Spice::new();
+    world.unit = fixture("abl.sith_warrior.ravage.obj");
+    "object".clone_into(&mut world.kind);
+    spice.run(vec![(1, spice.unit(&world.unit, of_kind("object")))]);
+    world.spice = Some(spice);
+    world.before = Some(tree_rows(world));
+}
+
+#[when("decode_stream decodes another unit with that canonical decoding")]
+fn decode_another(world: &mut World) {
+    let spice = world.spice.as_ref().unwrap();
+    let other = restored(&world.unit);
+    spice.run(vec![(1, spice.unit(&other, of_kind("object")))]);
+}
+
+#[then("no spice_node, spice_fact or spice_value row is added")]
+fn nothing_added(world: &World) {
+    let before = world.before.as_ref().unwrap();
+    assert!(before.iter().all(|n| n.as_i64().unwrap() > 0));
+    assert_eq!(&tree_rows(world), before);
+    let units = rows(
+        world,
+        "SELECT count(DISTINCT tree), count(*) FROM spice_unit",
+    );
+    assert_eq!(units, [vec![json!(1), json!(2)]]);
+}
+
+/// The one tree's nodes, as (node, parent, tag, class id), in node order.
+fn nodes(world: &World) -> Vec<Vec<Value>> {
+    rows(
+        world,
+        "SELECT node, parent, tag, class_id FROM spice_node ORDER BY node",
+    )
+}
+
+/// The facts of nodes of `tag`, as (node, slot, field, key, value, child).
+fn facts_of(world: &World, tag: &str) -> Vec<Vec<Value>> {
+    rows(
+        world,
+        &format!(
+            "SELECT f.node, f.slot, f.field, f.key, f.value, f.child FROM spice_fact f \
+             JOIN spice_node n ON n.tree = f.tree AND n.node = f.node \
+             WHERE n.tag = '{tag}' ORDER BY f.node, f.slot"
+        ),
+    )
+}
+
+/// The `spice_value` row `key` names, as (tag, int, real, text, x, y, z).
+fn value(world: &World, key: &Value) -> Vec<Value> {
+    let got = rows(
+        world,
+        &format!(
+            "SELECT tag, int, real, text, x, y, z FROM spice_value WHERE value = '{}'",
+            key.as_str().unwrap()
+        ),
+    );
+    assert_eq!(got.len(), 1, "{key}");
+    got[0].clone()
+}
+
+#[then("spice_node holds a node with tag list whose parent is the root object node")]
+fn list_under_root(world: &World) {
+    assert_eq!(
+        nodes(world),
+        [
+            vec![json!(0), Value::Null, json!("object"), json!(1)],
+            vec![json!(1), json!(0), json!("list"), Value::Null],
+        ]
+    );
+    let root = facts_of(world, "object");
+    assert_eq!(root[0][5], json!(1));
+}
+
+#[then("spice_fact holds its second field under the first field's id plus 1")]
+fn second_field(world: &World) {
+    let facts = facts_of(world, "object");
+    let slots: Vec<(Value, Value)> = facts.iter().map(|f| (f[1].clone(), f[2].clone())).collect();
+    assert_eq!(
+        slots,
+        [(json!(0x10), json!(0x10)), (json!(0x11), json!(0x11))]
+    );
+    assert_eq!(value(world, &facts[1][4])[1], json!(8));
+}
+
+#[then("spice_fact holds each element under the index the wire carries for it")]
+fn wire_indices(world: &World) {
+    let facts = facts_of(world, "list");
+    let got: Vec<(Value, Value)> = facts
+        .iter()
+        .map(|f| (f[1].clone(), value(world, &f[4])[1].clone()))
+        .collect();
+    assert_eq!(got, [(json!(3), json!(30)), (json!(7), json!(70))]);
+    assert!(facts.iter().all(|f| f[2].is_null()));
+}
+
+#[then("spice_fact holds that entry at slot 1 with its key the spice_value of 7")]
+fn map_entry(world: &World) {
+    let facts = facts_of(world, "map");
+    assert_eq!(facts.len(), 2);
+    assert_eq!(facts[1][1], json!(1));
+    assert_eq!(value(world, &facts[1][3])[..2], [json!(1), json!(7)]);
+    assert_eq!(value(world, &facts[1][4])[1], json!(70));
+    assert_eq!(value(world, &facts[0][3])[1], json!(3));
+}
+
+#[then("spice_fact holds its elements under slots 1, 2 and 3 of a node with tag tuple")]
+fn tuple_slots(world: &World) {
+    let tuples = rows(
+        world,
+        "SELECT n.node, n.class_id, group_concat(f.slot) FROM spice_node n \
+         JOIN spice_fact f ON f.tree = n.tree AND f.node = n.node \
+         WHERE n.tag = 'tuple' GROUP BY n.node HAVING count(*) = 3",
+    );
+    assert!(!tuples.is_empty());
+    for t in &tuples {
+        assert_eq!(t[1], Value::Null);
+        assert_eq!(t[2], json!("1,2,3"));
+    }
+}
+
+#[then("its spice_unit row and its spice_object row name the tree it decoded to")]
+fn names_its_tree(world: &World) {
+    let got = rows(
+        world,
+        "SELECT u.tree, o.tree, (SELECT count(*) FROM spice_node n WHERE n.tree = u.tree) \
+         FROM spice_unit u JOIN spice_object o ON o.content = u.content",
+    );
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0][0], got[0][1]);
+    assert!(got[0][2].as_i64().unwrap() > 0);
+}
+
+#[then(
+    "spice_value holds one row for that tag and value, keyed by the sha256 of its canonical bytes"
+)]
+fn one_value(world: &World) {
+    let [a, b] = trees(world).try_into().unwrap();
+    let shared = rows(
+        world,
+        &format!(
+            "SELECT DISTINCT value FROM spice_fact WHERE tree = '{a}' AND value IS NOT NULL \
+             INTERSECT SELECT value FROM spice_fact WHERE tree = '{b}'"
+        ),
+    );
+    assert!(!shared.is_empty());
+    let keys = value_keys(world);
+    for key in shared {
+        let v = value(world, &key[0]);
+        let same = rows(
+            world,
+            &format!(
+                "SELECT count(*) FROM spice_value WHERE tag = {} AND int IS {} AND real IS {} \
+                 AND text IS {}",
+                v[0],
+                v[1],
+                v[2],
+                v[3].as_str()
+                    .map_or("NULL".to_owned(), |t| format!("'{t}'"))
+            ),
+        );
+        assert_eq!(same, [vec![json!(1)]]);
+        let key = key[0].as_str().unwrap();
+        assert!(keys.iter().any(|(k, rebuilt)| k == key && rebuilt == key));
+    }
+}
+
+/// The value of the field of id 5 of the root object.
+fn field_five(world: &World) -> Vec<Value> {
+    let facts = facts_of(world, "object");
+    let fact = facts.iter().find(|f| f[1] == json!(5)).unwrap();
+    value(world, &fact[4])
+}
+
+#[then("its spice_value holds the three little-endian floats as x, y and z")]
+fn xyz(world: &World) {
+    assert_eq!(
+        field_five(world),
+        [
+            json!(0x12),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            json!(1.0),
+            json!(-2.5),
+            json!(3.25)
+        ]
+    );
+}
+
+#[then("its spice_value holds the int 1000")]
+fn int_thousand(world: &World) {
+    assert_eq!(field_five(world)[..2], [json!(1), json!(1000)]);
+}
+
+#[then("its spice_value holds as text the bytes its length number counts")]
+fn text(world: &World) {
+    assert_eq!(
+        field_five(world)[..4],
+        [json!(6), Value::Null, Value::Null, json!("hello")]
+    );
+}
+
+#[then("each key is read as a signed number")]
+fn signed_keys_read(world: &World) {
+    let facts = facts_of(world, "map");
+    let keys: Vec<Vec<Value>> = facts
+        .iter()
+        .map(|f| value(world, &f[3])[..2].to_vec())
+        .collect();
+    assert_eq!(keys, [[json!(0), json!(-5)], [json!(0), json!(300)]]);
+}
+
+#[then("its tree holds the GOM object that starts at byte 33 of its content region")]
+#[then(
+    "it decodes the inner object that starts at byte 33 of the region after the empty field stream"
+)]
+fn inner_object(world: &World) {
+    // The region follows the PROT header's name, whose length (NUL included) is at byte 16.
+    let region = &world.unit[20 + u32_at(&world.unit, 16) as usize..];
+    // C9 or a literal: this object's class id is one byte, 0x19, and its field count 4.
+    assert_eq!(region[33..35], [0x19, 0x04]);
+    let (root, facts) = if let Some(out) = &world.decoded {
+        assert_eq!(out["spice_decode"]["status"], "ok");
+        let root = out["spice_node"][0].clone();
+        let facts = out["spice_fact"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["node"] == 0)
+            .count();
+        (
+            vec![
+                root["node"].clone(),
+                root["tag"].clone(),
+                root["class_id"].clone(),
+            ],
+            facts,
+        )
+    } else {
+        let root = rows(
+            world,
+            "SELECT node, tag, class_id FROM spice_node WHERE parent IS NULL",
+        );
+        let facts = rows(world, "SELECT count(*) FROM spice_fact WHERE node = 0");
+        (
+            root[0].clone(),
+            usize::try_from(facts[0][0].as_i64().unwrap()).unwrap(),
+        )
+    };
+    assert_eq!(root, [json!(0), json!("object"), json!(0x19)]);
+    assert_eq!(facts, 4);
+}
+
+#[then("its decode succeeds with a tree that holds no facts")]
+fn no_facts(world: &World) {
+    let got = rows(
+        world,
+        "SELECT d.status, d.values_read, (SELECT count(*) FROM spice_fact), \
+         (SELECT count(*) FROM spice_node), u.tree FROM spice_decode d \
+         JOIN spice_unit u ON u.content = d.content",
+    );
+    assert_eq!(got[0][..4], [json!("ok"), json!(0), json!(0), json!(1)]);
+    assert_eq!(got[0][4].as_str().unwrap().len(), 64);
+}
+
+#[then("it reads one embedded object and the decode ends at its payload's last byte")]
+fn singleton_whole(world: &World) {
+    let out = world.decoded.as_ref().unwrap();
+    // A decode that stops short of the payload's last byte fails ("bytes after the object").
+    assert_eq!(
+        out["spice_decode"]["status"], "ok",
+        "{}",
+        out["spice_decode"]
+    );
+    let roots: Vec<&Value> = out["spice_node"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["parent"].is_null())
+        .collect();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0]["tag"], "object");
+    assert_eq!(out["spice_decode"]["values_read"], json!(800_805));
+}
+
+/// The facts of the timer node, as (slot, value's tag, value's int).
+fn timer_facts(world: &World) -> Vec<(i64, i64, i64)> {
+    facts_of(world, "timer")
+        .iter()
+        .map(|f| {
+            let v = value(world, &f[4]);
+            (
+                f[1].as_i64().unwrap(),
+                v[0].as_i64().unwrap(),
+                v[1].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[then(
+    "spice_node holds a node with tag timer whose first number is the spice_fact at slot 1 and each next number at the next slot"
+)]
+fn timer_slots(world: &World) {
+    let got: Vec<(i64, i64)> = timer_facts(world).iter().map(|f| (f.0, f.2)).collect();
+    let expected: Vec<(i64, i64)> = (1..)
+        .zip([0, 1, 1, 0, 0, 0, 0, 0, 0xDEAD_BEEF, 0, 7, -8])
+        .collect();
+    assert_eq!(got, expected);
+    assert_eq!(nodes(world)[1][2], "timer");
+}
+
+#[then("each of the timer's signed numbers is a spice_value with tag 0x102")]
+fn timer_signed(world: &World) {
+    let facts = timer_facts(world);
+    assert_eq!(facts.len(), 12);
+    assert!(facts.iter().filter(|f| f.0 != 3).all(|f| f.1 == 0x102));
+}
+
+#[then("the timer's one-byte real-time flag is a spice_value with tag 0x101")]
+fn timer_flag(world: &World) {
+    let facts = timer_facts(world);
+    assert_eq!(
+        facts.iter().find(|f| f.0 == 3).map(|f| (f.1, f.2)),
+        Some((0x101, 1))
+    );
+}
+
+#[then("its value is {value}")]
+fn number_value(world: &World, value: String) {
+    assert!(!value.is_empty());
+    assert_eq!(field_five(world)[1], json!(world.expected.unwrap()));
+}
+
+#[then("its value is {value} and the read continues {after}")]
+fn number_and_next(world: &World, value: String, after: String) {
+    number_value(world, value);
+    assert!(!after.is_empty());
+    let facts = facts_of(world, "object");
+    let next = facts.iter().find(|f| f[1] == json!(6)).unwrap();
+    assert_eq!(crate::value(world, &next[4])[..2], [json!(1), json!(9)]);
+}
+
+#[given("a field of tag 0x03 from the live install")]
+fn a_bool(world: &mut World) {
+    // abl.sith_warrior.ravage holds three tag 0x03 fields, each of raw byte 01.
+    an_object_unit(world);
+}
+
+#[then("its spice_value holds the field's raw byte in int")]
+fn raw_bool(world: &World) {
+    let got = rows(
+        world,
+        "SELECT f.field, v.int FROM spice_fact f JOIN spice_value v ON v.value = f.value \
+         WHERE v.tag = 3 ORDER BY f.field",
+    );
+    let fields = [
+        0x4000_0000_8E6E_2740_i64,
+        0x4000_0001_1D6E_804C,
+        0x4000_0001_97D6_D791,
+    ];
+    let expected: Vec<Vec<Value>> = fields.iter().map(|f| vec![json!(f), json!(1)]).collect();
+    assert_eq!(got, expected);
+}
+
+#[given("synthetic object bytes holding a field of tag 0x06 whose bytes are not UTF-8")]
+fn not_utf8(world: &mut World) {
+    world.unit = one_field(0x06, &[0x02, 0xC3, 0x28]);
+    "object".clone_into(&mut world.kind);
+}
+
+#[then("the decode fails")]
+fn decode_fails(world: &World) {
+    let got = rows(world, "SELECT status, error FROM spice_decode");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0][0], json!("failed"));
+    assert!(
+        got[0][1].as_str().unwrap().contains("UTF-8"),
+        "{:?}",
+        got[0][1]
+    );
+}
+
+#[then("spice_decode holds a row with status failed, the error and values read 0")]
+fn failed_with_zero(world: &World) {
+    let got = rows(
+        world,
+        "SELECT decoder, status, error, values_read FROM spice_decode",
+    );
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0][..2], [json!("decode_stream"), json!("failed")]);
+    assert!(
+        got[0][2].as_str().unwrap().contains("no tag 0x0a"),
+        "{:?}",
+        got[0][2]
+    );
+    assert_eq!(got[0][3], json!(0));
+}
+
+#[then("its spice_unit and spice_object rows hold tree as the empty text")]
+fn empty_tree(world: &World) {
+    let got = rows(
+        world,
+        "SELECT u.tree, o.tree FROM spice_unit u JOIN spice_object o ON o.content = u.content",
+    );
+    assert_eq!(got, [vec![json!(""), json!("")]]);
+    assert_eq!(
+        rows(world, "SELECT count(*) FROM spice_node"),
+        [vec![json!(0)]]
+    );
+}
+
+#[then(
+    "the root node is numbered 0 and the list's node is numbered after every node the stream reaches before it"
+)]
+fn pre_order(world: &World) {
+    let conn = db(world);
+    let [tree] = trees(world).try_into().unwrap();
+    // Walk the tree from its root, children in slot order (the stream's order): pre-order
+    // visits the nodes as 0, 1, 2, ...
+    fn visit(conn: &Connection, tree: &str, node: i64, seen: &mut Vec<i64>) {
+        seen.push(node);
+        let mut children = conn
+            .prepare(
+                "SELECT child FROM spice_fact WHERE tree = ?1 AND node = ?2 \
+                 AND child IS NOT NULL ORDER BY slot",
+            )
+            .unwrap();
+        let children: Vec<i64> = children
+            .query_map(params![tree, node], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        for child in children {
+            visit(conn, tree, child, seen);
+        }
+    }
+    let mut seen = Vec::new();
+    visit(&conn, &tree, 0, &mut seen);
+    let count = nodes(world).len();
+    assert_eq!(seen, (0..i64::try_from(count).unwrap()).collect::<Vec<_>>());
+    let lists = rows(world, "SELECT node FROM spice_node WHERE tag = 'list'");
+    assert!(!lists.is_empty());
+}
+
+#[then("the two hashes differ")]
+fn hashes_differ(world: &World) {
+    let trees = trees(world);
+    assert_eq!(trees.len(), 2);
+    assert_ne!(trees[0], trees[1]);
+    let facts = rows(
+        world,
+        "SELECT count(DISTINCT value), count(*) FROM spice_fact",
+    );
+    assert_eq!(facts, [vec![json!(1), json!(2)]]);
+}
+
+#[then(
+    "spice_decode holds a row for that unit and decoder with its status and the number of values read"
+)]
+#[then(
+    "spice_decode holds a row with decoder decode_stream, status ok, and values read equal to the number of facts read"
+)]
+fn decode_run(world: &World) {
+    let got = rows(
+        world,
+        "SELECT d.content, d.decoder, d.status, d.error, d.values_read, \
+         (SELECT count(*) FROM spice_fact f WHERE f.tree = u.tree) \
+         FROM spice_decode d JOIN spice_unit u ON u.content = d.content",
+    );
+    assert_eq!(got.len(), 1);
+    let content = world
+        .spice
+        .as_ref()
+        .unwrap()
+        .store
+        .put(&world.unit)
+        .unwrap();
+    assert_eq!(
+        got[0][..4],
+        [
+            json!(content),
+            json!("decode_stream"),
+            json!("ok"),
+            Value::Null
+        ]
+    );
+    assert_eq!(got[0][4], got[0][5]);
+    assert!(got[0][4].as_i64().unwrap() > 0);
+}
+
+#[then("spice_decode holds a row for that unit and decoder with a failed status and its error")]
+fn failed_run(world: &World) {
+    let got = rows(world, "SELECT decoder, status, error FROM spice_decode");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0][..2], [json!("decode_stream"), json!("failed")]);
+    assert!(
+        got[0][2].as_str().unwrap().contains("no tag 0x0a"),
+        "{:?}",
+        got[0][2]
+    );
+    assert_eq!(
+        rows(world, "SELECT count(*) FROM spice_node"),
+        [vec![json!(0)]]
+    );
+}
+
+// FR-KESSEL-033: text is never copied.
+
+#[then("its spice_value holds the ref's number and not the text it names")]
+fn string_ref(world: &World) {
+    // locTextRetrieverMap's packed string ref, field 0x400000115CE87488 (01a1c428 claim 70).
+    let got = rows(
+        world,
+        &format!(
+            "SELECT v.tag, v.int, v.real, v.text FROM spice_fact f \
+             JOIN spice_value v ON v.value = f.value WHERE f.field = {}",
+            0x4000_0011_5CE8_7488_i64
+        ),
+    );
+    assert!(!got.is_empty());
+    for v in got {
+        assert_eq!(v[0], json!(2));
+        let int = v[1].as_i64().unwrap();
+        assert!(int >> 32 > 0, "id2 is in the high 32 bits: {int:#x}");
+        assert_eq!(v[2..], [Value::Null, Value::Null]);
+    }
+}
+
+// FR-KESSEL-039: unpack and the object flow.
+
+#[given("a fanned-out row that reaches its child flow as one field holding an object")]
+fn fanned_out(world: &mut World) {
+    mount_stb(world);
+}
+
+#[when("unpack.store runs")]
+fn unpack_store(world: &mut World) {
+    read_stb(world);
+}
+
+#[then("the stored row holds that object's fields as its columns")]
+fn unpacked(world: &World) {
+    let got = rows(
+        world,
+        "SELECT count(*), count(DISTINCT id1), min(content = (SELECT content FROM spice_stb)) \
+         FROM spice_string",
+    );
+    assert_eq!(got[0][0], json!(u32_at(&world.unit, 3)));
+    assert_eq!(got[0][2], json!(1));
+}
+
+#[then("its spice_object row is stored once, after decode_stream, naming its tree")]
+fn object_with_tree(world: &World) {
+    let got = rows(
+        world,
+        "SELECT o.fqn, o.tree = u.tree, length(o.tree) FROM spice_object o \
+         JOIN spice_unit u ON u.content = o.content",
+    );
+    assert_eq!(
+        got,
+        [vec![json!("abl.sith_warrior.ravage"), json!(1), json!(64)]]
+    );
+}
+
+#[given("a unit of kind object in the byte store and no spice database open")]
+fn no_spice(world: &mut World) {
+    an_object_unit(world);
+    "no spice".clone_into(&mut world.path);
+}
+
+#[then("it gives its tree without reading spice")]
+fn tree_without_spice(world: &World) {
+    let out = world.decoded.as_ref().unwrap();
+    assert_eq!(out["spice_decode"]["status"], "ok");
+    assert_eq!(out["tree"].as_str().unwrap().len(), 64);
+    assert_eq!(out["spice_node"][0]["tree"], out["tree"]);
+}
+
+#[given("a spice holding a spice_object row for a unit")]
+fn object_held(world: &mut World) {
+    an_object_unit(world);
+    let spice = Spice::new();
+    let content = spice.store.put(&world.unit).unwrap();
+    spice
+        .conn()
+        .execute(
+            "INSERT INTO spice_object (content, fqn, kind, tree) VALUES (?1, 'first', 'abl', 'x')",
+            [content],
+        )
+        .unwrap();
+    world.spice = Some(spice);
+    world.before = Some(rows(world, "SELECT * FROM spice_object").remove(0));
+}
+
+#[when("the object flow stores a row for the same unit again")]
+fn store_again(world: &mut World) {
+    let spice = world.spice.as_ref().unwrap();
+    spice.run(vec![(1, spice.unit(&world.unit, of_kind("object")))]);
+}
+
+#[then("spice_object still holds the first row, unchanged")]
+fn first_row(world: &World) {
+    let got = rows(world, "SELECT * FROM spice_object");
+    assert_eq!(got, [world.before.clone().unwrap()]);
+    // The flow ran: its unit row is there, with the tree it decoded.
+    let unit = rows(world, "SELECT length(tree) FROM spice_unit");
+    assert_eq!(unit, [vec![json!(64)]]);
+}
+
+// FR-KESSEL-038: the check.
+
+/// The builds a check scenario writes, and the GUIDs and names its rows use.
+const BUILD: &str = "live:1078953:20261107163121";
+const G1: u64 = 0xE000_0829_44AF_A2A5;
+const G2: u64 = 0xE000_0000_6B56_94AA;
+const G3: u64 = 0xE000_0000_56C4_ED0B;
+const G4: u64 = 0xE000_5F3D_F6E9_4941;
+const UNRESOLVED: u64 = 0xE000_0000_DEAD_0001;
+const CLASS: u64 = 0x4000_0009_6745_3DBA;
+const NO_CLASS: u64 = 0x4000_0009_0000_0001;
+const FIELD: u64 = 0x4000_0002_7F6E_1C3B;
+const ENUM: u64 = 0x4000_0001_2C3D_4E5F;
+
+/// Rows a check scenario writes into its spice.
+struct Rows<'c> {
+    conn: &'c Connection,
+    build: String,
+}
+
+impl Rows<'_> {
+    fn new<'c>(conn: &'c Connection, build: &str, branch: &str, valid_ms: i64) -> Rows<'c> {
+        conn.execute(
+            "INSERT INTO spice_build (build, branch, valid_ms) VALUES (?1, ?2, ?3)",
+            params![build, branch, valid_ms],
+        )
+        .unwrap();
+        Rows {
+            conn,
+            build: build.to_owned(),
+        }
+    }
+
+    /// A file of the build under `key`, holding `content` as its one unit.
+    fn file(&self, key: i64, content: &str) {
+        self.conn
+            .execute(
+                "INSERT INTO spice_file (build, archive, key, content) VALUES (?1, 'main', ?2, ?3)",
+                params![self.build, key, content],
+            )
+            .unwrap();
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO spice_unit_in (file, position, unit) VALUES (?1, 0, ?1)",
+                [content],
+            )
+            .unwrap();
+    }
+
+    /// A file under a key of its own.
+    fn unit(&self, content: &str) {
+        let key: i64 = self
+            .conn
+            .query_row("SELECT count(*) + 1 FROM spice_file", [], |r| r.get(0))
+            .unwrap();
+        self.file(key, content);
+    }
+
+    /// An object of `kind` with `guid`, read by the build, its decode run `status`, and its tree
+    /// holding `values` (tag, int, field) when it has any.
+    fn object(
+        &self,
+        name: &str,
+        guid: u64,
+        proved: bool,
+        status: &str,
+        values: &[(i64, u64, u64)],
+    ) {
+        let content = format!("{}/{name}", self.build);
+        self.unit(&content);
+        let kind = name.split_once('.').map_or("singleton", |k| k.0);
+        let tree = format!("{content}/tree");
+        self.conn
+            .execute(
+                "INSERT INTO spice_object (content, guid, fqn, kind, guid_proved, tree) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![content, guid.cast_signed(), name, kind, proved, tree],
+            )
+            .unwrap();
+        self.conn
+            .execute(
+                "INSERT INTO spice_decode (content, decoder, status) VALUES (?1, 'decode_stream', ?2)",
+                [&content, status],
+            )
+            .unwrap();
+        for (slot, (tag, int, field)) in (0_i64..).zip(values) {
+            let value = format!("{tag}:{int}");
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO spice_value (value, tag, int) VALUES (?1, ?2, ?3)",
+                    params![value, tag, int.cast_signed()],
+                )
+                .unwrap();
+            self.conn
+                .execute(
+                    "INSERT INTO spice_fact (tree, node, slot, field, value) VALUES (?1, 0, ?2, ?3, ?4)",
+                    params![tree, slot, field.cast_signed(), value],
+                )
+                .unwrap();
+        }
+    }
+
+    fn pinf(&self, guids: &[u64]) {
+        let pinf = format!("{}/prototypes.info", self.build);
+        self.unit(&pinf);
+        for guid in guids {
+            self.conn
+                .execute(
+                    "INSERT INTO spice_prototype (pinf, guid, flag) VALUES (?1, ?2, 3)",
+                    params![pinf, guid.cast_signed()],
+                )
+                .unwrap();
+        }
+    }
+
+    /// buckets.info listing `listed`, and the files of those in `read`.
+    fn buckets(&self, listed: &[&str], read: &[&str]) {
+        let pbck = format!("{}/buckets.info", self.build);
+        self.unit(&pbck);
+        for (position, name) in (0_i64..).zip(listed) {
+            self.conn
+                .execute(
+                    "INSERT INTO spice_bucket_listed (pbck, position, bucket_name) VALUES (?1, ?2, ?3)",
+                    params![pbck, position, name],
+                )
+                .unwrap();
+        }
+        for name in read {
+            let key = kessel_proc::lookup3(&format!("/resources/systemgenerated/buckets/{name}"));
+            self.file(key.cast_signed(), &format!("{}/{name}", self.build));
+        }
+    }
+
+    /// The build's client.gom: class `CLASS`, field `FIELD` declared 0x05 of enum `ENUM`, whose
+    /// members are indices 0 and 1.
+    fn gom(&self) {
+        let gom = format!("{}/client.gom", self.build);
+        self.unit(&gom);
+        self.conn
+            .execute(
+                "INSERT INTO spice_gom_type (gom, id, kind) VALUES (?1, ?2, 'class')",
+                params![gom, CLASS.cast_signed()],
+            )
+            .unwrap();
+        self.conn
+            .execute(
+                "INSERT INTO spice_gom_type (gom, id, kind, declared_tag, enum_type) \
+                 VALUES (?1, ?2, 'field', 5, ?3)",
+                params![gom, FIELD.cast_signed(), ENUM.cast_signed()],
+            )
+            .unwrap();
+        for (index, name) in [(0, "Inquisitor"), (1, "Warrior")] {
+            self.conn
+                .execute(
+                    "INSERT INTO spice_gom_member (gom, enum_id, \"index\", name) VALUES (?1, ?2, ?3, ?4)",
+                    params![gom, ENUM.cast_signed(), index, name],
+                )
+                .unwrap();
+        }
+    }
+}
+
+/// The loaded build every check scenario starts from:
+/// - prototypes.info registers G1, G2 and G3; the build read objects of G1, G2 and G4;
+/// - buckets.info lists 0.bkt, 1.bkt and 2.bkt; the build filed 0.bkt and 1.bkt;
+/// - abl.a (G1, proved, decoded) holds a GUID ref to G2 and one to nothing, a class ref to CLASS
+///   and one to nothing, and enum values 2 and 5 in FIELD (members 0 and 1);
+/// - npc.b (G2, proved, decoded) and npc.c (G4, not proved, its decode failed).
+fn loaded_build(conn: &Connection, build: &str, valid_ms: i64) {
+    let b = Rows::new(conn, build, "live", valid_ms);
+    b.pinf(&[G1, G2, G3]);
+    b.buckets(&["0.bkt", "1.bkt", "2.bkt"], &["0.bkt", "1.bkt"]);
+    b.gom();
+    b.object(
+        "abl.a",
+        G1,
+        true,
+        "ok",
+        &[
+            (0x01, G2, 1),
+            (0x01, UNRESOLVED, 1),
+            (0x0F, CLASS, 2),
+            (0x0F, NO_CLASS, 2),
+            (0x05, 2, FIELD),
+            (0x05, 5, FIELD),
+            // A string ref (a signed number) is not counted.
+            (0x02, (0x0011_D05C << 32) | 0x0014_7CAC, 3),
+        ],
+    );
+    b.object("npc.b", G2, true, "ok", &[]);
+    b.object("npc.c", G4, false, "failed", &[]);
+}
+
+/// A previous build of the branch, holding `abl` abl objects and `npc` npc objects.
+fn earlier_build(
+    conn: &Connection,
+    build: &str,
+    branch: &str,
+    valid_ms: i64,
+    abl: usize,
+    npc: usize,
+) {
+    let b = Rows::new(conn, build, branch, valid_ms);
+    for i in 0..abl {
+        b.object(&format!("abl.{i}"), G1, true, "ok", &[]);
+    }
+    for i in 0..npc {
+        b.object(&format!("npc.{i}"), G2, true, "ok", &[]);
+    }
+}
+
+fn check_spice(world: &mut World, setup: impl FnOnce(&Connection)) {
+    let spice = Spice::new();
+    setup(&spice.conn());
+    world.spice = Some(spice);
+    BUILD.clone_into(&mut world.build);
+}
+
+#[given("a build whose prototypes.info registers a GUID whose object the load did not read")]
+#[given("a loaded build")]
+#[given("a build whose buckets.info lists a bucket the load did not read")]
+#[given(
+    "a loaded build holding a 0x01 value whose top 16 bits are 0xE000 and which no spice_object of the build holds as its guid"
+)]
+#[given("a loaded build holding an object whose guid_proved is false")]
+#[given("a loaded build holding an object whose decode failed")]
+#[given("the first build loaded on a branch")]
+#[given(
+    "a build whose spice_file holds the lookup3 key of /resources/systemgenerated/buckets/<name> for a listed bucket, with spice_unit_in rows for that file's content"
+)]
+#[given(
+    "a loaded build holding a 0x0f value that no spice_gom_type of the build's client.gom holds"
+)]
+#[given(
+    "a loaded build holding a 0x05 value, in a field whose declared tag is 0x05, with no spice_gom_member at value - 1"
+)]
+fn a_loaded_build(world: &mut World) {
+    check_spice(world, |conn| loaded_build(conn, BUILD, 1_000));
+}
+
+#[given("a build loaded after another build of the same branch")]
+fn after_another(world: &mut World) {
+    check_spice(world, |conn| {
+        earlier_build(conn, "live:1:1", "live", 500, 2, 1);
+        loaded_build(conn, BUILD, 1_000);
+    });
+}
+
+#[given("three builds of one branch with valid_ms in increasing order")]
+fn three_builds(world: &mut World) {
+    check_spice(world, |conn| {
+        earlier_build(conn, "live:1:1", "live", 100, 1, 1);
+        earlier_build(conn, "live:2:2", "live", 200, 3, 1);
+        // Another branch's build between them is not the previous build.
+        earlier_build(conn, "pts:9:9", "pts", 900, 7, 7);
+        loaded_build(conn, BUILD, 1_000);
+    });
+}
+
+#[when("the build's check runs")]
+#[when("the third build's check runs")]
+fn check_runs(world: &mut World) {
+    let spice = world.spice.as_ref().unwrap();
+    let data = Map::from_iter([("build".to_owned(), json!(world.build))]);
+    spice.run(vec![(9, data)]);
+}
+
+/// The build's `spice_check` rows of `check`, as (subject, expected, found, missing).
+fn checked(world: &World, check: &str) -> Vec<Vec<Value>> {
+    rows(
+        world,
+        &format!(
+            "SELECT subject, expected, found, missing FROM spice_check \
+             WHERE build = '{BUILD}' AND \"check\" = '{check}' ORDER BY subject"
+        ),
+    )
+}
+
+fn row_of(subject: impl Into<Value>, counts: [Option<i64>; 3]) -> Vec<Value> {
+    let mut row = vec![subject.into()];
+    row.extend(counts.map(|c| json!(c)));
+    row
+}
+
+#[then(
+    "spice_check holds a prototypes row whose subject is that GUID in decimal, with expected 1, found 0 and missing 1"
+)]
+fn missing_prototype(world: &World) {
+    let got = checked(world, "prototypes");
+    assert!(
+        got.contains(&row_of(G3.to_string(), [Some(1), Some(0), Some(1)])),
+        "{got:?}"
+    );
+    assert_eq!(got.len(), 2);
+}
+
+#[then(
+    "spice_check's prototypes row of subject 'all' holds the registered count as expected, the read count as found and their difference as missing"
+)]
+fn prototypes_all(world: &World) {
+    let got = checked(world, "prototypes");
+    assert_eq!(got[1], row_of("all", [Some(3), Some(2), Some(1)]));
+}
+
+#[then(
+    "spice_check holds a buckets row whose subject is that bucket's name, with expected 1, found 0 and missing 1"
+)]
+fn missing_bucket(world: &World) {
+    let got = checked(world, "buckets");
+    assert_eq!(
+        got,
+        [
+            row_of("2.bkt", [Some(1), Some(0), Some(1)]),
+            row_of("all", [Some(3), Some(2), Some(1)])
+        ]
+    );
+}
+
+#[then(
+    "spice_check's buckets row of subject 'all' holds the listed count as expected, the read count as found and their difference as missing"
+)]
+fn buckets_all(world: &World) {
+    let got = checked(world, "buckets");
+    assert!(
+        got.contains(&row_of("all", [Some(3), Some(2), Some(1)])),
+        "{got:?}"
+    );
+}
+
+#[then("that bucket is not listed as missing")]
+fn bucket_read(world: &World) {
+    let subjects: Vec<Value> = checked(world, "buckets")
+        .into_iter()
+        .map(|r| r[0].clone())
+        .collect();
+    assert!(!subjects.contains(&json!("0.bkt")));
+    assert!(!subjects.contains(&json!("1.bkt")));
+    assert!(subjects.contains(&json!("2.bkt")));
+}
+
+#[then(
+    "spice_check holds, for each kind as subject, the previous build's object count as expected, this build's as found, and max(0, expected - found) as missing"
+)]
+fn per_kind(world: &World) {
+    assert_eq!(
+        checked(world, "objects_per_kind"),
+        [
+            row_of("abl", [Some(2), Some(1), Some(1)]),
+            row_of("npc", [Some(1), Some(2), Some(0)])
+        ]
+    );
+}
+
+#[then("its objects-per-kind expected counts are the second build's")]
+fn second_builds(world: &World) {
+    assert_eq!(
+        checked(world, "objects_per_kind"),
+        [
+            row_of("abl", [Some(3), Some(1), Some(2)]),
+            row_of("npc", [Some(1), Some(2), Some(0)])
+        ]
+    );
+}
+
+#[then(
+    "spice_check holds one objects-per-kind row, subject '(no previous build)', with found its object total and expected and missing null"
+)]
+fn first_build(world: &World) {
+    assert_eq!(
+        checked(world, "objects_per_kind"),
+        [row_of("(no previous build)", [None, Some(3), None])]
+    );
+}
+
+#[then("spice_check's unresolved_refs row of subject guid counts it as missing")]
+#[then("spice_check's unresolved_refs row of subject class counts it as missing")]
+#[then("spice_check's unresolved_refs row of subject enum counts it as missing")]
+fn unresolved(world: &World) {
+    assert_eq!(
+        checked(world, "unresolved_refs"),
+        [
+            row_of("class", [Some(2), Some(1), Some(1)]),
+            row_of("enum", [Some(2), Some(1), Some(1)]),
+            row_of("guid", [Some(2), Some(1), Some(1)])
+        ]
+    );
+}
+
+#[then("spice_check holds no unresolved_refs row of subject string")]
+fn no_string_refs(world: &World) {
+    let subjects: Vec<Value> = checked(world, "unresolved_refs")
+        .into_iter()
+        .map(|r| r[0].clone())
+        .collect();
+    assert_eq!(subjects, [json!("class"), json!("enum"), json!("guid")]);
+}
+
+#[then("spice_check holds a guid_proved row whose subject is that object's GUID in decimal")]
+#[then(
+    "spice_check's guid_proved row of subject 'all' holds the object count as expected, the proved count as found and the rest as missing"
+)]
+fn guid_proved(world: &World) {
+    assert_eq!(
+        checked(world, "guid_proved"),
+        [
+            row_of(G4.to_string(), [Some(1), Some(0), Some(1)]),
+            row_of("all", [Some(3), Some(2), Some(1)])
+        ]
+    );
+}
+
+#[then(
+    "spice_check's decode_errors row for its kind counts it as missing, with the kind's units as expected and those decoded ok as found"
+)]
+fn decode_errors(world: &World) {
+    assert_eq!(
+        checked(world, "decode_errors"),
+        [
+            row_of("abl", [Some(1), Some(1), Some(0)]),
+            row_of("npc", [Some(2), Some(1), Some(1)])
+        ]
     );
 }
 

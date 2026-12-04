@@ -5,9 +5,12 @@ use serde_json::{Map, Value, json};
 
 use crate::{Error, gives, row, take, text_at, u16_at, u32_at, u64_at};
 
+/// The declared tag of a field that holds an enum.
+const ENUM: u8 = 0x05;
+
 /// A `spice_gom_type` row per record, a `spice_gom_field_of` row per class record's property ref,
-/// and a `spice_gom_member` row per enum record's member. The default and the enum type are not
-/// read here.
+/// and a `spice_gom_member` row per enum record's member. No field record carries a default, so
+/// default is null; a field declared 0x05 names its enum's type id, the u64 little-endian at 0x21.
 pub(crate) fn read_client_gom(
     b: &[u8],
     input: &Map<String, Value>,
@@ -28,6 +31,7 @@ pub(crate) fn read_client_gom(
         let id = u64_at(r, 8, "record id")?;
         let flags = u16_at(r, 0x10, "record flags")?;
         let (mut parents, mut declared_tag) = ((Value::Null, Value::Null), Value::Null);
+        let mut enum_type = Value::Null;
         let kind = match (flags >> 3) & 0xF {
             1 => "instance",
             2 => {
@@ -45,7 +49,11 @@ pub(crate) fn read_client_gom(
                 "enum"
             }
             3 => {
-                declared_tag = json!(take(r, 0x20, 1, "declared tag")?[0]);
+                let tag = take(r, 0x20, 1, "declared tag")?[0];
+                if tag == ENUM {
+                    enum_type = json!(u64_at(r, 0x21, "enum type")?);
+                }
+                declared_tag = json!(tag);
                 "field"
             }
             4 => {
@@ -76,6 +84,8 @@ pub(crate) fn read_client_gom(
             ("parent1", parents.0),
             ("parent2", parents.1),
             ("declared_tag", declared_tag),
+            ("default", Value::Null),
+            ("enum_type", enum_type),
         ]));
         at += len.next_multiple_of(8);
     }
