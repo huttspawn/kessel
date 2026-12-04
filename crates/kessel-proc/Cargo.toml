@@ -1,0 +1,28 @@
+[package]
+name = "kessel-proc"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+kessel-spice = { path = "../kessel-spice" }
+rannoch-processor = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
+serde_json = "1"
+thiserror = "2"
+zstd = "0.13"
+
+[dev-dependencies]
+migratr = "0.3"
+rannoch-core = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
+rannoch-events = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
+rannoch-queue = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
+rstest = "0.26"
+rstest-bdd = "0.6"
+rstest-bdd-macros = "0.6"
+rusqlite = { version = "0.41", features = ["bundled"] }
+tokio = { version = "1", features = ["macros", "rt", "test-util", "time"] }
+uuid = "1"
+
+[lints]
+workspace = true

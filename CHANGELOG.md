@@ -9,6 +9,8 @@ Versions follow [Cargo semver](https://doc.rust-lang.org/cargo/reference/semver.
 
 ### Added
 
+- **kessel-proc: the readers (#435)** -- the crate of kessel's rannoch actions, and its first seven: `read_header` and `read_prot` (GOM objects: GUID, FQN, kind, layout, payload flag, template id, stream class id and field count, guid_proved, and glommed class ids), `read_stb` (string tables: locale, path, table name, and every entry with its kind), `read_client_gom` (types with their name hash, flags, parents and declared tag; class property refs; enum members), `read_pinf`, `read_pbck` and `read_version`. Each reads a unit's bytes from the byte store by its content hash, which `ByteStore::get` now gives back, and gives its rows for the flows' `store` steps; `SIGNATURES` exports the actions' signatures for the app's build. Scenarios for FR-KESSEL-031, 034, 035 and 036 run the actions through a rannoch Processor over fixtures cut from the live install (3106.1.2).
+
 - **kessel-spice: the spice tables and the byte store (#434)** -- the rebuild's first crate and the cargo workspace. One migratr migration creates spice's 20 tables (builds and files, units, objects, trees as nodes and facts, values, string tables, the client's registers and schema, labels, checks), exposed as `MIGRATIONS_DIR` for the app's build. `ByteStore` keeps each unit's raw bytes once, by sha256, zstd-compressed at `<root>/<first two hex>/<sha256>.zst`, outside SQLite. Scenarios for FR-KESSEL-027, 033 and 040.
 
 ### Removed
