@@ -223,7 +223,7 @@ fn object_with_value(
     name: &str,
     guid: i64,
     field: i64,
-    tag: &str,
+    tag: i64,
     int: i64,
 ) -> String {
     let (content, tree, value) = (
@@ -264,7 +264,7 @@ fn client_gom(
     conn: &Connection,
     build: &str,
     field: i64,
-    declared_tag: &str,
+    declared_tag: Option<i64>,
     enum_type: Option<i64>,
 ) -> String {
     let gom = hash(&format!("{build}/client.gom"));
@@ -276,6 +276,12 @@ fn client_gom(
     .unwrap();
     gom
 }
+
+/// Tags as the bytes carry them (RESEARCH 01a1c428's tag table): an unsigned number, an enum and a
+/// class reference. A field's declared tag in client.gom matches its on-wire tag.
+const UNSIGNED: i64 = 0x01;
+const ENUM_TAG: i64 = 0x05;
+const CLASS_REF: i64 = 0x0F;
 
 /// A u64 as the i64 with the same bits, as spice stores every u64 above `i64::MAX`.
 fn bits(u: u64) -> i64 {
@@ -289,7 +295,9 @@ const FIELD: u64 = 0x4000_0002_7F6E_1C3B;
 fn a_string_ref(world: &mut World) {
     let conn = ontology();
     world.build = "live:1076125:20260403050009".into();
-    client_gom(&conn, &world.build, bits(FIELD), "string ref", None);
+    // Which declared tag marks a string ref is the decoder's to prove (#436); the join reads
+    // only the value's number, so the field record names none.
+    client_gom(&conn, &world.build, bits(FIELD), None, None);
     // The table and an entry its key names: id2 in the high 32 bits, id1 in the low.
     let (id1, id2): (i64, i64) = (1_342_636, 1_167_452);
     let stb = hash("str.itm");
@@ -315,7 +323,7 @@ fn a_string_ref(world: &mut World) {
         "itm.gen.lots.weapon",
         bits(0xE000_0000_23AD_D96F),
         bits(FIELD),
-        "number",
+        UNSIGNED,
         (id2 << 32) | id1,
     );
     world.expected = Some("Exarch's Lightsaber".into());
@@ -367,7 +375,7 @@ fn guid_value(world: &mut World, at: &str, held_in: &str) {
         "itm.gen.lots.armor",
         bits(HOLDER),
         bits(FIELD),
-        "number",
+        UNSIGNED,
         bits(TARGET),
     );
     world.expected = Some(target);
@@ -435,7 +443,7 @@ const CLASS: u64 = 0x8000_0009_6745_3DBA;
 fn a_class_ref(world: &mut World) {
     let conn = ontology();
     world.build = "live:1076125:20260403050009".into();
-    let gom = client_gom(&conn, &world.build, bits(FIELD), "class ref", None);
+    let gom = client_gom(&conn, &world.build, bits(FIELD), Some(CLASS_REF), None);
     conn.execute(
         "INSERT INTO spice_gom_type (gom, id, kind) VALUES (?1, ?2, 'class')",
         params![gom, bits(CLASS)],
@@ -446,7 +454,7 @@ fn a_class_ref(world: &mut World) {
         &conn,
         "pts:1080000:20261120000000",
         bits(FIELD),
-        "class ref",
+        Some(CLASS_REF),
         None,
     );
     conn.execute(
@@ -460,7 +468,7 @@ fn a_class_ref(world: &mut World) {
         "itm.gen.lots.relic",
         bits(HOLDER),
         bits(FIELD),
-        "class ref",
+        CLASS_REF,
         bits(CLASS),
     );
     world.expected = Some(format!("{gom}:{}", bits(CLASS)));
@@ -495,7 +503,13 @@ const ENUM: u64 = 0x4000_0001_2C3D_4E5F;
 fn an_enum(world: &mut World) {
     let conn = ontology();
     world.build = "live:1076125:20260403050009".into();
-    let gom = client_gom(&conn, &world.build, bits(FIELD), "enum", Some(bits(ENUM)));
+    let gom = client_gom(
+        &conn,
+        &world.build,
+        bits(FIELD),
+        Some(ENUM_TAG),
+        Some(bits(ENUM)),
+    );
     for (index, name) in ["Inquisitor", "Warrior", "Agent", "BountyHunter"]
         .iter()
         .enumerate()
@@ -513,7 +527,7 @@ fn an_enum(world: &mut World) {
         "npc.location.dromund_kaas",
         bits(HOLDER),
         bits(FIELD),
-        "enum",
+        ENUM_TAG,
         3,
     );
     world.expected = Some("Agent".into());
