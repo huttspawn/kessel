@@ -46,29 +46,7 @@ pub(crate) fn read_header(
             )));
         }
     };
-    let payload = match flag {
-        ZSTD => {
-            let frame = b.get(start..).ok_or(Error::Short("payload"))?;
-            let mut out = Vec::new();
-            zstd::stream::read::Decoder::new(frame)
-                .map(zstd::stream::read::Decoder::single_frame)
-                .and_then(|mut d| d.read_to_end(&mut out))
-                .map_err(Error::Zstd)?;
-            out
-        }
-        STORED => {
-            let len = usize::try_from(h32).map_err(|_| Error::Short("payload"))?;
-            let end = at(h36)? + len;
-            take(
-                b,
-                start,
-                end.checked_sub(start).ok_or(Error::Short("payload"))?,
-                "payload",
-            )?
-            .to_vec()
-        }
-        other => return Err(Error::Layout(format!("payload flag {other:#04x}"))),
-    };
+    let payload = payload(b)?;
     let in_payload = |offset: u16| usize::from(offset).checked_sub(usize::from(h10));
     let glommed = in_payload(h30).ok_or(Error::Short("glommed class ids"))?;
     let classes = (0..usize::from(h28))
@@ -109,6 +87,49 @@ pub(crate) fn read_header(
     ]))
 }
 
+/// A bucket object's payload: its zstd frame decompressed, or its stored bytes as they are.
+fn payload(b: &[u8]) -> Result<Vec<u8>, Error> {
+    let start = usize::from(u16_at(b, 10, "header")?)
+        .checked_sub(8)
+        .ok_or(Error::Short("header"))?;
+    match take(b, 8, 1, "header")?[0] {
+        ZSTD => {
+            let frame = b.get(start..).ok_or(Error::Short("payload"))?;
+            let mut out = Vec::new();
+            zstd::stream::read::Decoder::new(frame)
+                .map(zstd::stream::read::Decoder::single_frame)
+                .and_then(|mut d| d.read_to_end(&mut out))
+                .map_err(Error::Zstd)?;
+            Ok(out)
+        }
+        STORED => {
+            let len =
+                usize::try_from(u32_at(b, 32, "header")?).map_err(|_| Error::Short("payload"))?;
+            let end = usize::from(u16_at(b, 36, "header")?)
+                .checked_sub(8)
+                .ok_or(Error::Short("header"))?
+                + len;
+            let len = end.checked_sub(start).ok_or(Error::Short("payload"))?;
+            Ok(take(b, start, len, "payload")?.to_vec())
+        }
+        other => Err(Error::Layout(format!("payload flag {other:#04x}"))),
+    }
+}
+
+/// A bucket object's payload and where its field stream starts in it (hdr[36] - hdr[10]), or no
+/// start when the stream is empty (hdr[32] = 0).
+pub(crate) fn stream(b: &[u8]) -> Result<(Vec<u8>, Option<usize>), Error> {
+    take(b, 0, 42, "header")?;
+    let payload = payload(b)?;
+    if u32_at(b, 32, "header")? == 0 {
+        return Ok((payload, None));
+    }
+    let start = usize::from(u16_at(b, 36, "header")?)
+        .checked_sub(usize::from(u16_at(b, 10, "header")?))
+        .ok_or(Error::Short("field stream"))?;
+    Ok((payload, Some(start)))
+}
+
 /// A conversation's `spice_object` row from its PROT header: what the header proves, the rest null.
 pub(crate) fn read_prot(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
     if take(b, 0, 4, "magic")? != b"PROT" {
@@ -129,6 +150,16 @@ pub(crate) fn read_prot(b: &[u8], input: &Map<String, Value>) -> Result<Map<Stri
         ("field_count", Value::Null),
     ]);
     Ok(gives([("spice_object", object)]))
+}
+
+/// A conversation's content region: the bytes after its PROT header's name, whose length (its
+/// NUL included) is the u32 at byte 16.
+pub(crate) fn region(b: &[u8]) -> Result<&[u8], Error> {
+    if take(b, 0, 4, "magic")? != b"PROT" {
+        return Err(Error::Layout("no PROT magic".to_owned()));
+    }
+    let len = usize::try_from(u32_at(b, 16, "name length")?).map_err(|_| Error::Short("name"))?;
+    b.get(20 + len..).ok_or(Error::Short("name"))
 }
 
 /// The first segment of a dotted name, or `singleton` for a name with no dot.

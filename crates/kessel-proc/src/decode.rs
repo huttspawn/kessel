@@ -1,0 +1,636 @@
+//! `decode_stream`: a GOM field stream decoded into one tree of nodes, facts and values, each keyed
+//! by the sha256 of its canonical bytes (FR-KESSEL-032, form 01a2413c rev 13).
+//!
+//! An object (singletons included) decodes from its header's stream start, hdr[36] - hdr[10] of
+//! its decompressed payload; a conversation (.node) from the object at byte 33 of the region after
+//! its PROT header. Either way one embedded object is read, and it must end at the last byte.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::object::{region, stream};
+use crate::{Error, gives, number, row, take};
+
+/// Where a conversation's inner object starts in its region.
+const INNER: usize = 33;
+/// A 0x11 timer's marker that two tick counts follow.
+const TICKS: i64 = 0xDEAD_BEEF;
+/// The shape tags a timer's numbers take, having no wire tag: a signed number, an unsigned one.
+const SIGNED: u16 = 0x102;
+const UNSIGNED: u16 = 0x101;
+
+/// A container's kind, and its code in the canonical bytes.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Object = 1,
+    List = 2,
+    Map = 3,
+    Tuple = 4,
+    Timer = 5,
+}
+
+impl Kind {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Object => "object",
+            Self::List => "list",
+            Self::Map => "map",
+            Self::Tuple => "tuple",
+            Self::Timer => "timer",
+        }
+    }
+}
+
+/// A scalar: its tag and the columns of `spice_value` it fills.
+#[derive(Debug, Clone, Default)]
+struct Scalar {
+    tag: u16,
+    int: Option<i64>,
+    real: Option<f64>,
+    text: Option<String>,
+    xyz: Option<[f64; 3]>,
+}
+
+impl Scalar {
+    fn int(tag: u16, int: i64) -> Self {
+        Self {
+            tag,
+            int: Some(int),
+            ..Self::default()
+        }
+    }
+
+    /// The sha256 of its tag as u16 LE, then by column: int as i64 LE, real as f64 LE, text as
+    /// its u32 LE byte length then its UTF-8, and x, y, z as f64 LE each.
+    fn hash(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(self.tag.to_le_bytes());
+        if let Some(int) = self.int {
+            h.update(int.to_le_bytes());
+        }
+        if let Some(real) = self.real {
+            h.update(real.to_le_bytes());
+        }
+        if let Some(text) = &self.text {
+            // A string's length came from a GOM number of at most u32 range in any real stream;
+            // a longer one saturates rather than wraps.
+            h.update(u32::try_from(text.len()).unwrap_or(u32::MAX).to_le_bytes());
+            h.update(text.as_bytes());
+        }
+        for v in self.xyz.iter().flatten() {
+            h.update(v.to_le_bytes());
+        }
+        h.finalize().into()
+    }
+}
+
+/// What a slot holds: a scalar, or a container.
+#[derive(Debug)]
+enum Held {
+    Value(Scalar),
+    Child(Node),
+}
+
+#[derive(Debug)]
+struct Fact {
+    slot: u64,
+    field: Option<u64>,
+    key: Option<Scalar>,
+    held: Held,
+}
+
+#[derive(Debug)]
+struct Node {
+    kind: Kind,
+    class_id: Option<u64>,
+    facts: Vec<Fact>,
+}
+
+impl Node {
+    fn new(kind: Kind, class_id: Option<u64>, count: u64) -> Self {
+        let facts = Vec::with_capacity(usize::try_from(count.min(1 << 12)).unwrap_or(0));
+        Self {
+            kind,
+            class_id,
+            facts,
+        }
+    }
+
+    /// Its canonical bytes: kind code, class id as u64 LE (0 when none), fact count as u32 LE,
+    /// then each fact in slot order: slot and field as u64 LE (field 0 when none), the key's
+    /// 32-byte hash (zeros when none), then 0x00 and the value's hash or 0x01 and the child's bytes.
+    fn bytes(&self, out: &mut Vec<u8>) {
+        out.push(self.kind as u8);
+        out.extend_from_slice(&self.class_id.unwrap_or(0).to_le_bytes());
+        let count = u32::try_from(self.facts.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&count.to_le_bytes());
+        let mut facts: Vec<&Fact> = self.facts.iter().collect();
+        facts.sort_by_key(|f| f.slot);
+        for fact in facts {
+            out.extend_from_slice(&fact.slot.to_le_bytes());
+            out.extend_from_slice(&fact.field.unwrap_or(0).to_le_bytes());
+            out.extend_from_slice(&fact.key.as_ref().map_or([0; 32], Scalar::hash));
+            match &fact.held {
+                Held::Value(v) => {
+                    out.push(0);
+                    out.extend_from_slice(&v.hash());
+                }
+                Held::Child(child) => {
+                    out.push(1);
+                    child.bytes(out);
+                }
+            }
+        }
+    }
+
+    /// The sha256 of its canonical bytes: the key of the tree it is the root of.
+    fn tree(&self) -> [u8; 32] {
+        let mut bytes = Vec::new();
+        self.bytes(&mut bytes);
+        Sha256::digest(&bytes).into()
+    }
+
+    fn fact_count(&self) -> usize {
+        self.facts
+            .iter()
+            .map(|f| match &f.held {
+                Held::Child(child) => 1 + child.fact_count(),
+                Held::Value(_) => 1,
+            })
+            .sum()
+    }
+}
+
+/// A cursor over a field stream.
+struct Stream<'b> {
+    b: &'b [u8],
+    at: usize,
+}
+
+impl Stream<'_> {
+    fn byte(&mut self, what: &'static str) -> Result<u8, Error> {
+        let b = take(self.b, self.at, 1, what)?[0];
+        self.at += 1;
+        Ok(b)
+    }
+
+    fn bytes(&mut self, n: usize, what: &'static str) -> Result<&[u8], Error> {
+        let s = take(self.b, self.at, n, what)?;
+        self.at += n;
+        Ok(s)
+    }
+
+    /// An unsigned GOM number (0xD0 reads the next byte; 0xD2 is skipped).
+    fn unsigned(&mut self, what: &'static str) -> Result<u64, Error> {
+        let (n, next) = number(self.b, self.at, what)?;
+        self.at = next;
+        Ok(n.cast_unsigned())
+    }
+
+    /// A signed GOM number: 0xC0-0xC7 are negative, 0xD0 means 0, and 0xD2 is a length byte
+    /// followed by that many ASCII digits.
+    fn signed(&mut self, what: &'static str) -> Result<i64, Error> {
+        let first = self.byte(what)?;
+        let len = match first {
+            0..0xC0 => return Ok(i64::from(first)),
+            0xC0..=0xC7 => first - 0xBF,
+            0xC8..=0xCF => first - 0xC7,
+            0xD0 => return Ok(0),
+            0xD2 => {
+                let len = usize::from(self.byte(what)?);
+                let digits = self.bytes(len, what)?;
+                return std::str::from_utf8(digits)
+                    .ok()
+                    .and_then(|d| d.parse().ok())
+                    .ok_or_else(|| Error::Layout(format!("{what}: {digits:02x?} are not digits")));
+            }
+            _ => {
+                return Err(Error::Layout(format!(
+                    "{what}: no GOM number at {first:#04x}"
+                )));
+            }
+        };
+        let digits = self.bytes(usize::from(len), what)?;
+        let value = digits.iter().fold(0_u64, |v, &d| v << 8 | u64::from(d));
+        if first < 0xC8 {
+            i64::try_from(value)
+                .map(i64::wrapping_neg)
+                .map_err(|_| Error::Layout(format!("{what}: -{value} is out of range")))
+        } else {
+            Ok(value.cast_signed())
+        }
+    }
+
+    fn f32(&mut self, what: &'static str) -> Result<f64, Error> {
+        let s = self.bytes(4, what)?;
+        Ok(f64::from(f32::from_le_bytes([s[0], s[1], s[2], s[3]])))
+    }
+
+    /// Two equal counts.
+    fn counts(&mut self, what: &'static str) -> Result<u64, Error> {
+        let (n, again) = (self.unsigned(what)?, self.unsigned(what)?);
+        if n != again {
+            return Err(Error::Layout(format!("{what}: counts {n} and {again}")));
+        }
+        Ok(n)
+    }
+
+    /// A value of `tag`, the cursor just past the tag.
+    fn held(&mut self, tag: u8) -> Result<Held, Error> {
+        let t = u16::from(tag);
+        let scalar = match tag {
+            0x01 | 0x05 | 0x0E | 0x0F => Scalar::int(t, self.unsigned("number")?.cast_signed()),
+            0x02 | 0x14 | 0x15 => Scalar::int(t, self.signed("signed number")?),
+            0x03 => Scalar::int(t, i64::from(self.byte("bool")?)),
+            0x04 => Scalar {
+                tag: t,
+                real: Some(self.f32("float")?),
+                ..Scalar::default()
+            },
+            0x06 => {
+                let len = usize::try_from(self.unsigned("string length")?)
+                    .map_err(|_| Error::Short("string"))?;
+                let text = std::str::from_utf8(self.bytes(len, "string")?)
+                    .map_err(|e| Error::Layout(format!("string is not UTF-8: {e}")))?;
+                Scalar {
+                    tag: t,
+                    text: Some(text.to_owned()),
+                    ..Scalar::default()
+                }
+            }
+            0x12 => Scalar {
+                tag: t,
+                xyz: Some([
+                    self.f32("vector")?,
+                    self.f32("vector")?,
+                    self.f32("vector")?,
+                ]),
+                ..Scalar::default()
+            },
+            0x07 => return self.list().map(Held::Child),
+            0x08 => return self.map().map(Held::Child),
+            0x09 => return self.object().map(Held::Child),
+            0x11 => return self.timer().map(Held::Child),
+            0x18 => return self.tuple().map(Held::Child),
+            other => {
+                return Err(Error::Layout(format!(
+                    "no tag {other:#04x} at {}",
+                    self.at.saturating_sub(1)
+                )));
+            }
+        };
+        Ok(Held::Value(scalar))
+    }
+
+    /// An embedded object: its class id, its field count, then per field a field-id delta, a tag
+    /// and a value; each field id is the running sum of the deltas.
+    fn object(&mut self) -> Result<Node, Error> {
+        let class_id = self.unsigned("class id")?;
+        let count = self.unsigned("field count")?;
+        let mut node = Node::new(Kind::Object, Some(class_id), count);
+        let mut field = 0_u64;
+        for _ in 0..count {
+            field = field.wrapping_add(self.unsigned("field id")?);
+            let tag = self.byte("tag")?;
+            let held = self.held(tag)?;
+            node.facts.push(Fact {
+                slot: field,
+                field: Some(field),
+                key: None,
+                held,
+            });
+        }
+        Ok(node)
+    }
+
+    /// A list: its element tag, its count twice, then index and value pairs.
+    fn list(&mut self) -> Result<Node, Error> {
+        let tag = self.byte("element tag")?;
+        let count = self.counts("list")?;
+        let mut node = Node::new(Kind::List, None, count);
+        for _ in 0..count {
+            let slot = self.unsigned("list index")?;
+            let held = self.held(tag)?;
+            node.facts.push(Fact {
+                slot,
+                field: None,
+                key: None,
+                held,
+            });
+        }
+        Ok(node)
+    }
+
+    /// A map: its key tag, its value tag, its count twice, then key and value pairs. A key of tag
+    /// 0x00 is a signed number.
+    fn map(&mut self) -> Result<Node, Error> {
+        let (key_tag, value_tag) = (self.byte("key tag")?, self.byte("value tag")?);
+        let count = self.counts("map")?;
+        let mut node = Node::new(Kind::Map, None, count);
+        for slot in 0..count {
+            let key = if key_tag == 0 {
+                Scalar::int(0, self.signed("map key")?)
+            } else {
+                match self.held(key_tag)? {
+                    Held::Value(key) => key,
+                    Held::Child(_) => {
+                        return Err(Error::Layout(format!(
+                            "a map key of tag {key_tag:#04x} is a container"
+                        )));
+                    }
+                }
+            };
+            let held = self.held(value_tag)?;
+            node.facts.push(Fact {
+                slot,
+                field: None,
+                key: Some(key),
+                held,
+            });
+        }
+        Ok(node)
+    }
+
+    /// A tuple: its count twice, then per element its position counting from 1, a tag and a value.
+    fn tuple(&mut self) -> Result<Node, Error> {
+        let count = self.counts("tuple")?;
+        let mut node = Node::new(Kind::Tuple, None, count);
+        for slot in 1..=count {
+            let position = self.unsigned("tuple position")?;
+            if position != slot {
+                return Err(Error::Layout(format!(
+                    "tuple position {position} where {slot} was due"
+                )));
+            }
+            let tag = self.byte("tag")?;
+            let held = self.held(tag)?;
+            node.facts.push(Fact {
+                slot,
+                field: None,
+                key: None,
+                held,
+            });
+        }
+        Ok(node)
+    }
+
+    /// A 0x11 `HeroTimer`: state since, state, a one-byte real-time flag, start, stop, last fired,
+    /// fire rate, elapsed, marker and script, then a tick count and elapsed ticks when the marker is
+    /// 0xDEADBEEF; each a fact by position, counting from 1.
+    fn timer(&mut self) -> Result<Node, Error> {
+        let mut numbers = vec![
+            Scalar::int(SIGNED, self.signed("timer")?),
+            Scalar::int(SIGNED, self.signed("timer")?),
+            Scalar::int(UNSIGNED, i64::from(self.byte("timer")?)),
+        ];
+        for _ in 0..6 {
+            numbers.push(Scalar::int(SIGNED, self.signed("timer")?));
+        }
+        let marker = numbers.last().and_then(|n| n.int);
+        numbers.push(Scalar::int(SIGNED, self.signed("timer")?));
+        if marker == Some(TICKS) {
+            numbers.push(Scalar::int(SIGNED, self.signed("timer")?));
+            numbers.push(Scalar::int(SIGNED, self.signed("timer")?));
+        }
+        let mut node = Node::new(Kind::Timer, None, 12);
+        for (slot, n) in (1..).zip(numbers) {
+            node.facts.push(Fact {
+                slot,
+                field: None,
+                key: None,
+                held: Held::Value(n),
+            });
+        }
+        Ok(node)
+    }
+}
+
+/// One embedded object read from `b` at `at`, which must end at `b`'s last byte.
+fn read_root(b: &[u8], at: usize) -> Result<Node, Error> {
+    let mut s = Stream { b, at };
+    let root = s.object()?;
+    match b.len() - s.at.min(b.len()) {
+        0 => Ok(root),
+        left => Err(Error::Layout(format!(
+            "{left} bytes after the object, from {}",
+            s.at
+        ))),
+    }
+}
+
+/// The tree a unit of `kind` decodes to.
+fn decode(b: &[u8], kind: &str) -> Result<Node, Error> {
+    match kind {
+        "object" => match stream(b)? {
+            (_, None) => Ok(Node::new(Kind::Object, None, 0)),
+            (payload, Some(start)) => read_root(&payload, start),
+        },
+        "node" => read_root(region(b)?, INNER),
+        other => Err(Error::Layout(format!("no unit kind {other}"))),
+    }
+}
+
+/// `bytes` as lowercase hex.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::with_capacity(64), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// The rows of a decoded tree, its nodes numbered in stream pre-order from the root's 0.
+#[derive(Default)]
+struct Rows {
+    nodes: Vec<Value>,
+    facts: Vec<Value>,
+    values: HashMap<String, Value>,
+}
+
+impl Rows {
+    fn value(&mut self, v: &Scalar) -> String {
+        let key = hex(&v.hash());
+        self.values.entry(key.clone()).or_insert_with(|| {
+            let [x, y, z] = v.xyz.map_or([None; 3], |xyz| xyz.map(Some));
+            row([
+                ("value", json!(key)),
+                ("tag", json!(v.tag)),
+                ("int", json!(v.int)),
+                ("real", json!(v.real)),
+                ("text", json!(v.text)),
+                ("x", json!(x)),
+                ("y", json!(y)),
+                ("z", json!(z)),
+            ])
+        });
+        key
+    }
+
+    fn node(&mut self, tree: &str, node: &Node, parent: Option<usize>) -> usize {
+        let number = self.nodes.len();
+        self.nodes.push(row([
+            ("tree", json!(tree)),
+            ("node", json!(number)),
+            ("parent", json!(parent)),
+            ("tag", json!(node.kind.tag())),
+            ("class_id", json!(node.class_id.map(u64::cast_signed))),
+        ]));
+        for fact in &node.facts {
+            let key = fact.key.as_ref().map(|k| self.value(k));
+            let (value, child) = match &fact.held {
+                Held::Value(v) => (Some(self.value(v)), None),
+                Held::Child(c) => (None, Some(self.node(tree, c, Some(number)))),
+            };
+            self.facts.push(row([
+                ("tree", json!(tree)),
+                ("node", json!(number)),
+                ("slot", json!(fact.slot.cast_signed())),
+                ("field", json!(fact.field.map(u64::cast_signed))),
+                ("value", json!(value)),
+                ("key", json!(key)),
+                ("child", json!(child)),
+            ]));
+        }
+        number
+    }
+}
+
+/// A unit's tree, as its `tree` key, its `spice_node`, `spice_fact` and `spice_value` rows and its
+/// `spice_decode` row. A stream that does not decode gives a failed `spice_decode` row, no rows of
+/// a tree, and an empty `tree`. It returns a `Result` to share the readers' signature.
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn decode_stream(
+    b: &[u8],
+    input: &Map<String, Value>,
+) -> Result<Map<String, Value>, Error> {
+    let content = &input["content"];
+    let kind = input
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let decode_row = |status: &str, error: Option<String>, facts: usize| {
+        row([
+            ("content", content.clone()),
+            ("decoder", json!("decode_stream")),
+            ("status", json!(status)),
+            ("error", json!(error)),
+            ("values_read", json!(facts)),
+        ])
+    };
+    let root = match decode(b, kind) {
+        Ok(root) => root,
+        Err(e) => {
+            return Ok(gives([
+                ("tree", json!("")),
+                ("spice_decode", decode_row("failed", Some(e.to_string()), 0)),
+                ("spice_node", json!([])),
+                ("spice_fact", json!([])),
+                ("spice_value", json!([])),
+            ]));
+        }
+    };
+    let tree = hex(&root.tree());
+    let mut rows = Rows::default();
+    rows.node(&tree, &root, None);
+    Ok(gives([
+        ("spice_decode", decode_row("ok", None, root.fact_count())),
+        ("tree", json!(tree)),
+        ("spice_node", Value::Array(rows.nodes)),
+        ("spice_fact", Value::Array(rows.facts)),
+        ("spice_value", rows.values.into_values().collect()),
+    ]))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn read(stream: &[u8]) -> Result<Node, Error> {
+        read_root(stream, 0)
+    }
+
+    fn value(b: &[u8], tag: u8) -> Scalar {
+        match (Stream { b, at: 0 }).held(tag).unwrap() {
+            Held::Value(v) => v,
+            Held::Child(_) => panic!("a container"),
+        }
+    }
+
+    #[test]
+    fn signed_numbers_read_as_claim_23_gives_them() {
+        let signed = |b: &[u8]| Stream { b, at: 0 }.signed("n").unwrap();
+        assert_eq!(signed(&[0xC0, 0x05]), -5);
+        assert_eq!(signed(&[0xC8, 0x05]), 5);
+        assert_eq!(signed(&[0xD0]), 0);
+        assert_eq!(signed(&[0xD2, 0x03, b'1', b'2', b'3']), 123);
+        assert_eq!(signed(&[0x17]), 0x17);
+        assert!(
+            Stream {
+                b: &[0xD2, 2, b'x'],
+                at: 0
+            }
+            .signed("n")
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_tuple_out_of_order_is_refused() {
+        assert!(
+            (Stream {
+                b: &[1, 1, 2, 2, 1],
+                at: 0
+            })
+            .held(0x18)
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn unequal_counts_are_refused() {
+        assert!(
+            (Stream {
+                b: &[2, 1, 2, 0, 1],
+                at: 0
+            })
+            .held(0x07)
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn bytes_after_the_object_are_refused() {
+        assert!(read(&[0, 0]).is_ok());
+        assert!(read(&[0, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn a_value_hash_covers_its_tag_and_columns() {
+        let mut expected = Sha256::new();
+        expected.update(1_u16.to_le_bytes());
+        expected.update(1000_i64.to_le_bytes());
+        let expected: [u8; 32] = expected.finalize().into();
+        assert_eq!(value(&[0xC9, 0x03, 0xE8], 0x01).hash(), expected);
+        let mut text = Sha256::new();
+        text.update(6_u16.to_le_bytes());
+        text.update(2_u32.to_le_bytes());
+        text.update(b"hi");
+        let text: [u8; 32] = text.finalize().into();
+        assert_eq!(value(&[2, b'h', b'i'], 0x06).hash(), text);
+        assert_ne!(Scalar::int(1, 7).hash(), Scalar::int(2, 7).hash());
+    }
+
+    #[test]
+    fn an_unknown_tag_or_a_bare_zero_is_refused() {
+        assert!((Stream { b: &[0], at: 0 }).held(0x00).is_err());
+        assert!((Stream { b: &[0], at: 0 }).held(0x0A).is_err());
+    }
+
+    #[test]
+    fn an_unknown_kind_is_refused() {
+        assert!(decode(&[], "stb").is_err());
+    }
+}

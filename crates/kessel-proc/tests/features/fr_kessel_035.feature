@@ -1,4 +1,4 @@
-# Generated from FR-KESSEL-035 (revision 5). Do not hand-edit.
+# Generated from FR-KESSEL-035 (revision 7). Do not hand-edit.
 # Fixtures: tests/fixtures/, cut from the live install (~/swtor/Assets) on 2026-12-04;
 # its version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121.
 Feature: Each client.gom's types, class fields and enum members are recorded
@@ -30,6 +30,20 @@ Feature: Each client.gom's types, class fields and enum members are recorded
     Given a class record of client.gom
     When read_client_gom reads it
     Then spice_gom_type records the parent ids at its offsets 0x18 and 0x20
+
+  @criterion-01a24289-b833-7b82-87aa-8064a8a3ea01
+  # crate: kessel-proc
+  Scenario: A field's declared tag is recorded and its default is null
+    Given a field record of the live install's client.gom
+    When read_client_gom reads it
+    Then spice_gom_type records the raw byte at the record's offset 0x20 as its declared tag and records its default as null
+
+  @criterion-01a24289-b833-7b82-87aa-8075e5903e16
+  # crate: kessel-proc
+  Scenario: A field's enum type is recorded
+    Given a field record of the live install's client.gom whose declared tag is 0x05
+    When read_client_gom reads it
+    Then spice_gom_type records the u64 little-endian at the record's offset 0x21 as the field's enum type
 
   @criterion-01a24289-b833-7b82-87aa-808237383df1
   # crate: kessel-proc

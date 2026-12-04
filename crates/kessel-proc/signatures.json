@@ -13,5 +13,11 @@
   { "action": "read_pbck", "takes": { "content": "string" },
     "gives": { "spice_bucket_listed": "list<string>" } },
   { "action": "read_version", "takes": { "content": "string" },
-    "gives": { "apes_version": "string", "code_changelist": "number", "db_version": "number" } }
+    "gives": { "apes_version": "string", "code_changelist": "number", "db_version": "number" } },
+  { "action": "decode_stream", "takes": { "content": "string", "kind": "string" },
+    "gives": { "tree": "string", "spice_decode": "any", "spice_node": "list<string>",
+      "spice_fact": "list<string>", "spice_value": "list<string>" } },
+  { "action": "unpack" },
+  { "action": "check", "takes": { "build": "string" },
+    "gives": { "spice_check": "list<string>" } }
 ]
