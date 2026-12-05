@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 kessel-spice = { path = "../kessel-spice" }
+# The XML reader the oracle's xml_parser.rs used, at its version.
+quick-xml = "0.31"
 rannoch-processor = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 # float_roundtrip: a real passes through rannoch's event JSON and must come back as the bits

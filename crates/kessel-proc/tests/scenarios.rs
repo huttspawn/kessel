@@ -1,8 +1,8 @@
 //! Runs kessel-proc's scenarios from `tests/features/`: FR-KESSEL-031's objects and decode runs,
 //! FR-KESSEL-032's trees, FR-KESSEL-033's string refs, FR-KESSEL-034's string tables,
 //! FR-KESSEL-035's client.gom, FR-KESSEL-036's registers, FR-KESSEL-038's check,
-//! FR-KESSEL-039's unpack and object flow, and rev 7's area and room processors (FR-KESSEL-045,
-//! 046, 047, 050, 054 and 055).
+//! FR-KESSEL-039's unpack and object flow, and rev 7's area, room and xml processors (FR-KESSEL-045,
+//! 046, 047, 050, 054, 055 and 056).
 //!
 //! Each scenario writes its units' bytes to a byte store and sends their events through a rannoch
 //! Processor running the crate's actions over test flows; each fanned-out row reaches a flow of
@@ -33,6 +33,12 @@
 //!   of Hutta (/resources/world/areas/4611686019802841877/): its area.dat, its smallest room
 //!   holding a position property (686 bytes, two instances), and its smallest room holding a
 //!   terrain heightmap blob (key a3ab26ae).
+//! - `dog_horranth_a01_v01_d.tex`, `sky_dro_skydome.mat`, `utest2.epp` and
+//!   `dogfight_surface_1v1_rep_chase_imp.fxspec`: whole files, each the smallest of its kind for its
+//!   scenario: a .tex rooted at `TextureObject` (plain UTF-8), a .mat (EF BB BF, a declaration, child
+//!   elements and text), an .epp (FF FE 3C 00, attributes)
+//!   and the smaller of the two `environments/manaan_main/dogfight_surface_` .fxspec shipped as plain
+//!   UTF-8.
 //!
 //! No object of the live install holds a tag 0x11 timer (all 715,742 bucket objects and 10,752
 //! conversations decoded, and the 747,155 of the 8.0 PTS), so the timer scenarios read synthetic
@@ -77,6 +83,8 @@ struct World {
     build: String,
     /// What a scenario read back from the byte store.
     read_back: Vec<Vec<u8>>,
+    /// The rows a scenario's query answered.
+    answered: Vec<Vec<Value>>,
 }
 
 #[rstest::fixture]
@@ -202,9 +210,10 @@ const TABLES: &[(u16, &str, &[&str])] = &[
     (35, "spice_label", &["id", "of", "name", "status"]),
 ];
 
-/// The flows of rev 7's area and room units.
+/// The flows of rev 7's area, room and xml units.
 const AREA: u16 = 40;
 const ROOM: u16 = 41;
+const XML: u16 = 42;
 
 /// The `ty` of `table`'s row flow.
 fn to(table: &str) -> u16 {
@@ -304,6 +313,7 @@ fn flows() -> Vec<(String, FlowDoc)> {
                     "code_changelist": "$code_changelist", "db_version": "$db_version" } } } }] }),
         tree_flow("area", AREA, "read_area"),
         tree_flow("room", ROOM, "read_room"),
+        tree_flow("xml", XML, "read_xml"),
         reader(
             "check",
             9,
@@ -1497,10 +1507,12 @@ fn node_bytes(conn: &Connection, tree: &str, node: i64, out: &mut Vec<u8>) {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    let code = ["object", "list", "map", "tuple", "timer"]
-        .iter()
-        .position(|t| *t == tag)
-        .unwrap();
+    let code = [
+        "object", "list", "map", "tuple", "timer", "element", "record",
+    ]
+    .iter()
+    .position(|t| *t == tag)
+    .unwrap();
     out.push(u8::try_from(code + 1).unwrap());
     out.extend_from_slice(&class_id.unwrap_or(0).to_le_bytes());
     let mut facts = conn
@@ -2751,7 +2763,11 @@ fn rev7(world: &mut World, fixture_name: &str, kind: &str) {
 /// Decodes `units` through the flow of the scenario's kind, in the scenario's spice or a new one.
 fn decode_rev7(world: &mut World, units: &[Vec<u8>]) {
     let spice = world.spice.take().unwrap_or_else(Spice::new);
-    let ty = if world.kind == "area" { AREA } else { ROOM };
+    let ty = match world.kind.as_str() {
+        "area" => AREA,
+        "xml" => XML,
+        _ => ROOM,
+    };
     let events = units
         .iter()
         .map(|unit| (ty, spice.unit(unit, of_kind(&world.kind))))
@@ -3165,6 +3181,397 @@ fn area_end(world: &World) {
     let got = rows(world, "SELECT status, bytes_unread FROM spice_decode");
     assert_eq!(got, [vec![json!("ok"), json!(46 + world.unit.len() - end)]]);
     assert_eq!(records_named(world, "area", "asset").len(), assets.len());
+}
+
+// Rev 7: read_xml (FR-KESSEL-045, 047 and 056).
+
+/// What an element holds, in document order: an attribute's name and text, a child, or text.
+#[derive(Debug, PartialEq)]
+enum Part {
+    Attribute(String, String),
+    Child(Element),
+    Text(String),
+}
+
+/// An element: its name and what it holds.
+#[derive(Debug, PartialEq)]
+struct Element {
+    name: String,
+    parts: Vec<Part>,
+}
+
+/// The text of an XML fixture: UTF-16-LE after FF FE, else UTF-8 after its mark when it has one.
+fn xml_text(b: &[u8]) -> String {
+    match b {
+        [0xFF, 0xFE, rest @ ..] => String::from_utf16(
+            &rest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&p| u16::from_le_bytes(p))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap(),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec()).unwrap(),
+        _ => String::from_utf8(b.to_vec()).unwrap(),
+    }
+}
+
+/// The root element of an XML fixture, read by the test apart from `read_xml`. The fixtures hold
+/// no entity, comment or CDATA, and their attribute values are double-quoted; text is trimmed and
+/// whitespace alone is not text.
+fn xml_root(b: &[u8]) -> Element {
+    let text = xml_text(b);
+    assert!(!text.contains('&') && !text.contains("<!"));
+    let mut open: Vec<Element> = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(lt) = rest.find('<') {
+        let between = rest[..lt].trim();
+        if !between.is_empty() {
+            let parent = open.last_mut().unwrap();
+            parent.parts.push(Part::Text(between.to_owned()));
+        }
+        let gt = lt + rest[lt..].find('>').unwrap();
+        let tag = &rest[lt + 1..gt];
+        rest = &rest[gt + 1..];
+        if tag.starts_with('?') {
+            continue;
+        }
+        if tag.starts_with('/') {
+            let done = open.pop().unwrap();
+            match open.last_mut() {
+                Some(parent) => parent.parts.push(Part::Child(done)),
+                None => return done,
+            }
+            continue;
+        }
+        let empty = tag.ends_with('/');
+        let tag = tag.trim_end_matches('/').trim();
+        let (name, mut attrs) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
+        let mut element = Element {
+            name: name.to_owned(),
+            parts: Vec::new(),
+        };
+        while let Some((key, after)) = attrs.split_once("=\"") {
+            let (value, after) = after.split_once('"').unwrap();
+            element
+                .parts
+                .push(Part::Attribute(key.trim().to_owned(), value.to_owned()));
+            attrs = after;
+        }
+        if empty {
+            match open.last_mut() {
+                Some(parent) => parent.parts.push(Part::Child(element)),
+                None => return element,
+            }
+        } else {
+            open.push(element);
+        }
+    }
+    panic!("no root element")
+}
+
+/// The name a label of xml holds for `id`, checking its status is client.
+fn xml_name(world: &World, id: i64) -> String {
+    let got = rows(
+        world,
+        &format!("SELECT name, status FROM spice_label WHERE of = 'xml' AND id = {id}"),
+    );
+    assert_eq!(got.len(), 1, "the label of {id}: {got:?}");
+    assert_eq!(got[0][1], "client");
+    got[0][0].as_str().unwrap().to_owned()
+}
+
+/// The element node `node` of the decoded unit's tree as spice holds it: its name from its class
+/// id's label; its facts in slot order, each an attribute (a value with a field, tag 0x100), a
+/// child element (whose field is its name's label id), or text (a value with no field, 0x100).
+fn spice_element(world: &World, node: i64) -> Element {
+    let got = rows(
+        world,
+        &format!("SELECT tag, class_id FROM spice_node WHERE node = {node}"),
+    );
+    assert_eq!(got[0][0], "element");
+    let class_id = got[0][1].as_i64().unwrap();
+    let facts = rows(
+        world,
+        &format!(
+            "SELECT f.slot, f.field, f.child, v.tag, v.text FROM spice_fact f \
+             LEFT JOIN spice_value v ON v.value = f.value WHERE f.node = {node} ORDER BY f.slot"
+        ),
+    );
+    let parts = facts
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            assert_eq!(f[0], json!(i), "slots count from 0");
+            match (&f[1], &f[2]) {
+                (Value::Number(field), Value::Number(child)) => {
+                    let child = spice_element(world, child.as_i64().unwrap());
+                    assert_eq!(field.as_i64(), Some(label("xml", &child.name)));
+                    Part::Child(child)
+                }
+                (Value::Number(field), Value::Null) => {
+                    assert_eq!(f[3], 0x100);
+                    let name = xml_name(world, field.as_i64().unwrap());
+                    Part::Attribute(name, f[4].as_str().unwrap().to_owned())
+                }
+                (Value::Null, Value::Null) => {
+                    assert_eq!(f[3], 0x100);
+                    Part::Text(f[4].as_str().unwrap().to_owned())
+                }
+                other => panic!("a fact holds {other:?}"),
+            }
+        })
+        .collect();
+    Element {
+        name: xml_name(world, class_id),
+        parts,
+    }
+}
+
+/// The decoded unit's root element, which must be node 0 of the one tree `spice_unit` names.
+fn spice_root(world: &World) -> Element {
+    let got = rows(
+        world,
+        "SELECT u.tree, n.tree FROM spice_unit u JOIN spice_node n ON n.node = 0 AND n.parent IS NULL",
+    );
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0][0], got[0][1]);
+    spice_element(world, 0)
+}
+
+/// Every attribute of `element` and its descendants, each with its element's name.
+fn attributes(element: &Element) -> Vec<(String, String, String)> {
+    element
+        .parts
+        .iter()
+        .flat_map(|p| match p {
+            Part::Attribute(k, v) => vec![(element.name.clone(), k.clone(), v.clone())],
+            Part::Child(c) => attributes(c),
+            Part::Text(_) => vec![],
+        })
+        .collect()
+}
+
+#[given("a .tex unit from the live install")]
+#[given("a .tex file from the live install, whose root element is TextureObject")]
+fn a_tex(world: &mut World) {
+    rev7(world, "dog_horranth_a01_v01_d.tex", "xml");
+    assert_eq!(xml_root(&world.unit).name, "TextureObject");
+}
+
+#[given("an XML document from the live install")]
+#[given("an .epp file from the live install, which begins FF FE 3C 00")]
+#[given("a .epp file from the live install whose elements carry attributes")]
+fn an_epp(world: &mut World) {
+    rev7(world, "utest2.epp", "xml");
+    assert_eq!(world.unit[..4], [0xFF, 0xFE, 0x3C, 0x00]);
+    assert!(!attributes(&xml_root(&world.unit)).is_empty());
+}
+
+#[given("a .mat file from the live install")]
+fn a_mat(world: &mut World) {
+    rev7(world, "sky_dro_skydome.mat", "xml");
+}
+
+#[given(
+    "an environments/manaan_main/dogfight_surface_ .fxspec from the live install, shipped as plain UTF-8"
+)]
+fn a_plain_fxspec(world: &mut World) {
+    rev7(world, "dogfight_surface_1v1_rep_chase_imp.fxspec", "xml");
+    assert!(world.unit.starts_with(b"<nodeWClasses>"));
+    assert!(std::str::from_utf8(&world.unit).is_ok());
+}
+
+#[given("a spice holding a decoded GOM object and a decoded .tex unit")]
+fn an_object_and_a_tex(world: &mut World) {
+    let spice = Spice::new();
+    let object = fixture("abl.sith_warrior.ravage.obj");
+    let tex = fixture("dog_horranth_a01_v01_d.tex");
+    spice.run(vec![
+        (1, spice.unit(&object, of_kind("object"))),
+        (XML, spice.unit(&tex, of_kind("xml"))),
+    ]);
+    // A GOM field's label comes from the client's names, not from a processor; the scenario
+    // gives the object's first field one, of field, as spice holds such a label.
+    let conn = spice.conn();
+    conn.execute(
+        "INSERT INTO spice_label (id, of, name, status) \
+         SELECT f.field, 'field', 'ravageField', 'client' FROM spice_object o \
+         JOIN spice_fact f ON f.tree = o.tree AND f.node = 0 ORDER BY f.slot LIMIT 1",
+        [],
+    )
+    .unwrap();
+    world.spice = Some(spice);
+}
+
+#[when("read_xml decodes it")]
+fn read_xml(world: &mut World) {
+    let unit = world.unit.clone();
+    decode_rev7(world, &[unit]);
+    let got = rows(world, "SELECT decoder, status FROM spice_decode");
+    assert_eq!(got, [vec![json!("read_xml"), json!("ok")]]);
+}
+
+#[when("the agent queries spice_fact joined to spice_label by slot name")]
+fn query_by_name(world: &mut World) {
+    world.answered = rows(
+        world,
+        "SELECT f.tree, l.of, l.name FROM spice_fact f JOIN spice_label l ON l.id = f.field \
+         WHERE l.name IN ('ravageField', 'MagFilter') ORDER BY l.name",
+    );
+}
+
+#[then("facts of both trees are answered by that one query")]
+fn both_answered(world: &World) {
+    let object_tree = object(world, "tree");
+    let tex_tree = rows(world, "SELECT tree FROM spice_unit WHERE kind = 'xml'")[0][0].clone();
+    let answered: Vec<(Value, Value)> = world
+        .answered
+        .iter()
+        .map(|r| (r[0].clone(), r[2].clone()))
+        .collect();
+    assert_eq!(
+        answered,
+        [
+            (tex_tree, json!("MagFilter")),
+            (object_tree, json!("ravageField")),
+        ]
+    );
+}
+
+#[then(
+    "spice_unit.tree names a tree whose nodes, facts and values are rows of spice_node, spice_fact and spice_value"
+)]
+fn tex_tree(world: &World) {
+    let tree = rows(world, "SELECT tree FROM spice_unit")[0][0].clone();
+    let tree = tree.as_str().unwrap();
+    let mut bytes = Vec::new();
+    node_bytes(&db(world), tree, 0, &mut bytes);
+    assert_eq!(sha256(&bytes), tree);
+    let count = |sql: &str| rows(world, sql)[0][0].as_i64().unwrap();
+    // The TextureObject and its ten children, each child holding its text.
+    assert_eq!(count("SELECT count(*) FROM spice_node"), 11);
+    assert_eq!(count("SELECT count(*) FROM spice_fact"), 20);
+    assert_eq!(
+        count("SELECT count(*) FROM spice_fact f JOIN spice_value v ON v.value = f.value"),
+        10
+    );
+    for table in ["spice_node", "spice_fact"] {
+        let others = format!("SELECT count(*) FROM {table} WHERE tree <> '{tree}'");
+        assert_eq!(count(&others), 0, "{table}");
+    }
+    assert_eq!(spice_root(world), xml_root(&world.unit));
+}
+
+#[then(
+    "each attribute's fact has as its field the FNV-1a 64 of \"xml:\" followed by the attribute's name"
+)]
+fn attribute_fields(world: &World) {
+    let expected = attributes(&xml_root(&world.unit));
+    let got: Vec<(String, String, String)> = rows(
+        world,
+        "SELECT f.field, v.text FROM spice_fact f JOIN spice_value v ON v.value = f.value \
+         WHERE f.field IS NOT NULL ORDER BY f.node, f.slot",
+    )
+    .into_iter()
+    .map(|r| {
+        let field = r[0].as_i64().unwrap();
+        let (_, name, _) = expected
+            .iter()
+            .find(|(_, k, _)| label("xml", k) == field)
+            .unwrap_or_else(|| panic!("no attribute's label is {field}"));
+        (
+            String::new(),
+            name.clone(),
+            r[1].as_str().unwrap().to_owned(),
+        )
+    })
+    .collect();
+    let expected: Vec<_> = expected
+        .into_iter()
+        .map(|(_, k, v)| (String::new(), k, v))
+        .collect();
+    assert_eq!(got, expected);
+}
+
+#[then("each attribute's value is a spice_value with tag 0x100")]
+fn attribute_tags(world: &World) {
+    let expected = attributes(&xml_root(&world.unit));
+    let got = rows(
+        world,
+        "SELECT v.tag, v.text FROM spice_fact f JOIN spice_value v ON v.value = f.value \
+         WHERE f.field IS NOT NULL ORDER BY f.node, f.slot",
+    );
+    let expected: Vec<Vec<Value>> = expected
+        .into_iter()
+        .map(|(_, _, v)| vec![json!(0x100), json!(v)])
+        .collect();
+    assert_eq!(got, expected);
+}
+
+#[then("it gives, with the tree, a label of xml named TextureObject with status client")]
+fn tex_labels(world: &World) {
+    let got = rows(
+        world,
+        "SELECT id, of, name, status FROM spice_label ORDER BY name",
+    );
+    let root = xml_root(&world.unit);
+    let mut names: Vec<String> = std::iter::once(root.name.clone())
+        .chain(root.parts.iter().map(|p| match p {
+            Part::Child(c) => c.name.clone(),
+            other => panic!("{other:?}"),
+        }))
+        .collect();
+    names.sort();
+    names.dedup();
+    let expected: Vec<Vec<Value>> = names
+        .iter()
+        .map(|n| {
+            vec![
+                json!(label("xml", n)),
+                json!("xml"),
+                json!(n),
+                json!("client"),
+            ]
+        })
+        .collect();
+    assert_eq!(got, expected);
+    assert!(names.contains(&"TextureObject".to_owned()));
+}
+
+#[then(
+    "its root is a spice_node with tag element whose class id is the FNV-1a 64 of \"xml:TextureObject\""
+)]
+fn tex_root(world: &World) {
+    let got = rows(world, "SELECT tag, class_id FROM spice_node WHERE node = 0");
+    assert_eq!(
+        got,
+        [vec![json!("element"), json!(label("xml", "TextureObject"))]]
+    );
+    assert_eq!(spice_root(world), xml_root(&world.unit));
+}
+
+#[then("each attribute is a fact of its element, its value the attribute's text")]
+#[then(
+    "each element's child elements and text are its facts, in the order the document gives them"
+)]
+fn whole_document(world: &World) {
+    assert_eq!(spice_root(world), xml_root(&world.unit));
+}
+
+#[then("its root is an element node for Appearance")]
+fn appearance_root(world: &World) {
+    let root = spice_root(world);
+    assert_eq!(root.name, "Appearance");
+    assert_eq!(root, xml_root(&world.unit));
+}
+
+#[then("its root is an element node for nodeWClasses")]
+fn node_w_classes_root(world: &World) {
+    let root = spice_root(world);
+    assert_eq!(root.name, "nodeWClasses");
+    assert_eq!(root, xml_root(&world.unit));
 }
 
 scenarios!("tests/features", fixtures = [world: World]);
