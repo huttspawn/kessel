@@ -1,0 +1,28 @@
+{
+  "name": "spice_file",
+  "ty": 3,
+  "takes": {
+    "row": "any"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_file",
+          "row": {
+            "build": "$build",
+            "archive": "$archive",
+            "key": "$key",
+            "crc32": "$crc32",
+            "compression": "$compression",
+            "packed_size": "$packed_size",
+            "size": "$size",
+            "content": "$content",
+            "head": "$head"
+          }
+        }
+      }
+    }
+  ]
+}

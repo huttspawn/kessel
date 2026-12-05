@@ -1,0 +1,37 @@
+{
+  "name": "sdef",
+  "ty": 106,
+  "takes": {
+    "content": "string",
+    "kind": "string",
+    "size": "number"
+  },
+  "steps": [
+    {
+      "do": "read_sdef"
+    },
+    {
+      "do": "emit",
+      "next": {
+        "ty": 36,
+        "each": "spice_script_listed",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    },
+    {
+      "do": "store",
+      "with": {
+        "store": {
+          "table": "spice_unit",
+          "row": {
+            "content": "$content",
+            "kind": "$kind",
+            "size": "$size"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "name": "spice_bucket_listed",
+  "ty": 29,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_bucket_listed",
+          "row": {
+            "pbck": "$pbck",
+            "position": "$position",
+            "bucket_name": "$bucket_name"
+          }
+        }
+      }
+    }
+  ]
+}

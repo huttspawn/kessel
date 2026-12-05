@@ -1,0 +1,22 @@
+{
+  "name": "check",
+  "ty": 5,
+  "takes": {
+    "build": "string"
+  },
+  "steps": [
+    {
+      "do": "check"
+    },
+    {
+      "do": "emit",
+      "next": {
+        "ty": 34,
+        "each": "spice_check",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    }
+  ]
+}

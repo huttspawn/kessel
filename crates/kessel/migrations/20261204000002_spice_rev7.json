@@ -1,0 +1,5 @@
+{"up": [
+{"op": "add_column", "table": "spice_value", "column": {"name": "w", "type": "REAL"}},
+{"op": "add_column", "table": "spice_decode", "column": {"name": "bytes_unread", "type": "INTEGER"}},
+{"op": "create_table", "table": "spice_script_listed", "columns": [{"name": "sdef", "type": "TEXT", "not_null": true, "primary_key": 1}, {"name": "id", "type": "INTEGER", "not_null": true, "primary_key": 2}, {"name": "flag", "type": "INTEGER", "not_null": true, "primary_key": 3}, {"name": "hash", "type": "INTEGER"}]}
+]}

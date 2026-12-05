@@ -13,6 +13,14 @@
 //! `path` for a string table and `branch` for version.txt. Numbers above `i64::MAX` (keys) are
 //! sent as their bits in an i64, as spice stores them. A file no kind matches has its first four
 //! bytes, as lowercase hex, in its row's `head`.
+//!
+//! The app's flow documents, in `flows/`, decode each unit through kessel-proc's actions and
+//! store every row; the build checks them and compiles them in as [`FLOWS`]. They take the rev 7
+//! kinds' unit events too (types 100 to 114, in FR-KESSEL-048's tell order): each format's flow
+//! stores its tree's rows and the slot labels its processor gives, and the audio kinds' (acb, bnk,
+//! wem) store their `spice_unit` row and decode nothing, since audio is not decoded for now. When
+//! rannoch's reports show the load lane has nothing left to run, [`send_check`] sends the build's
+//! check event, whose flow runs kessel-proc's `check`.
 
 mod bucket;
 mod build;
@@ -23,16 +31,25 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use kessel_spice::ByteStore;
 use rannoch_core::{Event, Sender, Status, clock};
 use rannoch_processor::Action;
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
 use kinds::Kind;
 use myp::Archive;
+
+/// The app's flow documents, checked against kessel-proc's signatures by the build.
+pub const FLOWS: &str = include_str!(concat!(env!("OUT_DIR"), "/flows.json"));
+
+/// The lane the load's events run in, as kessel.toml names it.
+const LOAD_LANE: &str = "load";
 
 /// The event type numbers the producer sends.
 pub mod ty {
@@ -44,6 +61,10 @@ pub mod ty {
     pub const SPICE_FILE: u16 = 3;
     /// A changed or new file's `spice_unit_in` rows, as a list.
     pub const SPICE_UNIT_IN: u16 = 4;
+    /// The build's check event, `{"build"}`, sent once the load lane has nothing left to run.
+    pub const CHECK: u16 = 5;
+    /// rannoch's report, a read event the queue answers itself.
+    pub const REPORT: u16 = 6;
     /// A unit of kind object: a bucket object.
     pub const OBJECT: u16 = 10;
     /// A unit of kind node: a conversation's .node file.
@@ -156,6 +177,9 @@ pub enum Error {
     /// Rannoch refused an event.
     #[error("rannoch: {0}")]
     Send(rannoch_core::Error),
+    /// A report's answer is not the JSON rannoch writes.
+    #[error("rannoch's report: {0}")]
+    Report(serde_json::Error),
 }
 
 /// Reads the install `load` names and sends its build's rows and new units through `sender`,
@@ -231,6 +255,122 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<String, Error> {
         }
     }
     Ok(build)
+}
+
+/// Sends rannoch's report until two reports in a row, at least two of the load lane's
+/// heartbeats apart, show no event of the load waiting or running in the load lane and its
+/// cursor and finished count unchanged between them; then sends the check event of `build`. One
+/// report alone can miss events still in a lane's memory or written and not yet read. `reads`
+/// reads the reports' answers from `_events`, so the report runs in a lane that is not trimmed
+/// and its answers are kept; since an answer lists every event in flight, a report that shows
+/// the load lane busy is followed by the next only after five seconds.
+///
+/// # Errors
+/// [`Error::Send`] when rannoch refuses an event, [`Error::Spice`] when `_events` cannot be read
+/// and [`Error::Report`] when an answer is not a report.
+pub async fn send_check(
+    sender: &Sender<u16, Value>,
+    reads: &Connection,
+    build: &str,
+) -> Result<(), Error> {
+    let heartbeat = rannoch_core::lane_settings()
+        .into_iter()
+        .find(|lane| lane.name == LOAD_LANE)
+        .map_or(20, |lane| lane.heartbeat_ms);
+    let mut quiet = Quiet::new(Duration::from_millis(heartbeat));
+    let mut last = String::new();
+    loop {
+        send(sender, ty::REPORT, Value::Null)?;
+        let answer = loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let answer: Option<(String, String)> = reads
+                .query_row(
+                    "SELECT id, data FROM _events WHERE ty = ?1 AND status = 2 \
+                     ORDER BY id DESC LIMIT 1",
+                    params![ty::REPORT],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((id, data)) = answer
+                && id != last
+            {
+                last = id;
+                break data;
+            }
+        };
+        // The append writes the report's JSON text as a JSON string.
+        let text: String = serde_json::from_str(&answer).map_err(Error::Report)?;
+        let report: Value = serde_json::from_str(&text).map_err(Error::Report)?;
+        if quiet.read(&report, clock::elapsed()) {
+            return send(sender, ty::CHECK, json!({ "build": build }));
+        }
+        if quiet.since.is_none() {
+            tokio::time::sleep(BUSY_WAIT).await;
+        }
+    }
+}
+
+/// How long [`send_check`] waits after a report that shows the load lane busy before it sends
+/// the next.
+const BUSY_WAIT: Duration = Duration::from_secs(5);
+
+/// What the reports have shown of the load lane: the cursor and finished count of the last
+/// report in a row that showed nothing of the load waiting or running, and when it was read.
+#[derive(Debug)]
+pub struct Quiet {
+    heartbeat: Duration,
+    since: Option<(Value, Value, Instant)>,
+}
+
+impl Quiet {
+    /// Nothing seen yet, for a load lane whose heartbeat is `heartbeat`.
+    #[must_use]
+    pub fn new(heartbeat: Duration) -> Self {
+        Self {
+            heartbeat,
+            since: None,
+        }
+    }
+
+    /// Reads the report read at `at`, and says whether the load is done: whether this report and
+    /// the one before it in a row, at least two heartbeats apart, show no event waiting or
+    /// running in the load lane, with the lane's cursor and finished count unchanged between
+    /// them.
+    pub fn read(&mut self, report: &Value, at: Instant) -> bool {
+        let lane = report["lanes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|l| l["lane"] == LOAD_LANE);
+        let in_flight = |events: &Value| in_lane(events, LOAD_LANE);
+        let Some(lane) = lane.filter(|l| {
+            l["counts"]["waiting"] == 0
+                && l["counts"]["running"] == 0
+                && !in_flight(&report["events"])
+        }) else {
+            self.since = None;
+            return false;
+        };
+        let (cursor, finished) = (lane["cursor"].clone(), lane["counts"]["finished"].clone());
+        match &self.since {
+            Some((c, f, then)) if *c == cursor && *f == finished => {
+                at.saturating_duration_since(*then) >= self.heartbeat * 2
+            }
+            _ => {
+                self.since = Some((cursor, finished, at));
+                false
+            }
+        }
+    }
+}
+
+/// Whether the report's event tree `events` holds an event of `lane`.
+fn in_lane(events: &Value, lane: &str) -> bool {
+    events
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|e| e["lane"] == lane || in_lane(&e["events"], lane))
 }
 
 /// The install's .tor archives, opened, in file-name order.

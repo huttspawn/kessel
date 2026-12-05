@@ -1,0 +1,22 @@
+{
+  "name": "spice_unit_in",
+  "ty": 20,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_unit_in",
+          "row": {
+            "file": "$file",
+            "position": "$position",
+            "unit": "$unit"
+          }
+        }
+      }
+    }
+  ]
+}

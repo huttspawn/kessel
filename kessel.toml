@@ -1,0 +1,22 @@
+# kessel's settings: one rannoch settings file. `kessel load` reads ./kessel.toml, or the file
+# the KESSEL_SETTINGS environment variable names.
+
+[kessel]
+# The byte store's root: each unit's bytes at <root>/<first two hex digits>/<sha256>.zst.
+byte_store_root = "data/bytes"
+# The spice database.
+spice_path = "data/spice.sqlite"
+
+# The load lane: every type the producer sends and every flow and child flow of a load, the rev 7
+# unit types (100-114) included. A load is reproducible from the byte store, so its events are
+# trimmed once they have their 2, and none is logged. 8 MB and 20 ms are rannoch's shipped lane settings. The check event (5), its rows
+# (34) and the report (6) run in the default lane.
+[lane.load]
+tys = [
+    1, 2, 3, 4, 10, 11, 12, 13, 14, 15, 16, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
+    35, 36, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114,
+]
+memory_limit_bytes = 8388608
+heartbeat_ms = 20
+events_trim = true
+events_log = false

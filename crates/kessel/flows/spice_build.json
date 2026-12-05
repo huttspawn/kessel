@@ -1,0 +1,26 @@
+{
+  "name": "spice_build",
+  "ty": 1,
+  "takes": {
+    "row": "any"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_build",
+          "row": {
+            "build": "$build",
+            "branch": "$branch",
+            "valid_ms": "$valid_ms",
+            "apes_version": "$apes_version",
+            "code_changelist": "$code_changelist",
+            "db_version": "$db_version",
+            "steam_buildid": "$steam_buildid"
+          }
+        }
+      }
+    }
+  ]
+}

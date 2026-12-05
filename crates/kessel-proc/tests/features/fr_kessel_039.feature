@@ -17,23 +17,9 @@ Feature: Each unit kind is decoded by its flow, whose processors read the unit's
     When decode_stream is given its content and kind node
     Then it decodes the inner object that starts at byte 33 of the region after the empty field stream
 
-  @criterion-01a24321-f2f5-7901-87a5-ee398ed59aaa
-  # crate: the kessel app (the flow documents), with kessel-proc's actions
-  Scenario: An object's row is stored with its tree
-    Given a unit event of kind object from the live install
-    When the object flow runs
-    Then its spice_object row is stored once, after decode_stream, naming its tree
-
   @criterion-01a24321-f2f5-7901-87a5-ee4a25976149
   # crate: kessel-proc
   Scenario: decode_stream reads nothing from spice
     Given a unit of kind object in the byte store and no spice database open
     When decode_stream decodes it
     Then it gives its tree without reading spice
-
-  @criterion-01a24321-f2f5-7901-87a5-ee5980010b79
-  # crate: the kessel app (the flow documents), with kessel-proc's actions
-  Scenario: A conflicting row is ignored
-    Given a spice holding a spice_object row for a unit
-    When the object flow stores a row for the same unit again
-    Then spice_object still holds the first row, unchanged

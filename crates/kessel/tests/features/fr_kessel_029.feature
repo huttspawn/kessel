@@ -1,4 +1,4 @@
-# Generated from FR-KESSEL-029 (revision 8). Do not hand-edit.
+# Generated from FR-KESSEL-029 (revision 10). Do not hand-edit.
 # Fixtures: tests/fixtures/, cut from the live install (~/swtor/Assets) and the 8.0 PTS install (~/swtor-pts/Assets) on 2026-12-04;
 # live version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121;
 # PTS version.txt: apesVersion=2676.25.0, codeChangelist=1079511, dbVersion=20250326000554.
@@ -84,7 +84,7 @@ Feature: Each changed or new file is cut into units, each recorded with where it
   @criterion-01a24289-b642-7012-b8ea-21f772869b1c
   # crate: the kessel app
   Scenario: Text inside a payload is not an object
-    Given an uncompressed payload holding printable text that does not start with a letter or digit
+    Given a synthetic stored bucket whose uncompressed payload holds printable text that does not start with a letter or digit, because no stored payload in the live install holds such text
     When the producer cuts its units
     Then no unit is cut from that text
 
@@ -185,3 +185,10 @@ Feature: Each changed or new file is cut into units, each recorded with where it
     Given a build spice holds and a new build whose .node file is unchanged
     When kessel's agent loads the new build
     Then the producer derives that conversation's dialogue table paths from its PROT header's FQN
+
+  @criterion-01a2437d-ea55-7cc1-a4c6-823480ba60fb
+  # crate: the kessel app
+  Scenario: A build without stb.manifest still tells its dialogue tables
+    Given a build that holds no /resources/gamedata/str/stb.manifest and holds a conversation whose derived dialogue table path for a shipped locale is in the build
+    When the producer reads it
+    Then the entry at that dialogue table path is one unit of kind stb

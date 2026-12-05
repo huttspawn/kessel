@@ -1,7 +1,7 @@
 //! Runs kessel-proc's scenarios from `tests/features/`: FR-KESSEL-031's objects and decode runs,
 //! FR-KESSEL-032's trees, FR-KESSEL-033's string refs, FR-KESSEL-034's string tables,
 //! FR-KESSEL-035's client.gom, FR-KESSEL-036's registers, FR-KESSEL-038's check,
-//! FR-KESSEL-039's unpack and object flow, rev 7's area, room, xml, scpt, dds, bnk, wem and acb
+//! FR-KESSEL-039's unpack and `decode_stream`, rev 7's area, room, xml, scpt, dds, bnk, wem and acb
 //! processors (FR-KESSEL-045, 046, 047, 050, 054, 055, 056, 058, 060, 061, 062 and 063), its sdef
 //! register (FR-KESSEL-059), its model and animation processors (FR-KESSEL-046, 047, 057, 064,
 //! 065, 066, 067 and 068), and FR-KESSEL-051's per-kind counts, told units that did not decode and
@@ -9,7 +9,7 @@
 //!
 //! Each scenario writes its units' bytes to a byte store and sends their events through a rannoch
 //! Processor running the crate's actions over test flows; each fanned-out row reaches a flow of
-//! its own, `unpack.store`, as spice's real flows (#438) will run them. The rows are then read back
+//! its own, `unpack.store`, as the kessel app's flows run them. The rows are then read back
 //! from the store. The check's scenarios set their builds up from rows the test writes (decided by
 //! kessel on #436, 2026-12-04).
 //!
@@ -1311,7 +1311,6 @@ fn restored(unit: &[u8]) -> Vec<u8> {
 
 #[given("an object unit")]
 #[given("an object unit from the live install")]
-#[given("a unit event of kind object from the live install")]
 fn an_object_unit(world: &mut World) {
     world.unit = fixture("abl.sith_warrior.ravage.obj");
     "object".clone_into(&mut world.kind);
@@ -1521,12 +1520,10 @@ fn decode_alone(world: &mut World) {
 
 #[when("decode_stream decodes it")]
 #[when("decode_stream decodes them")]
-#[when("the object flow stores the decode")]
 #[when("decode_stream decodes both")]
 #[when("it is decoded")]
 #[when("decode_stream decodes the inner object")]
 #[when("their hashes are computed")]
-#[when("the object flow runs")]
 fn decode_stream(world: &mut World) {
     if world.spice.is_none() && world.kind == "object" && world.path == "no spice" {
         decode_alone(world);
@@ -2090,19 +2087,6 @@ fn failed_with_zero(world: &World) {
     assert_eq!(got[0][3], json!(0));
 }
 
-#[then("its spice_unit and spice_object rows hold tree as the empty text")]
-fn empty_tree(world: &World) {
-    let got = rows(
-        world,
-        "SELECT u.tree, o.tree FROM spice_unit u JOIN spice_object o ON o.content = u.content",
-    );
-    assert_eq!(got, [vec![json!(""), json!("")]]);
-    assert_eq!(
-        rows(world, "SELECT count(*) FROM spice_node"),
-        [vec![json!(0)]]
-    );
-}
-
 #[then(
     "the root node is numbered 0 and the list's node is numbered after every node the stream reaches before it"
 )]
@@ -2220,7 +2204,7 @@ fn string_ref(world: &World) {
     }
 }
 
-// FR-KESSEL-039: unpack and the object flow.
+// FR-KESSEL-039: unpack.
 
 #[given("a fanned-out row that reaches its child flow as one field holding an object")]
 fn fanned_out(world: &mut World) {
@@ -2243,19 +2227,6 @@ fn unpacked(world: &World) {
     assert_eq!(got[0][2], json!(1));
 }
 
-#[then("its spice_object row is stored once, after decode_stream, naming its tree")]
-fn object_with_tree(world: &World) {
-    let got = rows(
-        world,
-        "SELECT o.fqn, o.tree = u.tree, length(o.tree) FROM spice_object o \
-         JOIN spice_unit u ON u.content = o.content",
-    );
-    assert_eq!(
-        got,
-        [vec![json!("abl.sith_warrior.ravage"), json!(1), json!(64)]]
-    );
-}
-
 #[given("a unit of kind object in the byte store and no spice database open")]
 fn no_spice(world: &mut World) {
     an_object_unit(world);
@@ -2268,37 +2239,6 @@ fn tree_without_spice(world: &World) {
     assert_eq!(out["spice_decode"]["status"], "ok");
     assert_eq!(out["tree"].as_str().unwrap().len(), 64);
     assert_eq!(out["spice_node"][0]["tree"], out["tree"]);
-}
-
-#[given("a spice holding a spice_object row for a unit")]
-fn object_held(world: &mut World) {
-    an_object_unit(world);
-    let spice = Spice::new();
-    let content = spice.store.put(&world.unit).unwrap();
-    spice
-        .conn()
-        .execute(
-            "INSERT INTO spice_object (content, fqn, kind, tree) VALUES (?1, 'first', 'abl', 'x')",
-            [content],
-        )
-        .unwrap();
-    world.spice = Some(spice);
-    world.before = Some(rows(world, "SELECT * FROM spice_object").remove(0));
-}
-
-#[when("the object flow stores a row for the same unit again")]
-fn store_again(world: &mut World) {
-    let spice = world.spice.as_ref().unwrap();
-    spice.run(vec![(1, spice.unit(&world.unit, of_kind("object")))]);
-}
-
-#[then("spice_object still holds the first row, unchanged")]
-fn first_row(world: &World) {
-    let got = rows(world, "SELECT * FROM spice_object");
-    assert_eq!(got, [world.before.clone().unwrap()]);
-    // The flow ran: its unit row is there, with the tree it decoded.
-    let unit = rows(world, "SELECT length(tree) FROM spice_unit");
-    assert_eq!(unit, [vec![json!(64)]]);
 }
 
 // FR-KESSEL-038: the check.

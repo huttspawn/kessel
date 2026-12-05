@@ -1,0 +1,25 @@
+{
+  "name": "spice_check",
+  "ty": 34,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_check",
+          "row": {
+            "build": "$build",
+            "check": "$check",
+            "subject": "$subject",
+            "expected": "$expected",
+            "found": "$found",
+            "missing": "$missing"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "name": "spice_stb",
+  "ty": 23,
+  "takes": {
+    "row": "any"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_stb",
+          "row": {
+            "content": "$content",
+            "locale": "$locale",
+            "path": "$path",
+            "table_name": "$table_name"
+          }
+        }
+      }
+    }
+  ]
+}

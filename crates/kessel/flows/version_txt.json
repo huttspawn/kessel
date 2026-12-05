@@ -1,0 +1,25 @@
+{
+  "name": "version_txt",
+  "ty": 16,
+  "takes": {
+    "content": "string",
+    "kind": "string",
+    "size": "number",
+    "branch": "string"
+  },
+  "steps": [
+    {
+      "do": "read_version.store",
+      "with": {
+        "store": {
+          "table": "spice_unit",
+          "row": {
+            "content": "$content",
+            "kind": "$kind",
+            "size": "$size"
+          }
+        }
+      }
+    }
+  ]
+}

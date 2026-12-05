@@ -1,0 +1,24 @@
+{
+  "name": "spice_node",
+  "ty": 31,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_node",
+          "row": {
+            "tree": "$tree",
+            "node": "$node",
+            "parent": "$parent",
+            "tag": "$tag",
+            "class_id": "$class_id"
+          }
+        }
+      }
+    }
+  ]
+}

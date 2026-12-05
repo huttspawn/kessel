@@ -1,0 +1,23 @@
+{
+  "name": "spice_gom_member",
+  "ty": 27,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_gom_member",
+          "row": {
+            "gom": "$gom",
+            "enum_id": "$enum_id",
+            "index": "$index",
+            "name": "$name"
+          }
+        }
+      }
+    }
+  ]
+}

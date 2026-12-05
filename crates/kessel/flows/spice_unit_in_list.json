@@ -1,0 +1,19 @@
+{
+  "name": "spice_unit_in_list",
+  "ty": 4,
+  "takes": {
+    "spice_unit_in": "list<string>"
+  },
+  "steps": [
+    {
+      "do": "emit",
+      "next": {
+        "ty": 20,
+        "each": "spice_unit_in",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    }
+  ]
+}

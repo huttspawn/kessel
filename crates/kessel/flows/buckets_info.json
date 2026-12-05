@@ -1,0 +1,37 @@
+{
+  "name": "buckets_info",
+  "ty": 15,
+  "takes": {
+    "content": "string",
+    "kind": "string",
+    "size": "number"
+  },
+  "steps": [
+    {
+      "do": "read_pbck"
+    },
+    {
+      "do": "emit",
+      "next": {
+        "ty": 29,
+        "each": "spice_bucket_listed",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    },
+    {
+      "do": "store",
+      "with": {
+        "store": {
+          "table": "spice_unit",
+          "row": {
+            "content": "$content",
+            "kind": "$kind",
+            "size": "$size"
+          }
+        }
+      }
+    }
+  ]
+}

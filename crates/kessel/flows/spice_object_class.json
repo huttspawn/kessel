@@ -1,0 +1,22 @@
+{
+  "name": "spice_object_class",
+  "ty": 22,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_object_class",
+          "row": {
+            "content": "$content",
+            "position": "$position",
+            "class_id": "$class_id"
+          }
+        }
+      }
+    }
+  ]
+}

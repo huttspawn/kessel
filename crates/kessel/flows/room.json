@@ -1,0 +1,74 @@
+{
+  "name": "room",
+  "ty": 101,
+  "takes": {
+    "content": "string",
+    "kind": "string",
+    "size": "number"
+  },
+  "steps": [
+    {
+      "do": "read_room",
+      "next": {
+        "ty": 30,
+        "shape": {
+          "row": "$spice_decode"
+        }
+      }
+    },
+    {
+      "do": "emit",
+      "next": {
+        "ty": 31,
+        "each": "spice_node",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    },
+    {
+      "do": "emit",
+      "next": {
+        "ty": 32,
+        "each": "spice_fact",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    },
+    {
+      "do": "emit",
+      "next": {
+        "ty": 33,
+        "each": "spice_value",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    },
+    {
+      "do": "emit",
+      "next": {
+        "ty": 35,
+        "each": "spice_label",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    },
+    {
+      "do": "store",
+      "with": {
+        "store": {
+          "table": "spice_unit",
+          "row": {
+            "content": "$content",
+            "kind": "$kind",
+            "size": "$size",
+            "tree": "$tree"
+          }
+        }
+      }
+    }
+  ]
+}

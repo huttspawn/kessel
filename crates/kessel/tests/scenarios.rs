@@ -1,12 +1,18 @@
-//! Runs the kessel app's producer scenarios from `tests/features/`: FR-KESSEL-028's build, archive
-//! and file rows, FR-KESSEL-029's units and kinds, FR-KESSEL-030's delta, FR-KESSEL-048's rev 7
-//! kinds and FR-KESSEL-051's files no kind matched.
+//! Runs the kessel app's scenarios from `tests/features/`: FR-KESSEL-027's byte store, FR-KESSEL-028's
+//! build, archive and file rows, FR-KESSEL-029's units and kinds, FR-KESSEL-030's delta and check
+//! event, FR-KESSEL-032's and FR-KESSEL-039's flows, FR-KESSEL-041's load lane, FR-KESSEL-043's
+//! `kessel load`, FR-KESSEL-047's slot labels, FR-KESSEL-048's rev 7 kinds and FR-KESSEL-051's
+//! files no kind matched.
 //!
-//! Each scenario loads an install with `kessel::load`, whose events run through a rannoch
-//! Processor over test flows: each row event and each placement stores its row through
-//! `unpack.store`, and each unit event stores its `spice_unit` row (content, kind and size, no
-//! tree), as #438's real flows will once they decode. The rows and the events are then read
-//! back from the store.
+//! The settings are the repository's kessel.toml, loaded once for the process, so every scenario
+//! runs in the load lane it names. A producer scenario loads an install with `kessel::load`, whose
+//! events run through a rannoch Processor over test flows: each row event and each placement
+//! stores its row through `unpack.store`, and each unit event stores its `spice_unit` row
+//! (content, kind and size, no tree), so a whole install loads quickly. The scenarios that say
+//! they run the app's flows run `kessel::FLOWS` instead: over a cut of the live fixtures holding
+//! only the buckets they read, since a debug build decodes slowly, or on unit events they send
+//! the flows themselves. The rows and the events are then read back from the store. The
+//! `kessel load` scenarios run the binary with a settings file of their own.
 //!
 //! The fixtures in `tests/fixtures/` were cut from the live install (~/swtor/Assets, version.txt
 //! 3106.1.2 / 1078953 / 20261107163121) and the 8.0 PTS install (~/swtor-pts/Assets, 2676.25.0 /
@@ -34,6 +40,13 @@
 //!   `swtor_main_gfx_assets_1.tor` its smallest CWS movie (`galaxy_map/noise_3.swf`) and the PNG
 //!   `tutorial.starfighter_hangar_cosmetics_pane3.dds`; the smaller plain UTF-8
 //!   `dogfight_surface_` .fxspec; and metadata.bin and groupmanifest.bin.
+//! - `chain/swtor_main_area_epsilon_1.tor`, cut on 2026-12-05: the live archive's MYP header as it
+//!   is (its u32 at 28 reads 1) and its two-table chain, each table holding its two smallest
+//!   entries as they are, the file count at 24 set to the four kept.
+//! - `units/ae6356760132db9d.tex`, cut on 2026-12-05: a .tex the live archive
+//!   `swtor_main_art_dynamic_mags_1.tor` files under key 0xae6356760132db9d, decompressed.
+//!
+//! Units the flow scenarios send come from kessel-proc's fixtures (`../kessel-proc/tests/fixtures`).
 //!
 //! Neither install holds a zlib entry, so the zlib scenario writes one. The live install's one
 //! scan that reads text as a name (a '.' at byte 70,663 of bucket 755) lies in a zstd payload,
@@ -51,9 +64,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use kessel::{Branch, Load, ty};
+use kessel::{Branch, Load, Quiet, ty};
 use kessel_spice::ByteStore;
-use rannoch_core::{Config, Rannoch};
+use rannoch_core::{Config, Event, LaneSettings, Rannoch, Sender, Status, clock};
 use rannoch_events::Events;
 use rannoch_processor::{FlowDoc, Processor, Sig, check};
 use rannoch_queue::{Queue, Settings};
@@ -75,8 +88,6 @@ const NO_DIALOGUE: &str = "cnv.test.alex.taxi";
 /// The day the valid-time scenarios give, and its 00:00 UTC in milliseconds.
 const DAY: &str = "2026-11-12";
 const DAY_MS: i64 = 1_794_441_600_000;
-/// The child flow a placements event fans its rows out to.
-const UNIT_IN_ROW: u16 = 40;
 
 /// What a scenario holds between its steps.
 struct World {
@@ -97,6 +108,25 @@ struct World {
     checked: Vec<Value>,
     /// Kept so a scenario's install directories live as long as it does.
     dirs: Vec<PathBuf>,
+    /// Whether the scenario's loads run the app's own flows rather than the test flows.
+    app_flows: bool,
+    /// Unit events a scenario sends straight to the flows, each with its type.
+    events: Vec<(u16, Value)>,
+    /// The content hash of the unit a scenario follows.
+    content: String,
+    /// A row a scenario reads before its step and compares after it.
+    before: Option<Vec<Value>>,
+    /// What a scenario lists of the flow documents.
+    listed: Vec<Value>,
+    /// What `kessel load` gave: its exit status, stdout and stderr.
+    cli: Option<std::process::Output>,
+    /// The reports a check scenario gives the producer, and whether it sent the check.
+    reports: Vec<Value>,
+    check_sent: Option<bool>,
+    /// The load lane's settings and its section, as read.
+    lane: Option<(LaneSettings, Value)>,
+    /// Whether the scenario's build is one whose check lists a missing prototype.
+    missing: bool,
 }
 
 #[rstest::fixture]
@@ -113,6 +143,16 @@ fn world() -> World {
         unit: Vec::new(),
         checked: Vec::new(),
         dirs: Vec::new(),
+        app_flows: false,
+        events: Vec::new(),
+        content: String::new(),
+        before: None,
+        listed: Vec::new(),
+        cli: None,
+        reports: Vec::new(),
+        check_sent: None,
+        lane: None,
+        missing: false,
     }
 }
 
@@ -317,6 +357,41 @@ fn install(world: &mut World, change: &[Entry], extra: &[(&str, Vec<Entry>)], ne
     world.dirs.push(dir);
 }
 
+/// The buckets the live fixtures hold, whole or their front.
+const BUCKETS: &[u32] = &[0, 5, 21, 90, 105, 495, 528, 627];
+
+/// A copy of the live fixtures holding of their buckets only those `keep` names, and not the leg
+/// archive, run through the app's own flows: a load that decodes every object is slow in a debug
+/// build, as is the leg archive's 1,270,055-byte xml unit, so the scenarios that run the app's
+/// flows over a whole install keep it small.
+fn small_install(world: &mut World, keep: &[u32]) {
+    let dir = fresh_dir();
+    let dropped: Vec<u64> = BUCKETS
+        .iter()
+        .filter(|n| !keep.contains(n))
+        .map(|n| kessel_proc::lookup3(&bucket(*n)))
+        .collect();
+    for from in archives(&fixtures("live")) {
+        if from.file_name().is_some_and(|name| name == LEG) {
+            continue;
+        }
+        let to = dir.join(from.file_name().unwrap());
+        let (_, _, entries) = read_archive(&from);
+        if entries.iter().any(|e| dropped.contains(&e.key)) {
+            let kept: Vec<Entry> = entries
+                .into_iter()
+                .filter(|e| !dropped.contains(&e.key))
+                .collect();
+            write_archive(&to, &kept);
+        } else {
+            fs::copy(&from, &to).unwrap();
+        }
+    }
+    world.install.clone_from(&dir);
+    world.dirs.push(dir);
+    world.app_flows = true;
+}
+
 /// A Steam library tree holding the fixtures `from` at `steamapps/common/swtor/Assets`, its
 /// manifests `apps` (app id, buildid) in steamapps, and a link to its assets directory, which is
 /// what the scenario loads.
@@ -343,7 +418,10 @@ fn steam(world: &mut World, from: &str, apps: &[(u32, u64)]) {
     world.dirs.push(dir);
 }
 
-// The test flows and the spice a scenario loads into.
+// The spice a scenario loads into, run through the app's own flow documents.
+
+/// The child flow kessel's flow documents fan a file's placements out to.
+const UNIT_IN_ROW: u16 = 20;
 
 /// The spice tables a row event's flow stores, by the type of its events.
 const TABLES: &[(u16, &str, &[&str])] = &[
@@ -409,9 +487,10 @@ const UNITS: &[(u16, Option<&str>)] = &[
     (ty::CLO, None),
 ];
 
-/// The test flows: a row flow per table, the placements' fan-out, and a flow per unit event
-/// type storing its `spice_unit` row with no tree.
-fn flows() -> Vec<(String, FlowDoc)> {
+/// The test flows, for the producer's scenarios: a row flow per table, the placements' fan-out,
+/// and a flow per unit event type storing its `spice_unit` row with no tree, so a load is quick
+/// to run whole. The scenarios that say so run the app's own flows instead.
+fn test_flows() -> String {
     let mut docs = Vec::new();
     for (ty, table, columns) in TABLES {
         let row: Map<String, Value> = columns
@@ -432,7 +511,7 @@ fn flows() -> Vec<(String, FlowDoc)> {
     for (ty, extra) in UNITS {
         let mut takes = json!({ "content": "string", "kind": "string", "size": "number" });
         if let Some(field) = extra {
-            takes[*field] = json!("string");
+            takes[field] = json!("string");
         }
         docs.push(
             json!({ "name": format!("unit_{ty}"), "ty": ty, "takes": takes,
@@ -440,14 +519,27 @@ fn flows() -> Vec<(String, FlowDoc)> {
                 "row": { "content": "$content", "kind": "$kind", "size": "$size" } } } }] }),
         );
     }
-    docs.into_iter()
+    let docs: Vec<(String, FlowDoc)> = docs
+        .into_iter()
         .map(|doc| {
             (
                 format!("{}.json", doc["name"].as_str().unwrap()),
                 serde_json::from_value(doc).unwrap(),
             )
         })
-        .collect()
+        .collect();
+    let sigs: Vec<Sig> = serde_json::from_str(kessel_proc::SIGNATURES).unwrap();
+    check(&docs, &sigs).unwrap_or_else(|errors| panic!("the test flows: {}", errors.join("\n")))
+}
+
+/// The repository's settings file, loaded once for the test process as `kessel load` loads it,
+/// so the scenarios run in the load lane it names.
+fn settings() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kessel.toml");
+        rannoch_settings::load(&path).unwrap();
+    });
 }
 
 /// A spice for one scenario: its byte store and its database, migrated as the app's build
@@ -459,6 +551,7 @@ struct Spice {
 
 impl Spice {
     fn new() -> Self {
+        settings();
         let dir = fresh_dir();
         let gathered = dir.join("migrations");
         fs::create_dir_all(&gathered).unwrap();
@@ -485,15 +578,53 @@ impl Spice {
         Connection::open(&self.db).unwrap()
     }
 
-    /// Loads the install at `assets` through the producer, the actions and the test flows,
-    /// until every event has its 2.
-    fn load(&self, assets: &Path, branch: Branch, valid: &str) {
-        let docs = flows();
-        let sigs: Vec<Sig> = serde_json::from_str(kessel_proc::SIGNATURES).unwrap();
-        check(&docs, &sigs)
-            .unwrap_or_else(|errors| panic!("the test flows: {}", errors.join("\n")));
-        let flows =
-            serde_json::to_string(&docs.into_iter().map(|d| d.1).collect::<Vec<_>>()).unwrap();
+    /// Loads the install at `assets` through the producer, the actions and `flows`, until every
+    /// event has its 2.
+    fn load(&self, flows: &str, assets: &Path, branch: Branch, valid: &str) {
+        self.run(flows, |sender| {
+            let load = Load {
+                assets,
+                branch,
+                valid,
+                spice: &self.db,
+                store: &self.store,
+            };
+            kessel::load(&load, sender).unwrap();
+        });
+    }
+
+    /// Sends `events` through the actions and the app's flows, until every event has its 2.
+    fn send(&self, events: &[(u16, Value)]) {
+        self.run(kessel::FLOWS, |sender| {
+            for (ty, data) in events {
+                sender
+                    .send(Event {
+                        id: clock::new_id(),
+                        source: None,
+                        ty: *ty,
+                        data: data.clone(),
+                        run_at: None,
+                        status: Status::Added,
+                    })
+                    .unwrap();
+            }
+        });
+    }
+
+    /// Runs rannoch with the actions over `flows`, the append keeping every event so a scenario
+    /// can read them; `send` sends the scenario's events, and the run lasts until every event has
+    /// its 2.
+    fn run(&self, flows: &str, send: impl FnOnce(&Sender<u16, Value>)) {
+        self.session(flows, send, |_, _| async {});
+    }
+
+    /// As [`Spice::run`], then runs `after` with a sender and a read connection before rannoch
+    /// stops.
+    fn session<F, A>(&self, flows: &str, send: impl FnOnce(&Sender<u16, Value>), after: A)
+    where
+        A: FnOnce(Sender<u16, Value>, Connection) -> F,
+        F: std::future::Future<Output = ()>,
+    {
         let actions = kessel_proc::actions(&self.store, &self.db);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -502,7 +633,7 @@ impl Spice {
             .unwrap();
         runtime.block_on(async {
             let processor =
-                Arc::new(Processor::<u16, Value>::new(&flows, actions, self.conn()).unwrap());
+                Arc::new(Processor::<u16, Value>::new(flows, actions, self.conn()).unwrap());
             let (signal, wake) = tokio::sync::mpsc::unbounded_channel();
             let append = Events::new(self.conn(), signal).with_writes(processor.writes());
             let rannoch = Rannoch::<u16, Value>::open(Config {
@@ -510,16 +641,12 @@ impl Spice {
                 ..Config::default()
             })
             .unwrap();
-            let settings = Settings::new(Duration::from_millis(100));
-            let queue = Queue::start(self.conn(), wake, rannoch.sender(), processor, settings);
-            let load = Load {
-                assets,
-                branch,
-                valid,
-                spice: &self.db,
-                store: &self.store,
+            let settings = Settings {
+                report: Some(ty::REPORT),
+                ..Settings::new(Duration::from_millis(100))
             };
-            kessel::load(&load, &rannoch.sender()).unwrap();
+            let queue = Queue::start(self.conn(), wake, rannoch.sender(), processor, settings);
+            send(&rannoch.sender());
             let reads = self.conn();
             let pending = "SELECT count(*) FROM _events e WHERE e.status = 0 AND NOT EXISTS \
                 (SELECT 1 FROM _events r WHERE r.source = e.id AND r.status = 2)";
@@ -542,6 +669,7 @@ impl Spice {
                     break;
                 }
             }
+            after(rannoch.sender(), self.conn()).await;
             tokio::task::spawn_blocking(move || rannoch.shutdown())
                 .await
                 .unwrap();
@@ -562,7 +690,12 @@ fn load(world: &mut World) {
             r.get(0)
         })
         .unwrap();
-    spice.load(&world.install, world.branch, &world.valid);
+    let flows = if world.app_flows {
+        kessel::FLOWS.to_owned()
+    } else {
+        test_flows()
+    };
+    spice.load(&flows, &world.install, world.branch, &world.valid);
 }
 
 fn db(world: &World) -> Connection {
@@ -760,7 +893,7 @@ fn a_row_per_entry(world: &mut World) {
 }
 
 #[then(
-    "spice_archive holds the archive's file table count and file count as its MYP header gives them"
+    "spice_archive holds as file_tables the u32 at byte 28 of the archive's MYP header, and as file count the u32 at byte 24"
 )]
 fn the_archive_counts(world: &mut World) {
     let (tables, files, _) = read_archive(&world.install.join(&world.archive));
@@ -786,8 +919,13 @@ fn branch_pts(world: &mut World) {
     assert_eq!(got, [[json!("pts:1079511:20250326000554"), json!("pts")]]);
 }
 
-#[given("the archive entry for /resources/en-us/str/abl.stb")]
 #[given("the string table /resources/en-us/str/abl.stb")]
+fn abl_through_the_flows(world: &mut World) {
+    small_install(world, &[]);
+    abl(world);
+}
+
+#[given("the archive entry for /resources/en-us/str/abl.stb")]
 fn abl(world: &mut World) {
     ABL.clone_into(&mut world.path);
 }
@@ -1038,6 +1176,8 @@ fn an_event_per_row(world: &mut World) {
 /// Bucket 627 holds 686 objects (the bucket survey of 2026-12-04: 715,742 objects in all 997
 /// live buckets, each cut from its header to its payload's end).
 const BUCKET_627_OBJECTS: usize = 686;
+/// The objects the front of bucket 0 in the fixtures holds.
+const BUCKET_0_OBJECTS: usize = 7;
 
 #[given("a bucket file the build holds")]
 #[given("an archive file whose bytes start with PBUK")]
@@ -1096,6 +1236,7 @@ fn kind_and_size(world: &mut World) {
 
 #[given("a unit event of a kind no flow decodes")]
 fn a_register_unit(world: &mut World) {
+    small_install(world, &[]);
     // buckets.info is a register: it gives rows and no tree.
     "/resources/systemgenerated/buckets.info".clone_into(&mut world.path);
 }
@@ -1281,7 +1422,7 @@ fn stored_header(name: &str, length: usize) -> Vec<u8> {
 const TEXT_AT: usize = 44 + 42 + 20 + 8 + 42;
 
 #[given(
-    "an uncompressed payload holding printable text that does not start with a letter or digit"
+    "a synthetic stored bucket whose uncompressed payload holds printable text that does not start with a letter or digit, because no stored payload in the live install holds such text"
 )]
 fn text_in_a_payload(world: &mut World) {
     // One stored object, syn.text_in_payload, whose payload holds what a marker scan takes for
@@ -1713,8 +1854,8 @@ fn carries_the_branch(world: &mut World) {
 
 #[given("a changed bucket file holding several objects")]
 fn a_new_bucket(world: &mut World) {
-    world.install = fixtures("live");
-    world.path = bucket(627);
+    small_install(world, &[0]);
+    world.path = bucket(0);
 }
 
 #[then("its spice_unit_in event fans out one child event per row")]
@@ -1739,7 +1880,7 @@ fn fans_out(world: &mut World) {
             "SELECT count(*) FROM _events WHERE source = '{id}' AND ty = {UNIT_IN_ROW} AND status = 0"
         ),
     );
-    assert_eq!(n, i64::try_from(BUCKET_627_OBJECTS).unwrap());
+    assert_eq!(n, i64::try_from(BUCKET_0_OBJECTS).unwrap());
     assert_eq!(children, [[json!(n)]]);
 }
 
@@ -2113,6 +2254,850 @@ fn counted_by_head(world: &mut World) {
         (&row["expected"], &row["missing"]),
         (&Value::Null, &Value::Null)
     );
+}
+
+// The app's flows, run on unit events the scenario sends them.
+
+/// A unit from kessel-proc's fixtures, cut from the live install.
+fn proc_fixture(name: &str) -> Vec<u8> {
+    fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../kessel-proc/tests/fixtures")
+            .join(name),
+    )
+    .unwrap()
+}
+
+/// Puts `unit` in the scenario's byte store and holds its unit event, of type `ty` and kind
+/// `kind` with the fields `extra` gives, for the scenario's flows to run.
+fn unit_event(world: &mut World, ty: u16, kind: &str, unit: &[u8], extra: &Value) {
+    let spice = world.spice.get_or_insert_with(Spice::new);
+    let content = spice.store.put(unit).unwrap();
+    let mut data = json!({ "content": content, "kind": kind, "size": unit.len() });
+    for (field, value) in extra.as_object().into_iter().flatten() {
+        data[field] = value.clone();
+    }
+    world.content = content;
+    world.unit = unit.to_vec();
+    world.events.push((ty, data));
+}
+
+/// Runs kessel-proc's action `name` on `input` over the scenario's spice, giving its output.
+fn act(world: &World, name: &str, input: &Value) -> Map<String, Value> {
+    let spice = world.spice.as_ref().unwrap();
+    let actions = kessel_proc::actions(&spice.store, &spice.db);
+    let action = actions.iter().find(|a| a.sig().action == name).unwrap();
+    action
+        .run(&Value::Null, input.as_object().unwrap())
+        .unwrap()
+}
+
+/// The app's flow documents.
+fn app_flows() -> Vec<Value> {
+    serde_json::from_str(kessel::FLOWS).unwrap()
+}
+
+/// The type of the child flow the flow of `ty` fans its list `list` out to.
+fn child_ty(ty: u16, list: &str) -> u16 {
+    let flows = app_flows();
+    let flow = flows.iter().find(|f| f["ty"] == json!(ty)).unwrap();
+    let step = flow["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["next"]["each"] == json!(list))
+        .unwrap();
+    u16::try_from(step["next"]["ty"].as_u64().unwrap()).unwrap()
+}
+
+#[given("a unit event carrying a content hash and kind")]
+#[given("a unit event of kind object from the live install")]
+fn an_object_event(world: &mut World) {
+    let unit = proc_fixture("abl.sith_warrior.ravage.obj");
+    unit_event(world, ty::OBJECT, "object", &unit, &json!({}));
+}
+
+#[given("a unit event of kind object")]
+fn an_object_with_a_class_event(world: &mut World) {
+    // The Republic fleet's vendor_guild_registrar, whose header counts one glommed class id.
+    let unit = proc_fixture("vendor_guild_registrar.obj");
+    unit_event(world, ty::OBJECT, "object", &unit, &json!({}));
+}
+
+#[given("the build's archives are not open")]
+fn no_archives(world: &mut World) {
+    // The scenario loads no install: its unit is in the byte store alone.
+    world.install = fresh_dir();
+    assert!(archives(&world.install).is_empty());
+}
+
+#[given("a string table unit holding entries")]
+fn an_stb_event(world: &mut World) {
+    let unit = proc_fixture("mount.stb");
+    unit_event(world, ty::STB, "stb", &unit, &json!({ "path": MOUNT }));
+}
+
+#[given("a unit event of kind version_txt")]
+fn a_version_event(world: &mut World) {
+    let unit = proc_fixture("version.txt");
+    let extra = json!({ "branch": "live" });
+    unit_event(world, ty::VERSION_TXT, "version_txt", &unit, &extra);
+}
+
+#[given("synthetic object bytes whose field stream cannot be decoded")]
+fn an_undecodable_object(world: &mut World) {
+    // A stored object, dec.synthetic, of class 1 holding one field of tag 0x0A, which the
+    // grammar does not have: its header, its name and one 00, then the stream.
+    let stream = [0x01, 0x01, 0x05, 0x0A, 0x01];
+    let fqn = b"dec.synthetic";
+    let start = 42 + fqn.len() + 1 + 1;
+    let mut unit = vec![0; 42];
+    unit[8] = 0x0E;
+    let h10 = u16::try_from(start + 8).unwrap().to_le_bytes();
+    unit[10..12].copy_from_slice(&h10);
+    unit[30..32].copy_from_slice(&h10);
+    unit[32..36].copy_from_slice(&u32::try_from(stream.len()).unwrap().to_le_bytes());
+    unit[36..38].copy_from_slice(&h10);
+    unit.extend_from_slice(fqn);
+    unit.extend_from_slice(&[0, 0]);
+    unit.extend_from_slice(&stream);
+    unit_event(world, ty::OBJECT, "object", &unit, &json!({}));
+}
+
+#[given("a spice holding a spice_object row for a unit")]
+fn an_object_held(world: &mut World) {
+    an_object_event(world);
+    let conn = db(world);
+    conn.execute(
+        "INSERT INTO spice_object (content, fqn, kind, tree) VALUES (?1, 'first', 'abl', 'x')",
+        [&world.content],
+    )
+    .unwrap();
+    world.before = Some(rows(world, "SELECT * FROM spice_object").remove(0));
+}
+
+#[given("a unit event of kind xml whose slot labels spice does not hold")]
+fn an_xml_event(world: &mut World) {
+    let unit = proc_fixture("dog_horranth_a01_v01_d.tex");
+    unit_event(world, ty::XML, "xml", &unit, &json!({}));
+    assert_eq!(
+        rows(world, "SELECT count(*) FROM spice_label"),
+        [[json!(0)]]
+    );
+}
+
+#[given("a spice holding the label of xml named TextureObject")]
+fn texture_object_held(world: &mut World) {
+    an_xml_event(world);
+    flows_run(world);
+    assert_eq!(texture_object(world), 1);
+}
+
+/// How many `spice_label` rows hold the xml label `TextureObject`.
+fn texture_object(world: &World) -> i64 {
+    rows(
+        world,
+        "SELECT count(*) FROM spice_label WHERE of = 'xml' AND name = 'TextureObject'",
+    )[0][0]
+        .as_i64()
+        .unwrap()
+}
+
+#[when("the unit's flow runs")]
+#[when("its flow runs")]
+#[when("the flows run")]
+#[when("the object flow runs")]
+#[when("the object flow stores the decode")]
+#[when("the object flow stores a row for the same unit again")]
+fn flows_run(world: &mut World) {
+    let events = std::mem::take(&mut world.events);
+    let spice = world.spice.as_ref().unwrap();
+    world.since = spice
+        .conn()
+        .query_row("SELECT coalesce(max(rowid), 0) FROM _events", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    spice.send(&events);
+}
+
+#[when("the flow of another .tex unit stores its slot labels")]
+fn another_tex(world: &mut World) {
+    let unit = fs::read(fixtures("units").join("ae6356760132db9d.tex")).unwrap();
+    unit_event(world, ty::XML, "xml", &unit, &json!({}));
+    flows_run(world);
+}
+
+#[then("its processor reads the unit's bytes from the byte store by that hash")]
+fn read_from_the_store(world: &mut World) {
+    // The decode ran on the bytes the byte store holds under the event's hash: its run is
+    // recorded under that hash, with the tree those bytes give.
+    let tree = act(
+        world,
+        "decode_stream",
+        &json!({ "content": world.content, "kind": "object" }),
+    )["tree"]
+        .clone();
+    let got = rows(
+        world,
+        &format!(
+            "SELECT d.status, u.tree FROM spice_decode d JOIN spice_unit u ON u.content = d.content \
+             WHERE d.content = '{}'",
+            world.content
+        ),
+    );
+    assert_eq!(got, [[json!("ok"), tree]]);
+}
+
+#[then("one child event is emitted for each entry")]
+fn a_child_per_entry(world: &mut World) {
+    let entries = act(
+        world,
+        "read_stb",
+        &json!({ "content": world.content, "path": MOUNT }),
+    )["spice_string"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(entries > 1);
+    let root = rows(
+        world,
+        &format!(
+            "SELECT id FROM _events WHERE ty = {} AND source IS NULL AND status = 0",
+            ty::STB
+        ),
+    );
+    assert_eq!(root.len(), 1);
+    let children = rows(
+        world,
+        &format!(
+            "SELECT count(*) FROM _events WHERE source = '{}' AND ty = {} AND status = 0",
+            root[0][0].as_str().unwrap(),
+            child_ty(ty::STB, "spice_string")
+        ),
+    );
+    assert_eq!(children, [[json!(entries)]]);
+}
+
+#[then(
+    "spice_object, spice_decode and, for each glommed class id, spice_object_class hold rows for that unit"
+)]
+fn object_rows(world: &mut World) {
+    let classes =
+        act(world, "read_header", &json!({ "content": world.content }))["spice_object_class"]
+            .as_array()
+            .unwrap()
+            .len();
+    let count = |table: &str| {
+        rows(
+            world,
+            &format!(
+                "SELECT count(*) FROM {table} WHERE content = '{}'",
+                world.content
+            ),
+        )[0][0]
+            .clone()
+    };
+    assert_eq!(classes, 1);
+    assert_eq!(count("spice_object"), json!(1));
+    assert_eq!(count("spice_decode"), json!(1));
+    assert_eq!(count("spice_object_class"), json!(classes));
+}
+
+#[then("its spice_object row is stored once, after decode_stream, naming its tree")]
+fn object_with_its_tree(world: &mut World) {
+    let got = rows(
+        world,
+        "SELECT o.fqn, o.tree = u.tree, length(o.tree) FROM spice_object o \
+         JOIN spice_unit u ON u.content = o.content",
+    );
+    assert_eq!(
+        got,
+        [[json!("abl.sith_warrior.ravage"), json!(1), json!(64)]]
+    );
+}
+
+#[then("spice_object still holds the first row, unchanged")]
+fn first_row_kept(world: &mut World) {
+    let got = rows(world, "SELECT * FROM spice_object");
+    assert_eq!(got, [world.before.clone().unwrap()]);
+    // The flow ran: its unit's row is there, with the tree it decoded.
+    let unit = rows(world, "SELECT length(tree) FROM spice_unit");
+    assert_eq!(unit, [[json!(64)]]);
+}
+
+#[then("its spice_unit and spice_object rows hold tree as the empty text")]
+fn no_tree(world: &mut World) {
+    let got = rows(
+        world,
+        "SELECT u.tree, o.tree FROM spice_unit u JOIN spice_object o ON o.content = u.content",
+    );
+    assert_eq!(got, [[json!(""), json!("")]]);
+    assert_eq!(rows(world, "SELECT count(*) FROM spice_node"), [[json!(0)]]);
+}
+
+#[then("no spice_build row is stored by that flow")]
+fn no_build_row(world: &mut World) {
+    assert_eq!(
+        rows(world, "SELECT count(*) FROM spice_build"),
+        [[json!(0)]]
+    );
+    // The flow ran: the unit's row is there.
+    let unit = rows(
+        world,
+        &format!(
+            "SELECT kind FROM spice_unit WHERE content = '{}'",
+            world.content
+        ),
+    );
+    assert_eq!(unit, [[json!("version_txt")]]);
+}
+
+#[then("spice_label holds each slot label read_xml gave")]
+fn labels_stored(world: &mut World) {
+    let gave = act(world, "read_xml", &json!({ "content": world.content }))["spice_label"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(!gave.is_empty());
+    let mut want: Vec<Vec<Value>> = gave
+        .iter()
+        .map(|l| {
+            vec![
+                l["id"].clone(),
+                l["of"].clone(),
+                l["name"].clone(),
+                l["status"].clone(),
+            ]
+        })
+        .collect();
+    want.sort_by_key(|r| r[0].as_i64());
+    let got = rows(
+        world,
+        "SELECT id, of, name, status FROM spice_label ORDER BY id",
+    );
+    assert_eq!(got, want);
+}
+
+#[then("spice_label holds that label once")]
+fn label_once(world: &mut World) {
+    assert_eq!(texture_object(world), 1);
+    // The other unit's flow ran: its unit's row is there.
+    let unit = rows(
+        world,
+        &format!(
+            "SELECT kind FROM spice_unit WHERE content = '{}'",
+            world.content
+        ),
+    );
+    assert_eq!(unit, [[json!("xml")]]);
+}
+
+#[given("kessel's flow documents")]
+fn the_flow_documents(world: &mut World) {
+    world.listed = app_flows();
+}
+
+#[when("the child flows of each fan-out are listed")]
+fn fan_out_children(world: &mut World) {
+    let flows = std::mem::take(&mut world.listed);
+    let children: Vec<Value> = flows
+        .iter()
+        .flat_map(|f| f["steps"].as_array().unwrap().iter())
+        .filter(|s| !s["next"]["each"].is_null())
+        .map(|s| s["next"]["ty"].clone())
+        .collect();
+    assert!(!children.is_empty());
+    world.listed = children
+        .iter()
+        .map(|ty| flows.iter().find(|f| &f["ty"] == ty).unwrap().clone())
+        .collect();
+}
+
+#[then("each is unpack.store")]
+fn each_is_unpack_store(world: &mut World) {
+    for flow in &world.listed {
+        let steps = flow["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 1, "{}", flow["name"]);
+        assert_eq!(steps[0]["do"], json!("unpack.store"), "{}", flow["name"]);
+    }
+}
+
+// FR-KESSEL-028 and 029: archives and kinds, as rev 12 and rev 10 add them.
+
+/// The fixture archive whose MYP header's u32 at 28 is 1 and whose table chain is 2 long.
+const CHAIN: &str = "swtor_main_area_epsilon_1.tor";
+
+/// How many tables the chain of the archive at `path` holds.
+fn chain_length(path: &Path) -> u32 {
+    let b = fs::read(path).unwrap();
+    let mut table = usize::try_from(u64_at(&b, 12)).unwrap();
+    let mut n = 0;
+    while table != 0 {
+        n += 1;
+        table = usize::try_from(u64_at(&b, table + 4)).unwrap();
+    }
+    n
+}
+
+#[given(
+    "an archive of the live install whose MYP header's u32 at byte 28 is not the length of its file-table chain"
+)]
+fn a_long_chain(world: &mut World) {
+    let dir = fresh_dir();
+    for from in archives(&fixtures("live"))
+        .iter()
+        .chain(&archives(&fixtures("chain")))
+    {
+        fs::copy(from, dir.join(from.file_name().unwrap())).unwrap();
+    }
+    let (tables, _, _) = read_archive(&dir.join(CHAIN));
+    assert_ne!(tables, chain_length(&dir.join(CHAIN)));
+    world.install.clone_from(&dir);
+    world.dirs.push(dir);
+    CHAIN.clone_into(&mut world.archive);
+}
+
+#[then("spice_file holds a row for every entry of every table in that archive's chain")]
+fn every_table_read(world: &mut World) {
+    let (_, _, entries) = read_archive(&world.install.join(&world.archive));
+    let mut want: Vec<Vec<Value>> = entries
+        .iter()
+        .map(|e| vec![json!(e.key.cast_signed())])
+        .collect();
+    want.sort_by_key(|r| r[0].as_i64());
+    assert!(want.len() > 2);
+    let got = rows(
+        world,
+        &format!(
+            "SELECT key FROM spice_file WHERE archive = '{}' ORDER BY key",
+            world.archive
+        ),
+    );
+    assert_eq!(got, want);
+}
+
+#[given(
+    "a build that holds no /resources/gamedata/str/stb.manifest and holds a conversation whose derived dialogue table path for a shipped locale is in the build"
+)]
+fn no_manifest(world: &mut World) {
+    let manifest = kessel_proc::lookup3("/resources/gamedata/str/stb.manifest");
+    let dir = fresh_dir();
+    for from in archives(&fixtures("live")) {
+        let (_, _, entries) = read_archive(&from);
+        if entries.iter().any(|e| e.key == manifest) {
+            assert_eq!(entries.len(), 1);
+            continue;
+        }
+        fs::copy(&from, dir.join(from.file_name().unwrap())).unwrap();
+    }
+    world.install.clone_from(&dir);
+    world.dirs.push(dir);
+    world.path = dialogue("en-us", CONVERSATION);
+}
+
+#[then("the entry at that dialogue table path is one unit of kind stb")]
+fn the_dialogue_table_is_stb(world: &mut World) {
+    assert_eq!(one_unit_kind(world, &world.path), "stb");
+}
+
+// FR-KESSEL-030: the check event.
+
+#[given("a load whose events rannoch's report shows none of at status 0 or 1 in the load lanes")]
+fn a_finished_load(world: &mut World) {
+    small_install(world, &[0]);
+}
+
+#[given("a load with an event rannoch's report shows at status 0 or 1 in the load lanes")]
+fn a_pending_load(world: &mut World) {
+    // Reports a second apart, as rannoch's queue writes them, each showing the load lane running
+    // one event of the load.
+    let report = json!({
+        "lanes": [
+            { "lane": "default", "cursor": "", "counts": { "waiting": 0, "running": 0, "finished": 3 } },
+            { "lane": "scheduled", "cursor": "", "counts": { "waiting": 0, "running": 0, "finished": 0 } },
+            { "lane": "load", "cursor": "01a24700-0000-7000-8000-000000000000",
+              "counts": { "waiting": 0, "running": 1, "finished": 812 } }
+        ],
+        "events": [
+            { "id": "01a24700-0000-7000-8000-000000000001", "ty": ty::OBJECT, "lane": "load",
+              "status": "running", "run_ms": 4, "events": [] }
+        ]
+    });
+    world.reports = vec![report; 3];
+}
+
+#[when("the producer reads rannoch's report")]
+fn reads_the_report(world: &mut World) {
+    if !world.reports.is_empty() {
+        let mut quiet = Quiet::new(Duration::from_millis(20));
+        let start = tokio::time::Instant::now();
+        let mut sent = false;
+        for (i, report) in world.reports.iter().enumerate() {
+            let at = start + Duration::from_secs(u64::try_from(i).unwrap());
+            sent |= quiet.read(report, at);
+        }
+        world.check_sent = Some(sent);
+        return;
+    }
+    let spice = world.spice.get_or_insert_with(Spice::new);
+    let (install, valid) = (world.install.clone(), world.valid.clone());
+    spice.session(
+        kessel::FLOWS,
+        |sender| {
+            let load = Load {
+                assets: &install,
+                branch: Branch::Live,
+                valid: &valid,
+                spice: &spice.db,
+                store: &spice.store,
+            };
+            kessel::load(&load, sender).unwrap();
+        },
+        |sender, reads| async move {
+            let build: String = reads
+                .query_row("SELECT build FROM spice_build", [], |r| r.get(0))
+                .unwrap();
+            tokio::time::timeout(
+                Duration::from_secs(60),
+                kessel::send_check(&sender, &reads, &build),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            // The check event is written at the default lane's next batch.
+            for _ in 0..200 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let n: i64 = reads
+                    .query_row(
+                        "SELECT count(*) FROM _events WHERE ty = ?1 AND source IS NULL",
+                        [ty::CHECK],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                if n > 0 {
+                    break;
+                }
+            }
+        },
+    );
+    let sent = rows(
+        world,
+        &format!(
+            "SELECT json_extract(data, '$.build') FROM _events WHERE ty = {} AND source IS NULL",
+            ty::CHECK
+        ),
+    );
+    assert_eq!(sent, [[json!("live:1078953:20261107163121")]]);
+    world.check_sent = Some(true);
+}
+
+#[then("the producer sends the build's check event")]
+fn check_sent(world: &mut World) {
+    assert_eq!(world.check_sent, Some(true));
+}
+
+#[then("the producer does not send the build's check event")]
+fn check_not_sent(world: &mut World) {
+    assert_eq!(world.check_sent, Some(false));
+}
+
+// FR-KESSEL-041: the load lane.
+
+#[given("kessel's load lanes")]
+fn the_load_lanes(world: &mut World) {
+    settings();
+    world.lane = None;
+}
+
+#[when("their configuration is read")]
+fn lanes_read(world: &mut World) {
+    let lane = rannoch_core::lane_settings()
+        .into_iter()
+        .find(|l| l.name == "load")
+        .unwrap();
+    let sections: std::collections::BTreeMap<String, Value> = rannoch_settings::section("lane");
+    world.lane = Some((lane, sections["load"].clone()));
+}
+
+#[then("they run with 8 MB and 20 ms, rannoch's shipped lane settings")]
+fn shipped_settings(world: &mut World) {
+    let (lane, _) = world.lane.as_ref().unwrap();
+    let shipped = LaneSettings::default();
+    assert_eq!(lane.memory_limit_bytes, 8 * 1024 * 1024);
+    assert_eq!(lane.heartbeat_ms, 20);
+    assert_eq!(lane.memory_limit_bytes, shipped.memory_limit_bytes);
+    assert_eq!(lane.heartbeat_ms, shipped.heartbeat_ms);
+    // The lane carries every type of a load: each of the app's flows but the check's.
+    for flow in app_flows() {
+        let ty = u16::try_from(flow["ty"].as_u64().unwrap()).unwrap();
+        if ty != ty::CHECK && flow["name"] != json!("spice_check") {
+            assert!(lane.tys.contains(&ty), "the load lane lacks {ty}");
+        }
+    }
+}
+
+#[then("events_trim is on")]
+fn trim_on(world: &mut World) {
+    assert_eq!(world.lane.as_ref().unwrap().1["events_trim"], json!(true));
+}
+
+#[then("events_log is off")]
+fn log_off(world: &mut World) {
+    assert_eq!(world.lane.as_ref().unwrap().1["events_log"], json!(false));
+}
+
+// FR-KESSEL-027 and 043: kessel load, as kessel's agent runs it.
+
+/// Runs `kessel load` on the scenario's install as the live branch on the scenario's day, with a
+/// settings file of its own that names its own byte store root and spice database; the
+/// scenario's spice is the one it wrote.
+fn run_kessel_load(world: &mut World) {
+    let dir = fresh_dir();
+    let committed =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kessel.toml"))
+            .unwrap();
+    let (root, db) = (dir.join("root-from-settings"), dir.join("spice.sqlite"));
+    let settings = committed
+        .replace(
+            "byte_store_root = \"data/bytes\"",
+            &format!("byte_store_root = \"{}\"", root.display()),
+        )
+        .replace(
+            "spice_path = \"data/spice.sqlite\"",
+            &format!("spice_path = \"{}\"", db.display()),
+        );
+    assert_ne!(settings, committed);
+    fs::write(dir.join("settings.toml"), settings).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_kessel"))
+        .arg("load")
+        .arg(&world.install)
+        .args(["--branch", "live", "--valid", &world.valid])
+        .env("KESSEL_SETTINGS", dir.join("settings.toml"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    world.spice = Some(Spice {
+        store: ByteStore::new(root),
+        db,
+    });
+    world.cli = Some(out);
+}
+
+fn cli(world: &World) -> &std::process::Output {
+    world.cli.as_ref().unwrap()
+}
+
+#[given("an assets directory holding a build")]
+fn an_assets_directory(world: &mut World) {
+    small_install(world, &[0]);
+}
+
+#[given("an assets directory holding a build whose check will list a missing prototype")]
+fn a_build_missing_a_prototype(world: &mut World) {
+    // prototypes.info registers every prototype of the build, and the cut install holds the
+    // front of one bucket.
+    small_install(world, &[0]);
+    world.missing = true;
+}
+
+#[given("a load that cannot finish")]
+fn a_load_that_cannot_finish(world: &mut World) {
+    // An assets directory holding no archive, so no /resources/version.txt.
+    world.install = fresh_dir();
+}
+
+#[given("a build kessel's agent has loaded")]
+fn a_build_kessel_load_loaded(world: &mut World) {
+    small_install(world, &[0]);
+    run_kessel_load(world);
+    assert!(cli(world).status.success(), "{cli:?}", cli = cli(world));
+}
+
+#[when("kessel's agent runs kessel load on it with --branch live and --valid naming a day")]
+#[when("kessel's agent runs kessel load on it and the load and its check finish")]
+#[when("kessel's agent runs kessel load")]
+fn runs_kessel_load(world: &mut World) {
+    run_kessel_load(world);
+}
+
+#[then("spice_build holds the build with branch live")]
+fn built_as_live(world: &mut World) {
+    assert!(cli(world).status.success(), "{:?}", cli(world));
+    let got = rows(world, "SELECT build, branch, valid_ms FROM spice_build");
+    assert_eq!(
+        got,
+        [[
+            json!("live:1078953:20261107163121"),
+            json!("live"),
+            json!(DAY_MS)
+        ]]
+    );
+}
+
+#[then("the command exits 0")]
+fn exits_0(world: &mut World) {
+    assert_eq!(cli(world).status.code(), Some(0), "{:?}", cli(world));
+    if world.missing {
+        let missing = rows(
+            world,
+            "SELECT missing FROM spice_check WHERE \"check\" = 'prototypes' AND subject = 'all'",
+        );
+        assert!(missing[0][0].as_i64().unwrap() > 0, "{missing:?}");
+    }
+}
+
+#[then("the command prints the summary of the build's check")]
+fn prints_the_summary(world: &mut World) {
+    let out = String::from_utf8(cli(world).stdout.clone()).unwrap();
+    let checks = rows(
+        world,
+        "SELECT \"check\", subject, expected, found, missing FROM spice_check",
+    );
+    let cell = |v: &Value| v.as_i64().map(|n| n.to_string()).unwrap_or_default();
+    let lines: Vec<&str> = out.lines().collect();
+    // One line per row of the build's check whose subject is 'all'.
+    for row in checks.iter().filter(|r| r[1] == json!("all")) {
+        let line = format!(
+            "{}\t{}\t{}\t{}\t{}",
+            row[0].as_str().unwrap(),
+            "all",
+            cell(&row[2]),
+            cell(&row[3]),
+            cell(&row[4])
+        );
+        assert!(lines.contains(&line.as_str()), "{line:?} not in {out}");
+    }
+    // Every line is a row of the check, or a check's count of its per-item rows.
+    for line in &lines {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let is_row = checks.iter().any(|r| {
+            cells
+                == [
+                    r[0].as_str().unwrap(),
+                    r[1].as_str().unwrap(),
+                    &cell(&r[2]),
+                    &cell(&r[3]),
+                    &cell(&r[4]),
+                ]
+        });
+        let is_count = cells.len() == 3 && cells[1] == "items" && cells[2].parse::<u64>().is_ok();
+        assert!(is_row || is_count, "{line:?}");
+    }
+    assert!(lines.iter().any(|l| l.starts_with("prototypes\titems\t")));
+}
+
+#[then("the command exits non-zero")]
+fn exits_non_zero(world: &mut World) {
+    assert!(!cli(world).status.success());
+    assert_ne!(cli(world).status.code(), Some(0));
+}
+
+#[then("stderr holds a one-line reason")]
+fn a_one_line_reason(world: &mut World) {
+    let err = String::from_utf8(cli(world).stderr.clone()).unwrap();
+    assert_eq!(err.lines().count(), 1, "{err:?}");
+    assert!(err.starts_with("kessel load: "), "{err:?}");
+    assert!(err.trim_end().len() > "kessel load: ".len());
+}
+
+#[when("a unit spice decoded is looked up in the byte store by its content hash")]
+fn looked_up(world: &mut World) {
+    let decoded = rows(
+        world,
+        "SELECT content FROM spice_unit WHERE tree IS NOT NULL AND tree != '' LIMIT 1",
+    );
+    decoded[0][0]
+        .as_str()
+        .unwrap()
+        .clone_into(&mut world.content);
+    world.unit = store(world).get(&world.content).unwrap();
+}
+
+#[then("the byte store returns bytes whose sha256 is that hash")]
+fn bytes_by_hash(world: &mut World) {
+    assert_eq!(sha256(&world.unit), world.content);
+    // The byte store is the one the settings file's byte_store_root names.
+    let path = store(world).path(&world.content);
+    assert!(
+        path.starts_with(
+            world
+                .spice
+                .as_ref()
+                .unwrap()
+                .db
+                .with_file_name("root-from-settings")
+        )
+    );
+    assert!(path.exists());
+}
+
+#[when("the spice tables are read")]
+fn tables_read(world: &mut World) {
+    world.listed = rows(
+        world,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'spice\\_%' ESCAPE '\\'",
+    )
+    .into_iter()
+    .map(|r| r[0].clone())
+    .collect();
+    assert!(world.listed.len() > 10);
+}
+
+#[then("no row holds a unit's raw bytes")]
+fn no_raw_bytes(world: &mut World) {
+    let units: Vec<Vec<u8>> = rows(world, "SELECT content FROM spice_unit")
+        .iter()
+        .map(|r| store(world).get(r[0].as_str().unwrap()).unwrap())
+        .collect();
+    let conn = db(world);
+    for table in &world.listed {
+        let table = table.as_str().unwrap();
+        let mut statement = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+        let n = statement.column_count();
+        let mut each = statement.query([]).unwrap();
+        while let Some(row) = each.next().unwrap() {
+            for i in 0..n {
+                let (rusqlite::types::ValueRef::Blob(held) | rusqlite::types::ValueRef::Text(held)) =
+                    row.get_ref(i).unwrap()
+                else {
+                    continue;
+                };
+                assert!(
+                    !units.iter().any(|u| u.as_slice() == held),
+                    "{table} holds a unit's bytes"
+                );
+            }
+        }
+    }
+}
+
+#[given("the build's archives are no longer present")]
+fn archives_gone(world: &mut World) {
+    fs::remove_dir_all(&world.install).unwrap();
+    assert!(!world.install.exists());
+}
+
+#[when("one of its units is decoded again")]
+fn decoded_again(world: &mut World) {
+    let unit = rows(
+        world,
+        "SELECT content, tree FROM spice_unit WHERE kind = 'object' AND tree != '' LIMIT 1",
+    );
+    unit[0][0].as_str().unwrap().clone_into(&mut world.content);
+    world.before = Some(unit[0].clone());
+    let out = act(
+        world,
+        "decode_stream",
+        &json!({ "content": world.content, "kind": "object" }),
+    );
+    world.unit = out["tree"].as_str().unwrap().as_bytes().to_vec();
+}
+
+#[then("it decodes from the bytes the byte store holds")]
+fn decodes_from_the_store(world: &mut World) {
+    let tree = world.before.as_ref().unwrap()[1].as_str().unwrap();
+    assert_eq!(world.unit, tree.as_bytes());
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

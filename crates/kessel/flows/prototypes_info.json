@@ -1,0 +1,37 @@
+{
+  "name": "prototypes_info",
+  "ty": 14,
+  "takes": {
+    "content": "string",
+    "kind": "string",
+    "size": "number"
+  },
+  "steps": [
+    {
+      "do": "read_pinf"
+    },
+    {
+      "do": "emit",
+      "next": {
+        "ty": 28,
+        "each": "spice_prototype",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    },
+    {
+      "do": "store",
+      "with": {
+        "store": {
+          "table": "spice_unit",
+          "row": {
+            "content": "$content",
+            "kind": "$kind",
+            "size": "$size"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "name": "spice_archive",
+  "ty": 2,
+  "takes": {
+    "row": "any"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_archive",
+          "row": {
+            "build": "$build",
+            "archive": "$archive",
+            "file_tables": "$file_tables",
+            "file_count": "$file_count"
+          }
+        }
+      }
+    }
+  ]
+}

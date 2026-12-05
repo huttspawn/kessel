@@ -1,0 +1,44 @@
+{
+  "name": "stb",
+  "ty": 12,
+  "takes": {
+    "content": "string",
+    "kind": "string",
+    "size": "number",
+    "path": "string"
+  },
+  "steps": [
+    {
+      "do": "read_stb",
+      "next": {
+        "ty": 23,
+        "shape": {
+          "row": "$spice_stb"
+        }
+      }
+    },
+    {
+      "do": "emit",
+      "next": {
+        "ty": 24,
+        "each": "spice_string",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    },
+    {
+      "do": "store",
+      "with": {
+        "store": {
+          "table": "spice_unit",
+          "row": {
+            "content": "$content",
+            "kind": "$kind",
+            "size": "$size"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "name": "spice_gom_type",
+  "ty": 25,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_gom_type",
+          "row": {
+            "gom": "$gom",
+            "id": "$id",
+            "kind": "$kind",
+            "name_hash": "$name_hash",
+            "flags": "$flags",
+            "parent1": "$parent1",
+            "parent2": "$parent2",
+            "declared_tag": "$declared_tag",
+            "default": "$default",
+            "enum_type": "$enum_type"
+          }
+        }
+      }
+    }
+  ]
+}

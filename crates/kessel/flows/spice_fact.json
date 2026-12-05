@@ -1,0 +1,26 @@
+{
+  "name": "spice_fact",
+  "ty": 32,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_fact",
+          "row": {
+            "tree": "$tree",
+            "node": "$node",
+            "slot": "$slot",
+            "field": "$field",
+            "value": "$value",
+            "key": "$key",
+            "child": "$child"
+          }
+        }
+      }
+    }
+  ]
+}

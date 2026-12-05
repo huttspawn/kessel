@@ -1,0 +1,23 @@
+{
+  "name": "spice_script_listed",
+  "ty": 36,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_script_listed",
+          "row": {
+            "sdef": "$sdef",
+            "id": "$id",
+            "flag": "$flag",
+            "hash": "$hash"
+          }
+        }
+      }
+    }
+  ]
+}

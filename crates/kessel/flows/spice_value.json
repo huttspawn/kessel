@@ -1,0 +1,28 @@
+{
+  "name": "spice_value",
+  "ty": 33,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_value",
+          "row": {
+            "value": "$value",
+            "tag": "$tag",
+            "int": "$int",
+            "real": "$real",
+            "text": "$text",
+            "x": "$x",
+            "y": "$y",
+            "z": "$z",
+            "w": "$w"
+          }
+        }
+      }
+    }
+  ]
+}

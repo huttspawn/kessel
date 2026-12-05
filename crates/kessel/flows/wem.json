@@ -1,0 +1,24 @@
+{
+  "name": "wem",
+  "ty": 109,
+  "takes": {
+    "content": "string",
+    "kind": "string",
+    "size": "number"
+  },
+  "steps": [
+    {
+      "do": "store",
+      "with": {
+        "store": {
+          "table": "spice_unit",
+          "row": {
+            "content": "$content",
+            "kind": "$kind",
+            "size": "$size"
+          }
+        }
+      }
+    }
+  ]
+}

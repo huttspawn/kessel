@@ -1,0 +1,23 @@
+{
+  "name": "spice_gom_field_of",
+  "ty": 26,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_gom_field_of",
+          "row": {
+            "gom": "$gom",
+            "class_id": "$class_id",
+            "position": "$position",
+            "field_id": "$field_id"
+          }
+        }
+      }
+    }
+  ]
+}

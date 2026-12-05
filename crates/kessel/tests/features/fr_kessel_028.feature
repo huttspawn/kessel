@@ -1,4 +1,4 @@
-# Generated from FR-KESSEL-028 (revision 10). Do not hand-edit.
+# Generated from FR-KESSEL-028 (revision 12). Do not hand-edit.
 # Fixtures: tests/fixtures/, cut from the live install (~/swtor/Assets) and the 8.0 PTS install (~/swtor-pts/Assets) on 2026-12-04;
 # live version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121;
 # PTS version.txt: apesVersion=2676.25.0, codeChangelist=1079511, dbVersion=20250326000554.
@@ -13,10 +13,10 @@ Feature: Each load records the build, every archive and every archive entry
 
   @criterion-01a24289-b5fe-7d72-8e12-32ba3668235f
   # crate: the kessel app
-  Scenario: An archive's file tables and file count are recorded
+  Scenario: An archive's file_tables and file count are recorded as read
     Given an archive of the build
     When kessel's agent loads the build
-    Then spice_archive holds the archive's file table count and file count as its MYP header gives them
+    Then spice_archive holds as file_tables the u32 at byte 28 of the archive's MYP header, and as file count the u32 at byte 24
 
   @criterion-01a24289-b5fe-7d72-8e12-32cad4883352
   # crate: the kessel app
@@ -109,9 +109,23 @@ Feature: Each load records the build, every archive and every archive entry
     When kessel's agent loads it with --branch live and --valid naming a day
     Then the producer sends one spice_build event holding build, branch, valid_ms, apes_version, code_changelist, db_version and steam_buildid
 
+  @criterion-01a24357-7e97-7dd2-a5bd-59d0731947b0
+  # crate: the kessel app
+  Scenario: No flow writes the build row
+    Given a unit event of kind version_txt
+    When its flow runs
+    Then no spice_build row is stored by that flow
+
   @criterion-01a24357-7e97-7dd2-a5bd-59ec079f2507
   # crate: the kessel app
   Scenario: One event per build, archive and file row
     Given an archive of the live install
     When kessel's agent loads the build
     Then the producer sends one event for each spice_archive row and each spice_file row of that archive
+
+  @criterion-01a2437d-e9fa-7270-98e8-fc7d7afe860f
+  # crate: the kessel app
+  Scenario: Every table of the chain is read whatever the header says
+    Given an archive of the live install whose MYP header's u32 at byte 28 is not the length of its file-table chain
+    When kessel's agent loads the build
+    Then spice_file holds a row for every entry of every table in that archive's chain

@@ -1,0 +1,26 @@
+{
+  "name": "spice_string",
+  "ty": 24,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_string",
+          "row": {
+            "content": "$content",
+            "id1": "$id1",
+            "id2": "$id2",
+            "kind": "$kind",
+            "flags": "$flags",
+            "version": "$version",
+            "text": "$text"
+          }
+        }
+      }
+    }
+  ]
+}

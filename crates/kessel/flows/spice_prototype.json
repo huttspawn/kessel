@@ -1,0 +1,22 @@
+{
+  "name": "spice_prototype",
+  "ty": 28,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_prototype",
+          "row": {
+            "pinf": "$pinf",
+            "guid": "$guid",
+            "flag": "$flag"
+          }
+        }
+      }
+    }
+  ]
+}

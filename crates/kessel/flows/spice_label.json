@@ -1,0 +1,23 @@
+{
+  "name": "spice_label",
+  "ty": 35,
+  "takes": {
+    "row": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_label",
+          "row": {
+            "id": "$id",
+            "of": "$of",
+            "name": "$name",
+            "status": "$status"
+          }
+        }
+      }
+    }
+  ]
+}

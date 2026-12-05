@@ -1,0 +1,25 @@
+{
+  "name": "spice_decode",
+  "ty": 30,
+  "takes": {
+    "row": "any"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_decode",
+          "row": {
+            "content": "$content",
+            "decoder": "$decoder",
+            "status": "$status",
+            "error": "$error",
+            "values_read": "$values_read",
+            "bytes_unread": "$bytes_unread"
+          }
+        }
+      }
+    }
+  ]
+}

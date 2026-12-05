@@ -62,6 +62,20 @@ Feature: After the baseline, a load sends only what changed
     When kessel's agent loads the live build
     Then an event is sent for every unit of the build
 
+  @criterion-01a2428e-769f-7a92-ba9a-ad6820514126
+  # crate: the kessel app
+  Scenario: The check event follows the load's last event
+    Given a load whose events rannoch's report shows none of at status 0 or 1 in the load lanes
+    When the producer reads rannoch's report
+    Then the producer sends the build's check event
+
+  @criterion-01a2428e-769f-7a92-ba9a-ad7dadca49ab
+  # crate: the kessel app
+  Scenario: No check event while the load's events are pending
+    Given a load with an event rannoch's report shows at status 0 or 1 in the load lanes
+    When the producer reads rannoch's report
+    Then the producer does not send the build's check event
+
   @criterion-01a24357-7f4a-7911-a950-e39358ada8f7
   # crate: the kessel app
   Scenario: An stb unit event carries its path

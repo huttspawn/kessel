@@ -1,0 +1,57 @@
+{
+  "name": "client_gom",
+  "ty": 13,
+  "takes": {
+    "content": "string",
+    "kind": "string",
+    "size": "number"
+  },
+  "steps": [
+    {
+      "do": "read_client_gom"
+    },
+    {
+      "do": "emit",
+      "next": {
+        "ty": 25,
+        "each": "spice_gom_type",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    },
+    {
+      "do": "emit",
+      "next": {
+        "ty": 26,
+        "each": "spice_gom_field_of",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    },
+    {
+      "do": "emit",
+      "next": {
+        "ty": 27,
+        "each": "spice_gom_member",
+        "shape": {
+          "row": "$item"
+        }
+      }
+    },
+    {
+      "do": "store",
+      "with": {
+        "store": {
+          "table": "spice_unit",
+          "row": {
+            "content": "$content",
+            "kind": "$kind",
+            "size": "$size"
+          }
+        }
+      }
+    }
+  ]
+}

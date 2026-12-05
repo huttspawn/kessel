@@ -1,0 +1,31 @@
+{
+  "name": "spice_object",
+  "ty": 21,
+  "takes": {
+    "row": "any",
+    "tree": "string"
+  },
+  "steps": [
+    {
+      "do": "unpack.store",
+      "with": {
+        "store": {
+          "table": "spice_object",
+          "row": {
+            "content": "$content",
+            "guid": "$guid",
+            "fqn": "$fqn",
+            "kind": "$kind",
+            "layout": "$layout",
+            "payload_flag": "$payload_flag",
+            "template_id": "$template_id",
+            "stream_class_id": "$stream_class_id",
+            "field_count": "$field_count",
+            "guid_proved": "$guid_proved",
+            "tree": "$tree"
+          }
+        }
+      }
+    }
+  ]
+}
