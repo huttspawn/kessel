@@ -35,9 +35,10 @@ enum Kind {
     Map = 3,
     Tuple = 4,
     Timer = 5,
-    /// Rev 7's element and record, coded 6 and 7 as the form lists them (element, record, chunk).
+    /// Rev 7's element, record and chunk, coded 6, 7 and 8 as the form lists them.
     Element = 6,
     Record = 7,
+    Chunk = 8,
 }
 
 impl Kind {
@@ -50,6 +51,7 @@ impl Kind {
             Self::Timer => "timer",
             Self::Element => "element",
             Self::Record => "record",
+            Self::Chunk => "chunk",
         }
     }
 }
@@ -111,6 +113,13 @@ impl Scalar {
 pub(crate) enum Held {
     Value(Scalar),
     Child(Node),
+}
+
+impl Held {
+    /// An unsigned number of a format with no type numbers, tagged 0x101.
+    pub(crate) fn unsigned(v: u32) -> Self {
+        Self::Value(Scalar::int(UNSIGNED, i64::from(v)))
+    }
 }
 
 #[derive(Debug)]
@@ -644,6 +653,11 @@ impl Slots {
     /// An empty element named `name`: its class id is that name's label id.
     pub(crate) fn element(&mut self, name: &str) -> Node {
         Node::new(Kind::Element, Some(self.id(name)), 0)
+    }
+
+    /// An empty chunk named `name`: its class id is that name's label id.
+    pub(crate) fn chunk(&mut self, name: &str) -> Node {
+        Node::new(Kind::Chunk, Some(self.id(name)), 0)
     }
 
     /// A `spice_label` row per name, with its status.

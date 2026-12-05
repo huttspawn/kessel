@@ -1,9 +1,9 @@
 //! Runs kessel-proc's scenarios from `tests/features/`: FR-KESSEL-031's objects and decode runs,
 //! FR-KESSEL-032's trees, FR-KESSEL-033's string refs, FR-KESSEL-034's string tables,
 //! FR-KESSEL-035's client.gom, FR-KESSEL-036's registers, FR-KESSEL-038's check,
-//! FR-KESSEL-039's unpack and object flow, rev 7's area, room, xml, scpt and dds processors
-//! (FR-KESSEL-045, 046, 047, 050, 054, 055, 056, 058 and 060), its sdef register (FR-KESSEL-059),
-//! and FR-KESSEL-051's per-kind counts.
+//! FR-KESSEL-039's unpack and object flow, rev 7's area, room, xml, scpt, dds, bnk, wem and acb
+//! processors (FR-KESSEL-045, 046, 047, 050, 054, 055, 056, 058, 060, 061, 062 and 063), its sdef
+//! register (FR-KESSEL-059), and FR-KESSEL-051's per-kind counts.
 //!
 //! Each scenario writes its units' bytes to a byte store and sends their events through a rannoch
 //! Processor running the crate's actions over test flows; each fanned-out row reaches a flow of
@@ -48,6 +48,12 @@
 //!   format with more than one mip: `/resources/art/defaultassets/darkgreen.tiny.dds`,
 //!   `/resources/art/fx/texture/glow/white_tile_01.tiny.dds` and
 //!   `/resources/world/areas/4611686313826084003/minimaps/arena_phase_1_minimaps_r.dds`.
+//! - `z_giraffe.bnk` (`/resources/bnk2/z_giraffe.bnk`), `16755947.wem`
+//!   (`/resources/bnk2/streamed/16755947.wem`) and
+//!   `cnv_location_tatooine_class_trooper_republic_trooper.acb`
+//!   (`/resources/en-us/bnk2/`): whole files, each the smallest of its kind for its scenarios: a bank
+//!   holding every section but STMG and ENVS, with an Event, a Play action and a Sound; a streamed
+//!   wem of fmt tag 0xFFFF; and a voice-over container of two entries.
 //!
 //! No object of the live install holds a tag 0x11 timer (all 715,742 bucket objects and 10,752
 //! conversations decoded, and the 747,155 of the 8.0 PTS), so the timer scenarios read synthetic
@@ -229,6 +235,9 @@ const SCPT: u16 = 43;
 const SDEF: u16 = 44;
 /// The flow of rev 7's dds units.
 const DDS: u16 = 45;
+const BNK: u16 = 46;
+const WEM: u16 = 47;
+const ACB: u16 = 48;
 
 /// The `ty` of `table`'s row flow.
 fn to(table: &str) -> u16 {
@@ -331,6 +340,9 @@ fn flows() -> Vec<(String, FlowDoc)> {
         tree_flow("xml", XML, "read_xml"),
         tree_flow("scpt", SCPT, "read_scpt"),
         tree_flow("dds", DDS, "read_dds"),
+        tree_flow("bnk", BNK, "read_bnk"),
+        tree_flow("wem", WEM, "read_wem"),
+        tree_flow("acb", ACB, "read_acb"),
         json!({ "name": "sdef", "ty": SDEF, "takes": { "content": "string", "kind": "string" },
             "steps": [{ "do": "read_sdef" }, each("spice_script_listed"),
                 { "do": "store", "with": { "store": { "table": "spice_unit",
@@ -2791,6 +2803,9 @@ fn decode_rev7(world: &mut World, units: &[Vec<u8>]) {
         "scpt" => SCPT,
         "sdef" => SDEF,
         "dds" => DDS,
+        "bnk" => BNK,
+        "wem" => WEM,
+        "acb" => ACB,
         _ => ROOM,
     };
     let events = units
@@ -4157,6 +4172,477 @@ fn a_build_with_dds(world: &mut World) {
 fn told_dds(world: &World) {
     let got = checked(world, "told_per_kind");
     assert_eq!(got, [row_of("dds", [Some(4), Some(3), Some(1)])]);
+}
+
+// FR-KESSEL-047, 061, 062 and 063: read_bnk, read_wem and read_acb.
+
+/// The bank, streamed wem and voice-over container fixtures.
+const BANK: &str = "z_giraffe.bnk";
+const STREAMED: &str = "16755947.wem";
+const VO: &str = "cnv_location_tatooine_class_trooper_republic_trooper.acb";
+
+/// A bank's sections as the test reads them, apart from `read_bnk`: each tag and body.
+fn sections(b: &[u8]) -> Vec<(String, &[u8])> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < b.len() {
+        let size = u32_at(b, at + 4) as usize;
+        let tag = String::from_utf8(b[at..at + 4].to_vec()).unwrap();
+        out.push((tag, &b[at + 8..at + 8 + size]));
+        at += 8 + size;
+    }
+    assert_eq!(at, b.len());
+    out
+}
+
+/// The body of a bank's section `tag`.
+fn section<'b>(b: &'b [u8], tag: &str) -> &'b [u8] {
+    sections(b).into_iter().find(|s| s.0 == tag).unwrap().1
+}
+
+/// A HIRC object as the test reads it: its type, id and the body after the id.
+type Object<'b> = (u8, u32, &'b [u8]);
+
+/// A bank's HIRC objects.
+fn hirc_objects(b: &[u8]) -> Vec<Object<'_>> {
+    let body = section(b, "HIRC");
+    let mut at = 4;
+    (0..u32_at(body, 0))
+        .map(|_| {
+            let size = u32_at(body, at + 1) as usize;
+            let object = (body[at], u32_at(body, at + 5), &body[at + 9..at + 5 + size]);
+            at += 5 + size;
+            object
+        })
+        .collect()
+}
+
+/// The containers node `node` holds, in slot order, each as its node, tag and class id.
+fn children(world: &World, node: i64) -> Vec<(i64, String, i64)> {
+    rows(
+        world,
+        &format!(
+            "SELECT n.node, n.tag, n.class_id FROM spice_fact f JOIN spice_node n \
+             ON n.node = f.child WHERE f.node = {node} ORDER BY f.slot"
+        ),
+    )
+    .into_iter()
+    .map(|r| {
+        (
+            r[0].as_i64().unwrap(),
+            r[1].as_str().unwrap().to_owned(),
+            r[2].as_i64().unwrap(),
+        )
+    })
+    .collect()
+}
+
+/// The records node `node` holds, each a record named `name` of `kind`.
+fn records_in(world: &World, node: i64, kind: &str, name: &str) -> Vec<i64> {
+    children(world, node)
+        .into_iter()
+        .map(|(n, tag, class)| {
+            assert_eq!((tag.as_str(), class), ("record", label(kind, name)));
+            n
+        })
+        .collect()
+}
+
+/// The one chunk named `name` of `kind`.
+fn chunk_named(world: &World, kind: &str, name: &str) -> i64 {
+    let got = rows(
+        world,
+        &format!(
+            "SELECT node FROM spice_node WHERE tag = 'chunk' AND class_id = {}",
+            label(kind, name)
+        ),
+    );
+    assert_eq!(got.len(), 1, "{name} chunks");
+    got[0][0].as_i64().unwrap()
+}
+
+/// The ints node `node` holds in its slots `name` of `kind`, in slot order, each tagged 0x101.
+fn ints_in(world: &World, node: i64, kind: &str, name: &str) -> Vec<i64> {
+    held(world, node, label(kind, name))
+        .into_iter()
+        .map(|v| {
+            assert_eq!(v[0], 0x101, "{name}'s tag");
+            v[1].as_i64().unwrap()
+        })
+        .collect()
+}
+
+/// Decodes the scenario's unit and checks its one decode run is `decoder`'s and ok.
+fn decode_audio(world: &mut World, decoder: &str) {
+    let unit = world.unit.clone();
+    decode_rev7(world, &[unit]);
+    let got = rows(world, "SELECT decoder, status FROM spice_decode");
+    assert_eq!(got, [vec![json!(decoder), json!("ok")]]);
+}
+
+#[given("a Wwise bank from the live install")]
+#[given("a Wwise bank from the live install with a DIDX section")]
+#[given("a Wwise bank from the live install with a HIRC section")]
+#[given("a Wwise bank from the live install with an STID section")]
+fn a_bank(world: &mut World) {
+    rev7(world, BANK, "bnk");
+    let tags: Vec<String> = sections(&world.unit).into_iter().map(|s| s.0).collect();
+    assert_eq!(tags, ["BKHD", "DIDX", "DATA", "HIRC", "STID"]);
+}
+
+#[given("a Wwise bank from the live install whose HIRC holds an Event")]
+#[given("a Wwise bank from the live install whose HIRC holds a Play action (type 0x403)")]
+#[given("a Wwise bank from the live install whose HIRC holds a Sound")]
+fn a_bank_with_objects(world: &mut World) {
+    a_bank(world);
+    let objects = hirc_objects(&world.unit);
+    assert!(objects.iter().any(|o| o.0 == 4));
+    assert!(objects.iter().any(|o| o.0 == 3 && u16_at(o.2, 0) == 0x403));
+    assert!(objects.iter().any(|o| o.0 == 2));
+}
+
+#[when("read_bnk decodes it")]
+fn read_bnk(world: &mut World) {
+    decode_audio(world, "read_bnk");
+}
+
+#[then("its tree holds a chunk per section, in the order the file gives them")]
+fn bank_sections(world: &World) {
+    let expected: Vec<(String, i64)> = sections(&world.unit)
+        .into_iter()
+        .map(|(tag, _)| ("chunk".to_owned(), label("bnk", &tag)))
+        .collect();
+    let got: Vec<(String, i64)> = children(world, 0)
+        .into_iter()
+        .map(|(_, tag, class)| (tag, class))
+        .collect();
+    assert_eq!(got, expected);
+}
+
+#[then("its BKHD chunk holds the bank version 62 and the bank id")]
+fn bank_header(world: &World) {
+    let body = section(&world.unit, "BKHD");
+    let node = chunk_named(world, "bnk", "BKHD");
+    assert_eq!(ints_in(world, node, "bnk", "version"), [62]);
+    let id = i64::from(u32_at(body, 4));
+    assert_eq!(ints_in(world, node, "bnk", "bank_id"), [id]);
+}
+
+#[then("each DIDX entry is a record of its media id, offset and size")]
+fn media_index(world: &World) {
+    let expected: Vec<[i64; 3]> = section(&world.unit, "DIDX")
+        .chunks(12)
+        .map(|e| [0, 4, 8].map(|at| i64::from(u32_at(e, at))))
+        .collect();
+    let node = chunk_named(world, "bnk", "DIDX");
+    let got: Vec<[i64; 3]> = records_in(world, node, "bnk", "entry")
+        .into_iter()
+        .map(|e| ["media_id", "offset", "size"].map(|n| ints_in(world, e, "bnk", n)[0]))
+        .collect();
+    assert!(!expected.is_empty());
+    assert_eq!(got, expected);
+}
+
+/// The bank's HIRC object records beside the objects as the test reads them.
+fn objects(world: &World) -> Vec<(i64, Object<'_>)> {
+    let node = chunk_named(world, "bnk", "HIRC");
+    let records = records_in(world, node, "bnk", "object");
+    let objects = hirc_objects(&world.unit);
+    assert_eq!(records.len(), objects.len());
+    records.into_iter().zip(objects).collect()
+}
+
+#[then("each HIRC object is a record holding its type and its id")]
+fn hirc_records(world: &World) {
+    for (record, (ty, id, _)) in objects(world) {
+        assert_eq!(ints_in(world, record, "bnk", "type"), [i64::from(ty)]);
+        assert_eq!(ints_in(world, record, "bnk", "id"), [i64::from(id)]);
+    }
+}
+
+#[then("the Event's record holds its action ids")]
+fn event_actions(world: &World) {
+    let events: Vec<_> = objects(world).into_iter().filter(|o| o.1.0 == 4).collect();
+    assert!(!events.is_empty());
+    for (record, (_, _, body)) in events {
+        let count = u32_at(body, 0) as usize;
+        let ids: Vec<i64> = (0..count)
+            .map(|n| i64::from(u32_at(body, 4 + 4 * n)))
+            .collect();
+        assert_ne!(ids.len(), 0);
+        assert_eq!(ints_in(world, record, "bnk", "action_id"), ids);
+    }
+}
+
+#[then("the Action's record holds type 0x403 and its target")]
+fn play_action(world: &World) {
+    let mut plays = 0;
+    for (record, (ty, _, body)) in objects(world) {
+        if ty != 3 {
+            continue;
+        }
+        let kind = ints_in(world, record, "bnk", "action_type");
+        assert_eq!(kind, [i64::try_from(u16_at(body, 0)).unwrap()]);
+        let target = i64::from(u32_at(body, 2));
+        assert_eq!(ints_in(world, record, "bnk", "target"), [target]);
+        plays += usize::from(kind == [0x403]);
+    }
+    assert_ne!(plays, 0);
+}
+
+#[then(
+    "the Sound's record holds its source id and whether the source is embedded, prefetch or streamed"
+)]
+fn sound_source(world: &World) {
+    let media: Vec<u32> = section(&world.unit, "DIDX")
+        .chunks(12)
+        .map(|e| u32_at(e, 0))
+        .collect();
+    let sounds: Vec<_> = objects(world).into_iter().filter(|o| o.1.0 == 2).collect();
+    assert!(!sounds.is_empty());
+    for (record, (_, _, body)) in sounds {
+        let source = u32_at(body, 8);
+        assert_eq!(
+            ints_in(world, record, "bnk", "source_id"),
+            [i64::from(source)]
+        );
+        // 0 embedded, 1 streamed, 2 prefetch (claim 15): an embedded source is in DIDX (a
+        // prefetch source's head is too, so only this direction holds).
+        let kind = ints_in(world, record, "bnk", "source_kind");
+        assert_eq!(kind, [i64::from(u32_at(body, 4))]);
+        assert!([0, 1, 2].contains(&kind[0]));
+        if kind[0] == 0 {
+            assert!(
+                media.contains(&source),
+                "embedded source {source} is not in DIDX"
+            );
+        }
+    }
+}
+
+#[then("its STID chunk holds each name the section gives")]
+fn bank_names(world: &World) {
+    let body = section(&world.unit, "STID");
+    let (mut at, mut expected) = (8, Vec::new());
+    for _ in 0..u32_at(body, 4) {
+        let len = usize::from(body[at + 4]);
+        let name = String::from_utf8(body[at + 5..at + 5 + len].to_vec()).unwrap();
+        expected.push((i64::from(u32_at(body, at)), name));
+        at += 5 + len;
+    }
+    let node = chunk_named(world, "bnk", "STID");
+    let names: Vec<String> = held(world, node, label("bnk", "name"))
+        .into_iter()
+        .map(|v| {
+            assert_eq!(v[0], 0x100);
+            v[3].as_str().unwrap().to_owned()
+        })
+        .collect();
+    let ids = ints_in(world, node, "bnk", "bank_id");
+    let got: Vec<(i64, String)> = ids.into_iter().zip(names).collect();
+    assert_ne!(expected.len(), 0);
+    assert_eq!(got, expected);
+}
+
+#[then("each fact of its tree has as its field the FNV-1a 64 of \"bnk:<slot name>\"")]
+fn bank_fields(world: &World) {
+    let unnamed = rows(world, "SELECT count(*) FROM spice_fact WHERE field IS NULL");
+    assert_eq!(unnamed, [vec![json!(0)]]);
+    let got = rows(
+        world,
+        "SELECT DISTINCT f.field, l.name FROM spice_fact f \
+         LEFT JOIN spice_label l ON l.id = f.field AND l.of = 'bnk'",
+    );
+    assert!(got.len() > 10);
+    for r in got {
+        let name = r[1]
+            .as_str()
+            .unwrap_or_else(|| panic!("no label for {}", r[0]));
+        assert_eq!(r[0], json!(label("bnk", name)));
+    }
+}
+
+#[then(
+    "it gives, with the tree, a label for each slot it filled, of bnk, with the slot's name and status kessel"
+)]
+fn bank_labels(world: &World) {
+    let filled = rows(
+        world,
+        "SELECT field FROM spice_fact UNION SELECT class_id FROM spice_node ORDER BY 1",
+    );
+    let got = rows(
+        world,
+        "SELECT id, of, name, status FROM spice_label ORDER BY id",
+    );
+    assert_eq!(got.len(), filled.len());
+    for (label_row, id) in got.iter().zip(&filled) {
+        let name = label_row[2].as_str().unwrap();
+        assert_eq!(
+            label_row,
+            &vec![id[0].clone(), json!("bnk"), json!(name), json!("kessel")]
+        );
+        assert_eq!(id[0], json!(label("bnk", name)));
+    }
+}
+
+/// A wem's RIFF chunks as the test reads them, apart from `read_wem`: each tag, body offset and
+/// size.
+fn riff_chunks(b: &[u8]) -> Vec<(String, usize, usize)> {
+    assert_eq!((&b[..4], &b[8..12]), (&b"RIFF"[..], &b"WAVE"[..]));
+    assert_eq!(u32_at(b, 4) as usize + 8, b.len());
+    let (mut at, mut out) = (12, Vec::new());
+    while at < b.len() {
+        let size = u32_at(b, at + 4) as usize;
+        let tag = String::from_utf8(b[at..at + 4].to_vec()).unwrap();
+        out.push((tag, at + 8, size));
+        at += 8 + size + (size & 1);
+    }
+    out
+}
+
+/// The body of a wem's chunk `tag`.
+fn riff_chunk<'b>(b: &'b [u8], tag: &str) -> &'b [u8] {
+    let (_, at, size) = riff_chunks(b).into_iter().find(|c| c.0 == tag).unwrap();
+    &b[at..at + size]
+}
+
+#[given("a streamed .wem from the live install")]
+#[given("a streamed .wem from the live install with fmt tag 0xFFFF")]
+fn a_streamed_wem(world: &mut World) {
+    rev7(world, STREAMED, "wem");
+    assert_eq!(u16_at(riff_chunk(&world.unit, "fmt "), 0), 0xFFFF);
+}
+
+/// A voice-over container's entries as the test reads them, apart from `read_acb`: each name,
+/// size and offset.
+fn acb_entries(b: &[u8]) -> Vec<(String, i64, i64)> {
+    let mut at = 8;
+    (0..u64_at(b, 0))
+        .map(|_| {
+            let nul = at + b[at..].iter().position(|&c| c == 0).unwrap();
+            let name = String::from_utf8(b[at..nul].to_vec()).unwrap();
+            at = nul + 17;
+            (name, u64_at(b, nul + 1), u64_at(b, nul + 9))
+        })
+        .collect()
+}
+
+#[given("a wem unit cut from a voice-over .acb of the live install")]
+fn a_cut_wem(world: &mut World) {
+    let acb = fixture(VO);
+    let (_, size, offset) = acb_entries(&acb)[0].clone();
+    let (size, offset) = (
+        usize::try_from(size).unwrap(),
+        usize::try_from(offset).unwrap(),
+    );
+    world.unit = acb[offset..offset + size].to_vec();
+    "wem".clone_into(&mut world.kind);
+}
+
+#[when("read_wem decodes it")]
+fn read_wem(world: &mut World) {
+    decode_audio(world, "read_wem");
+}
+
+#[then("its tree holds a chunk per RIFF chunk, in file order")]
+fn wem_chunks(world: &World) {
+    let tags: Vec<String> = riff_chunks(&world.unit).into_iter().map(|c| c.0).collect();
+    assert!(tags.contains(&"fmt ".to_owned()) && tags.contains(&"data".to_owned()));
+    let expected: Vec<(String, i64)> = tags
+        .iter()
+        .map(|tag| ("chunk".to_owned(), label("wem", tag)))
+        .collect();
+    let got: Vec<(String, i64)> = children(world, 0)
+        .into_iter()
+        .map(|(_, tag, class)| (tag, class))
+        .collect();
+    assert_eq!(got, expected);
+}
+
+#[then("its fmt chunk holds the format tag 0xFFFF")]
+fn vorbis_tag(world: &World) {
+    let node = chunk_named(world, "wem", "fmt ");
+    assert_eq!(ints_in(world, node, "wem", "format_tag"), [0xFFFF]);
+}
+
+#[then(
+    "its fmt chunk holds the vorb block's sample count, seek table size, first audio packet, codebook hash and blocksize exponents"
+)]
+fn vorb_block(world: &World) {
+    let fmt = riff_chunk(&world.unit, "fmt ");
+    assert_eq!(fmt.len(), 0x42);
+    let vorb = &fmt[0x18..];
+    let node = chunk_named(world, "wem", "fmt ");
+    for (name, expected) in [
+        ("sample_count", u32_at(vorb, 0)),
+        ("seek_table_size", u32_at(vorb, 0x10)),
+        ("first_audio_packet", u32_at(vorb, 0x14)),
+        ("codebook_hash", u32_at(vorb, 0x24)),
+        ("blocksize_0", u32::from(vorb[0x28])),
+        ("blocksize_1", u32::from(vorb[0x29])),
+    ] {
+        assert_eq!(
+            ints_in(world, node, "wem", name),
+            [i64::from(expected)],
+            "{name}"
+        );
+    }
+}
+
+#[then("its audio data's offset and size are facts of its tree")]
+fn audio_buffer(world: &World) {
+    let (_, at, size) = riff_chunks(&world.unit)
+        .into_iter()
+        .find(|c| c.0 == "data")
+        .unwrap();
+    let node = chunk_named(world, "wem", "data");
+    let offset = ints_in(world, node, "wem", "offset");
+    let length = ints_in(world, node, "wem", "size");
+    let expected = [at, size].map(|n| vec![i64::try_from(n).unwrap()]);
+    assert_eq!([offset, length], expected);
+    // The buffer is the unit's bytes in the byte store at that offset and size.
+    let spice = world.spice.as_ref().unwrap();
+    let stored = spice.store.get(&sha256(&world.unit)).unwrap();
+    assert_eq!(&stored[at..at + size], riff_chunk(&world.unit, "data"));
+}
+
+#[then("its tree holds a chunk per RIFF chunk and its fmt chunk's format tag")]
+fn cut_wem(world: &World) {
+    wem_chunks(world);
+    let tag = u16_at(riff_chunk(&world.unit, "fmt "), 0);
+    let node = chunk_named(world, "wem", "fmt ");
+    assert_eq!(
+        ints_in(world, node, "wem", "format_tag"),
+        [i64::try_from(tag).unwrap()]
+    );
+}
+
+#[given("a voice-over .acb from the live install")]
+fn a_vo_container(world: &mut World) {
+    rev7(world, VO, "acb");
+    assert!(acb_entries(&world.unit).len() > 1);
+}
+
+#[when("read_acb decodes it")]
+fn read_acb(world: &mut World) {
+    decode_audio(world, "read_acb");
+}
+
+#[then("its tree holds a record per entry, each with its name, its size and its offset")]
+fn acb_records(world: &World) {
+    let got: Vec<(String, i64, i64)> = records_in(world, 0, "acb", "entry")
+        .into_iter()
+        .map(|e| {
+            let name = held(world, e, label("acb", "name"));
+            assert_eq!((name.len(), &name[0][0]), (1, &json!(0x100)));
+            (
+                name[0][3].as_str().unwrap().to_owned(),
+                ints_in(world, e, "acb", "size")[0],
+                ints_in(world, e, "acb", "offset")[0],
+            )
+        })
+        .collect();
+    assert_eq!(got, acb_entries(&world.unit));
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

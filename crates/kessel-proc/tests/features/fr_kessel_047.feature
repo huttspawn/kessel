@@ -3,6 +3,20 @@
 # its version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121.
 Feature: Slots outside the GOM are labels and values carry a tag no other format shares
 
+  @criterion-01a242e5-42a3-70f1-a64d-9eff4d5f0cc7
+  # crate: kessel-proc (its bnk module)
+  Scenario: A binary slot's fact has as its field the FNV-1a 64 of "<kind>:<name>" of its slot name.
+    Given a Wwise bank from the live install
+    When read_bnk decodes it
+    Then each fact of its tree has as its field the FNV-1a 64 of "bnk:<slot name>"
+
+  @criterion-01a242e5-42a3-70f1-a64d-9f094890f8ae
+  # crate: kessel-proc (its bnk module)
+  Scenario: With its tree, a processor gives the label of each binary slot it fills: of the kind, holding the name, with status kessel.
+    Given a Wwise bank from the live install
+    When read_bnk decodes it
+    Then it gives, with the tree, a label for each slot it filled, of bnk, with the slot's name and status kessel
+
   @criterion-01a242e5-42a3-70f1-a64d-9f17714b4d2c
   # crate: kessel-proc (its xml module)
   Scenario: An XML attribute's fact has as its field the FNV-1a 64 of "xml:<attribute name>".
