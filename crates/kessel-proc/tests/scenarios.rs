@@ -3,7 +3,9 @@
 //! FR-KESSEL-035's client.gom, FR-KESSEL-036's registers, FR-KESSEL-038's check,
 //! FR-KESSEL-039's unpack and object flow, rev 7's area, room, xml, scpt, dds, bnk, wem and acb
 //! processors (FR-KESSEL-045, 046, 047, 050, 054, 055, 056, 058, 060, 061, 062 and 063), its sdef
-//! register (FR-KESSEL-059), and FR-KESSEL-051's per-kind counts.
+//! register (FR-KESSEL-059), its model and animation processors (FR-KESSEL-046, 047, 057, 064,
+//! 065, 066, 067 and 068), and FR-KESSEL-051's per-kind counts, told units that did not decode and
+//! bytes unread.
 //!
 //! Each scenario writes its units' bytes to a byte store and sends their events through a rannoch
 //! Processor running the crate's actions over test flows; each fanned-out row reaches a flow of
@@ -54,6 +56,18 @@
 //!   (`/resources/en-us/bnk2/`): whole files, each the smallest of its kind for its scenarios: a bank
 //!   holding every section but STMG and ENVS, with an Event, a Play action and a Sound; a streamed
 //!   wem of fmt tag 0xFFFF; and a voice-over container of two entries.
+//! - Whole files, the smallest of their kind for their scenarios: `face_gemask38_bmn_archetype.gr2`
+//!   (/resources/art/dynamic/face/model/, a skinned model of one mesh, one material and two bones,
+//!   no BNRY blob), `man_arch_ext_floor_16m_curve_small.gr2` (/resources/art/static/area/
+//!   `man_manaan/arch/`, a `generated_collision` mesh and its BNRY blob), `ad_offset_down_up.jba`
+//!   (/resources/anim/placeable/envraidsoaplatform/, one block, five tracks, a bone-name table),
+//!   `taxi_neu_ship_small_02.anim_library.mph` (`/resources/anim/placeable/taxi_neu_ship_small_02/
+//!   anim_library.mph`, a rig of four bones), `creature_loco_cnv.mph.amx` (/resources/anim/creature/
+//!   banthaboss/), `acklay_swampacklay_a01.clo` (version 3) and `cat_vrake_a01.clo` (version 1)
+//!   (/resources/art/dynamic/creature/model/), `lord_melicoste.fxe` (/resources/en-us/fxe/cnv/
+//!   `location/belsavis/class/sith_warrior/`, read to its last byte) and `wampa_base.fxa`
+//!   (/resources/server/facefx/, the smallest whose first animation's name index is past its
+//!   names).
 //!
 //! No object of the live install holds a tag 0x11 timer (all 715,742 bucket objects and 10,752
 //! conversations decoded, and the 747,155 of the 8.0 PTS), so the timer scenarios read synthetic
@@ -238,6 +252,13 @@ const DDS: u16 = 45;
 const BNK: u16 = 46;
 const WEM: u16 = 47;
 const ACB: u16 = 48;
+/// The flows of the model and animation units.
+const GR2: u16 = 49;
+const JBA: u16 = 50;
+const MPH: u16 = 51;
+const AMX: u16 = 52;
+const CLO: u16 = 53;
+const FACEFX: u16 = 54;
 
 /// The `ty` of `table`'s row flow.
 fn to(table: &str) -> u16 {
@@ -343,6 +364,12 @@ fn flows() -> Vec<(String, FlowDoc)> {
         tree_flow("bnk", BNK, "read_bnk"),
         tree_flow("wem", WEM, "read_wem"),
         tree_flow("acb", ACB, "read_acb"),
+        tree_flow("gr2", GR2, "read_gr2"),
+        tree_flow("jba", JBA, "read_jba"),
+        tree_flow("mph", MPH, "read_mph"),
+        tree_flow("amx", AMX, "read_amx"),
+        tree_flow("clo", CLO, "read_clo"),
+        tree_flow("facefx", FACEFX, "read_facefx"),
         json!({ "name": "sdef", "ty": SDEF, "takes": { "content": "string", "kind": "string" },
             "steps": [{ "do": "read_sdef" }, each("spice_script_listed"),
                 { "do": "store", "with": { "store": { "table": "spice_unit",
@@ -2806,6 +2833,12 @@ fn decode_rev7(world: &mut World, units: &[Vec<u8>]) {
         "bnk" => BNK,
         "wem" => WEM,
         "acb" => ACB,
+        "gr2" => GR2,
+        "jba" => JBA,
+        "mph" => MPH,
+        "amx" => AMX,
+        "clo" => CLO,
+        "facefx" => FACEFX,
         _ => ROOM,
     };
     let events = units
@@ -4170,7 +4203,11 @@ fn a_build_with_dds(world: &mut World) {
     "spice_check records for kind dds the number of files told as expected and the number of units decoded as found"
 )]
 fn told_dds(world: &World) {
-    let got = checked(world, "told_per_kind");
+    // The kind's row; the unit that did not decode has a row of its own (FR-KESSEL-051).
+    let got: Vec<Vec<Value>> = checked(world, "told_per_kind")
+        .into_iter()
+        .filter(|r| r[0] == "dds")
+        .collect();
     assert_eq!(got, [row_of("dds", [Some(4), Some(3), Some(1)])]);
 }
 
@@ -4643,6 +4680,816 @@ fn acb_records(world: &World) {
         })
         .collect();
     assert_eq!(got, acb_entries(&world.unit));
+}
+
+// Rev 7's model and animation processors (FR-KESSEL-046, 047, 057, 064, 065, 066, 067 and 068).
+
+/// The child nodes of `parent` that are records named `name` of a unit of `kind`, in node order.
+fn kids(world: &World, kind: &str, parent: i64, name: &str) -> Vec<i64> {
+    rows(
+        world,
+        &format!(
+            "SELECT node FROM spice_node WHERE parent = {parent} AND tag = 'record' \
+             AND class_id = {} ORDER BY node",
+            label(kind, name)
+        ),
+    )
+    .into_iter()
+    .map(|r| r[0].as_i64().unwrap())
+    .collect()
+}
+
+/// The one record named `name` of a unit of `kind`.
+fn record(world: &World, kind: &str, name: &str) -> i64 {
+    let got = records_named(world, kind, name);
+    assert_eq!(got.len(), 1, "{kind} records named {name}");
+    got[0]
+}
+
+/// The ints node `node` holds in its slots `name` of a unit of `kind`, checking each tag.
+fn tagged_ints(world: &World, kind: &str, node: i64, name: &str, tag: i64) -> Vec<i64> {
+    held(world, node, label(kind, name))
+        .into_iter()
+        .map(|v| {
+            assert_eq!(v[0], tag, "{name}'s tag");
+            v[1].as_i64().unwrap()
+        })
+        .collect()
+}
+
+/// The one unsigned int node `node` holds in its slot `name` of a unit of `kind`.
+fn int_in(world: &World, kind: &str, node: i64, name: &str) -> i64 {
+    let got = tagged_ints(world, kind, node, name, 0x101);
+    assert_eq!(got.len(), 1, "{name} of node {node}");
+    got[0]
+}
+
+/// The reals (tag 0x103) node `node` holds in its slots `name` of a unit of `kind`.
+fn reals_in(world: &World, kind: &str, node: i64, name: &str) -> Vec<f64> {
+    held(world, node, label(kind, name))
+        .into_iter()
+        .map(|v| {
+            assert_eq!(v[0], 0x103, "{name}'s tag");
+            v[2].as_f64().unwrap()
+        })
+        .collect()
+}
+
+/// The texts (tag 0x100) node `node` holds in its slots `name` of a unit of `kind`.
+fn texts_in(world: &World, kind: &str, node: i64, name: &str) -> Vec<String> {
+    held(world, node, label(kind, name))
+        .into_iter()
+        .map(|v| {
+            assert_eq!(v[0], 0x100, "{name}'s tag");
+            v[3].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+fn f32_at(b: &[u8], at: usize) -> f64 {
+    f64::from(f32::from_le_bytes(b[at..at + 4].try_into().unwrap()))
+}
+
+/// The NUL-terminated text at `at`.
+fn c_text(b: &[u8], at: usize) -> String {
+    let end = at + b[at..].iter().position(|&c| c == 0).unwrap();
+    String::from_utf8(b[at..end].to_vec()).unwrap()
+}
+
+/// The text at the offset the u64 at `at` holds.
+fn named_at(b: &[u8], at: usize) -> String {
+    c_text(b, usize::try_from(u64_at(b, at)).unwrap())
+}
+
+/// The scenario's one `spice_decode` row of `decoder`: its status and bytes unread.
+fn decoded(world: &World, decoder: &str) -> (String, Option<i64>) {
+    let got = rows(
+        world,
+        &format!("SELECT status, bytes_unread FROM spice_decode WHERE decoder = '{decoder}'"),
+    );
+    assert_eq!(got.len(), 1);
+    (got[0][0].as_str().unwrap().to_owned(), got[0][1].as_i64())
+}
+
+#[given("a GAWB model from the live install")]
+#[given("a skinned GAWB model from the live install")]
+#[given("a GAWB model from the live install whose tail BNRY length is 0")]
+fn a_model(world: &mut World) {
+    rev7(world, "face_gemask38_bmn_archetype.gr2", "gr2");
+    let b = &world.unit;
+    let tail = u32_at(b, 0x0C) as usize;
+    assert_eq!(u32_at(b, tail), 0, "its BNRY length");
+    let mesh = usize::try_from(u64_at(b, 0x58)).unwrap();
+    assert_ne!(u32_at(b, mesh + 0x10) & 0x100, 0, "its mesh is skinned");
+}
+
+#[given("a GAWB model from the live install with a generated_collision mesh")]
+fn a_collidable_model(world: &mut World) {
+    rev7(world, "man_arch_ext_floor_16m_curve_small.gr2", "gr2");
+    let b = &world.unit;
+    let meshes = usize::try_from(u64_at(b, 0x58)).unwrap();
+    assert!((0..u16_at(b, 0x18)).any(|m| {
+        let h = meshes + 64 * m;
+        named_at(b, h) == "generated_collision" && u32_at(b, h + 8) == 0xA000_FFFF
+    }));
+}
+
+#[when("read_gr2 decodes it")]
+#[when("read_jba decodes it")]
+#[when("read_mph decodes it")]
+#[when("read_amx decodes it")]
+#[when("read_clo decodes it")]
+#[when("read_facefx decodes it")]
+fn read_model(world: &mut World) {
+    let unit = world.unit.clone();
+    decode_rev7(world, &[unit]);
+    let decoder = format!("read_{}", world.kind);
+    assert_eq!(decoded(world, &decoder).0, "ok");
+}
+
+/// The model's mesh records with each mesh header's offset in the unit.
+fn meshes(world: &World) -> Vec<(i64, usize)> {
+    let b = &world.unit;
+    let nodes = kids(world, "gr2", record(world, "gr2", "gr2"), "mesh");
+    assert_eq!(nodes.len(), u16_at(b, 0x18));
+    let table = usize::try_from(u64_at(b, 0x58)).unwrap();
+    nodes
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| (n, table + 64 * i))
+        .collect()
+}
+
+#[then("its tree holds its header as a record, with version 5 minor 3")]
+fn model_header(world: &World) {
+    let b = &world.unit;
+    let header = record(world, "gr2", "header");
+    assert_eq!(int_in(world, "gr2", header, "version"), 5);
+    assert_eq!(int_in(world, "gr2", header, "minor"), 3);
+    assert_eq!(
+        int_in(world, "gr2", header, "tail_offset"),
+        i64::from(u32_at(b, 0x0C))
+    );
+    assert_eq!(
+        int_in(world, "gr2", header, "mesh_count"),
+        i64::try_from(u16_at(b, 0x18)).unwrap()
+    );
+    let bounds: Vec<f64> = (0..8).map(|i| f32_at(b, 0x20 + 4 * i)).collect();
+    assert_eq!(reals_in(world, "gr2", header, "bounds"), bounds);
+}
+
+#[then(
+    "each mesh is a record holding its vertex flags, its vertex count, its index count and its pieces"
+)]
+fn model_meshes(world: &World) {
+    let b = &world.unit;
+    for (mesh, h) in meshes(world) {
+        assert_eq!(
+            int_in(world, "gr2", mesh, "vertex_flags"),
+            i64::from(u32_at(b, h + 0x10))
+        );
+        assert_eq!(
+            int_in(world, "gr2", mesh, "vertex_count"),
+            i64::from(u32_at(b, h + 0x18))
+        );
+        assert_eq!(
+            int_in(world, "gr2", mesh, "index_count"),
+            i64::from(u32_at(b, h + 0x1C))
+        );
+        let pieces = kids(world, "gr2", mesh, "piece");
+        assert_eq!(pieces.len(), u16_at(b, h + 0x0C));
+        let table = usize::try_from(u64_at(b, h + 0x28)).unwrap();
+        for (i, piece) in pieces.into_iter().enumerate() {
+            let at = table + 48 * i;
+            assert_eq!(
+                int_in(world, "gr2", piece, "first_triangle"),
+                i64::from(u32_at(b, at))
+            );
+            assert_eq!(
+                int_in(world, "gr2", piece, "triangles"),
+                i64::from(u32_at(b, at + 4))
+            );
+            let material = i64::from(u32_at(b, at + 8).cast_signed());
+            assert_eq!(
+                tagged_ints(world, "gr2", piece, "material", 0x102),
+                [material]
+            );
+        }
+    }
+}
+
+#[then("its tree holds its material names and its bone names")]
+fn model_names(world: &World) {
+    let b = &world.unit;
+    let root = record(world, "gr2", "gr2");
+    let table = usize::try_from(u64_at(b, 0x60)).unwrap();
+    let materials: Vec<String> = (0..u16_at(b, 0x1A))
+        .map(|i| named_at(b, table + 8 * i))
+        .collect();
+    assert!(!materials.is_empty());
+    assert_eq!(texts_in(world, "gr2", root, "material"), materials);
+    let mut bones = 0;
+    for (mesh, h) in meshes(world) {
+        let table = usize::try_from(u64_at(b, h + 0x38)).unwrap();
+        let names: Vec<String> = (0..u16_at(b, h + 0x0E))
+            .map(|i| named_at(b, table + 32 * i))
+            .collect();
+        bones += names.len();
+        assert_eq!(texts_in(world, "gr2", mesh, "used_bone"), names);
+    }
+    assert_ne!(bones, 0);
+}
+
+/// The offset and size of buffer record `name` under `parent`.
+fn buffer_of(world: &World, kind: &str, parent: i64, name: &str) -> (usize, usize) {
+    let got = kids(world, kind, parent, name);
+    assert_eq!(got.len(), 1, "{name} buffers");
+    let n = |slot| usize::try_from(int_in(world, kind, got[0], slot)).unwrap();
+    (n("offset"), n("size"))
+}
+
+#[then("each mesh's vertex buffer and index buffer have their offset and size as facts")]
+fn model_buffers(world: &World) {
+    let b = &world.unit;
+    for (mesh, h) in meshes(world) {
+        let vertices = (u32_at(b, h + 0x18) * u32_at(b, h + 0x14)) as usize;
+        let at = usize::try_from(u64_at(b, h + 0x20)).unwrap();
+        assert_eq!(buffer_of(world, "gr2", mesh, "vertices"), (at, vertices));
+        let at = usize::try_from(u64_at(b, h + 0x30)).unwrap();
+        assert_eq!(
+            buffer_of(world, "gr2", mesh, "indices"),
+            (at, 2 * u32_at(b, h + 0x1C) as usize)
+        );
+    }
+}
+
+#[then("its tree holds the BNRY blob's offset and size as facts")]
+fn model_bnry(world: &World) {
+    let b = &world.unit;
+    let tail = u32_at(b, 0x0C) as usize;
+    let (at, len) = buffer_of(world, "gr2", record(world, "gr2", "tail"), "bnry");
+    assert_eq!((at, len), (tail + 4, u32_at(b, tail) as usize));
+    assert_eq!(&b[at..at + 4], b"BNRY");
+}
+
+#[then("its tree holds no BNRY blob")]
+fn model_no_bnry(world: &World) {
+    assert!(records_named(world, "gr2", "bnry").is_empty());
+    record(world, "gr2", "tail");
+}
+
+#[then("its tree holds each f32[6] box of its tail")]
+fn model_boxes(world: &World) {
+    let b = &world.unit;
+    // No blob: the boxes follow the BNRY length and 28 zero bytes, up to a u32 0 and the footer.
+    let from = u32_at(b, 0x0C) as usize + 32;
+    let to = b.len() - 16;
+    assert_eq!((to - from) % 24, 0);
+    let boxes = kids(world, "gr2", record(world, "gr2", "tail"), "box");
+    assert_eq!(boxes.len(), (to - from) / 24);
+    assert_ne!(boxes.len(), 0);
+    for (i, node) in boxes.into_iter().enumerate() {
+        let names = ["min_x", "min_y", "min_z", "max_x", "max_y", "max_z"];
+        for (j, name) in names.into_iter().enumerate() {
+            let want = f32_at(b, from + 24 * i + 4 * j);
+            assert_eq!(reals_in(world, "gr2", node, name), [want]);
+        }
+    }
+}
+
+#[then("its tree holds its EGCD footer as a record with its version and tail offset")]
+fn model_footer(world: &World) {
+    let b = &world.unit;
+    let n = b.len();
+    assert_eq!(&b[n - 12..n - 8], b"EGCD");
+    let egcd = record(world, "gr2", "egcd");
+    assert_eq!(
+        int_in(world, "gr2", egcd, "version"),
+        i64::from(u32_at(b, n - 8))
+    );
+    assert_eq!(
+        int_in(world, "gr2", egcd, "tail_offset"),
+        i64::from(u32_at(b, n - 4))
+    );
+}
+
+/// The jba fixture's facts, read apart from `read_jba` (`jawb_census.py`'s walk): its one block,
+/// five tracks, key data from 0x180 to 0x380, then 8 bytes and a bone-name table.
+const JBA_KEYS: (usize, usize) = (0x180, 0x380);
+
+#[given("a .jba animation from the live install")]
+#[given("one of the live install's .jba animations that end with a bone-name table")]
+fn a_jba(world: &mut World) {
+    rev7(world, "ad_offset_down_up.jba", "jba");
+    assert_eq!(&world.unit[..4], b"JAWB");
+}
+
+#[then(
+    "its header record holds its length in seconds, its fps, its block count and its track count"
+)]
+fn jba_header(world: &World) {
+    let b = &world.unit;
+    let header = record(world, "jba", "header");
+    assert_eq!(reals_in(world, "jba", header, "length"), [f32_at(b, 0x10)]);
+    assert_eq!(reals_in(world, "jba", header, "fps"), [f32_at(b, 0x14)]);
+    assert_eq!(
+        int_in(world, "jba", header, "block_count"),
+        i64::from(u32_at(b, 0x18))
+    );
+    assert_eq!(
+        int_in(world, "jba", header, "track_count"),
+        i64::from(u32_at(b, 0x30))
+    );
+}
+
+#[then("its tree holds a record per block of its block table")]
+fn jba_blocks(world: &World) {
+    let b = &world.unit;
+    let blocks = kids(world, "jba", record(world, "jba", "jba"), "block");
+    assert_eq!(blocks.len(), u32_at(b, 0x18) as usize);
+    for (i, block) in blocks.into_iter().enumerate() {
+        assert_eq!(
+            int_in(world, "jba", block, "start_frame"),
+            i64::from(u32_at(b, 0x50 + 8 * i))
+        );
+        assert_eq!(
+            int_in(world, "jba", block, "size"),
+            i64::from(u32_at(b, 0x54 + 8 * i))
+        );
+    }
+}
+
+#[then("its first track record is the one at align128(0x50 + 16 x its block count) + 8")]
+fn jba_first_track(world: &World) {
+    let b = &world.unit;
+    let at = ((0x50 + 16 * u32_at(b, 0x18) as usize + 127) & !127) + 8;
+    let tracks = kids(world, "jba", record(world, "jba", "jba"), "track");
+    assert_eq!(tracks.len(), u32_at(b, 0x30) as usize);
+    let names = [
+        "translation_stride",
+        "translation_base",
+        "rotation_stride",
+        "rotation_base",
+    ];
+    for (i, name) in names.into_iter().enumerate() {
+        let want: Vec<f64> = (0..3).map(|j| f32_at(b, at + 12 * i + 4 * j)).collect();
+        assert_eq!(reals_in(world, "jba", tracks[0], name), want);
+    }
+}
+
+#[then("its tree holds each bone name of that table")]
+fn jba_bone_names(world: &World) {
+    let table = record(world, "jba", "bone_names");
+    let want = ["Master", "GOD", "Root", "platform_in", "platform_out"];
+    assert_eq!(texts_in(world, "jba", table, "name"), want);
+    assert_eq!(u32_at(&world.unit, JBA_KEYS.1 + 8) as usize, want.len());
+}
+
+#[then("its key data's offset and size are facts of its tree")]
+fn jba_key_data(world: &World) {
+    let (from, to) = JBA_KEYS;
+    let got = buffer_of(world, "jba", record(world, "jba", "jba"), "key_data");
+    assert_eq!(got, (from, to - from));
+}
+
+#[given("a .mph rig from the live install")]
+fn an_mph(world: &mut World) {
+    rev7(world, "taxi_neu_ship_small_02.anim_library.mph", "mph");
+}
+
+/// The mph fixture's bone count, parents and names, read apart from `read_mph`, and the bytes
+/// they take with the magic.
+fn rig_of(b: &[u8]) -> (usize, Vec<i64>, Vec<String>, usize) {
+    let n = u32_at(b, 0x58) as usize;
+    let parents = (0..n)
+        .map(|i| i64::from(u32_at(b, 0x68 + 4 * i).cast_signed()))
+        .collect();
+    let mut at = b
+        .windows(22)
+        .position(|w| w == b"CharacterWorldSpaceTM\0")
+        .unwrap();
+    let mut names = Vec::new();
+    let mut read = 4 + 4 + 4 * n;
+    for _ in 0..n {
+        let name = c_text(b, at);
+        read += name.len() + 1;
+        at += name.len() + 1;
+        names.push(name);
+    }
+    (n, parents, names, read)
+}
+
+fn bones(world: &World) -> Vec<i64> {
+    let rig = record(world, "mph", "rig");
+    kids(world, "mph", rig, "bone")
+}
+
+#[then("its rig record holds the bone count read at 0x58")]
+fn rig_count(world: &World) {
+    let (n, ..) = rig_of(&world.unit);
+    assert_eq!(
+        int_in(world, "mph", record(world, "mph", "rig"), "bone_count"),
+        i64::try_from(n).unwrap()
+    );
+    assert_eq!(bones(world).len(), n);
+}
+
+#[then("its tree holds each bone's parent from the table at 0x68")]
+fn rig_parents(world: &World) {
+    let (_, parents, ..) = rig_of(&world.unit);
+    let got: Vec<i64> = bones(world)
+        .into_iter()
+        .flat_map(|bone| tagged_ints(world, "mph", bone, "parent", 0x102))
+        .collect();
+    assert_eq!(got, parents);
+    assert_eq!(got[0], -1);
+}
+
+#[then("its tree holds its bone names, the first being CharacterWorldSpaceTM")]
+fn rig_names(world: &World) {
+    let (_, _, names, _) = rig_of(&world.unit);
+    let got: Vec<String> = bones(world)
+        .into_iter()
+        .flat_map(|bone| texts_in(world, "mph", bone, "name"))
+        .collect();
+    assert_eq!(got, names);
+    assert_eq!(got[0], "CharacterWorldSpaceTM");
+}
+
+#[then("spice_decode records the bytes outside the rig as bytes unread")]
+fn rig_unread(world: &World) {
+    let (.., read) = rig_of(&world.unit);
+    let (_, unread) = decoded(world, "read_mph");
+    assert_eq!(
+        unread,
+        Some(i64::try_from(world.unit.len() - read).unwrap())
+    );
+    assert!(unread.unwrap() > 0);
+}
+
+#[given("an .amx file from the live install")]
+#[given("an .amx file from the live install, which the knowledge documents read to its last byte")]
+fn an_amx(world: &mut World) {
+    rev7(world, "creature_loco_cnv.mph.amx", "amx");
+}
+
+#[then("spice_decode records 0 bytes unread")]
+fn no_bytes_unread(world: &World) {
+    assert_eq!(decoded(world, "read_amx"), ("ok".to_owned(), Some(0)));
+}
+
+#[then("its tree holds a record per animation, each with its name and its pose list index")]
+fn amx_animations(world: &World) {
+    // The records, read apart from read_amx: kind, str8 name, str8 folder, and a u32 for kinds 1
+    // and 3, until a kind of 0.
+    let b = &world.unit;
+    let mut at = 5;
+    let mut want = Vec::new();
+    while b[at] != 0 {
+        let kind = b[at];
+        let len = usize::from(b[at + 1]);
+        let name = String::from_utf8(b[at + 2..at + 2 + len].to_vec()).unwrap();
+        at += 2 + len;
+        at += 1 + usize::from(b[at]);
+        let index = matches!(kind, 1 | 3).then(|| i64::from(u32_at(b, at)));
+        at += if index.is_some() { 4 } else { 0 };
+        want.push((name, index));
+    }
+    let animations = kids(world, "amx", record(world, "amx", "amx"), "animation");
+    let got: Vec<(String, Option<i64>)> = animations
+        .into_iter()
+        .map(|a| {
+            let index = tagged_ints(world, "amx", a, "pose_list", 0x101);
+            (
+                texts_in(world, "amx", a, "name").remove(0),
+                index.first().copied(),
+            )
+        })
+        .collect();
+    assert_eq!(got, want);
+    assert!(want.iter().any(|w| w.1.is_some()));
+}
+
+#[given("a version-3 .clo file from the live install")]
+fn a_clo(world: &mut World) {
+    rev7(world, "acklay_swampacklay_a01.clo", "clo");
+    assert_eq!(u32_at(&world.unit, 4), 3);
+}
+
+#[given("a version 1 .clo file from the live install")]
+fn a_clo_v1(world: &mut World) {
+    rev7(world, "cat_vrake_a01.clo", "clo");
+    assert_eq!(u32_at(&world.unit, 4), 1);
+}
+
+#[then("its tree holds its header as a record")]
+fn clo_header(world: &World) {
+    let b = &world.unit;
+    let header = record(world, "clo", "header");
+    assert_eq!(int_in(world, "clo", header, "version"), 3);
+    assert_eq!(int_in(world, "clo", header, "base"), 16);
+    assert_eq!(
+        int_in(world, "clo", header, "body_length"),
+        i64::try_from(b.len() - 16).unwrap()
+    );
+    assert_eq!(
+        int_in(world, "clo", header, "name_count"),
+        i64::from(u32_at(b, 0x38))
+    );
+    assert_eq!(
+        int_in(world, "clo", header, "node_count"),
+        i64::from(u32_at(b, 0x3C))
+    );
+}
+
+#[then("its tree holds as many names as the count at 0x38 gives")]
+fn clo_names(world: &World) {
+    let b = &world.unit;
+    let table = 16 + usize::try_from(u64_at(b, 0x58)).unwrap();
+    let want: Vec<String> = (0..u32_at(b, 0x38) as usize)
+        .map(|i| c_text(b, table + 32 * i))
+        .collect();
+    let got = texts_in(world, "clo", record(world, "clo", "name_table"), "name");
+    assert_eq!(got, want);
+    assert!(got.iter().any(|n| n.starts_with("newtonparticle")));
+}
+
+#[then("its tree holds one record per 96-byte node record")]
+fn clo_nodes(world: &World) {
+    let b = &world.unit;
+    let (from, to) = (16 + u64_at(b, 0x60), 16 + u64_at(b, 0x68));
+    let nodes = kids(world, "clo", record(world, "clo", "clo"), "node");
+    assert_eq!(i64::try_from(nodes.len()).unwrap(), (to - from) / 96);
+    let offsets: Vec<i64> = nodes
+        .iter()
+        .map(|n| int_in(world, "clo", *n, "offset"))
+        .collect();
+    let want: Vec<i64> = (from..to).step_by(96).collect();
+    assert_eq!(offsets, want);
+}
+
+#[then("spice_decode records its bytes unread")]
+fn its_bytes_unread(world: &World) {
+    let b = &world.unit;
+    let decoder = format!("read_{}", world.kind);
+    let (status, unread) = decoded(world, &decoder);
+    assert_eq!(status, "ok");
+    let want = if world.kind == "clo" {
+        // A version 1 file is read to its first 16 bytes.
+        b.len() - 16
+    } else {
+        b.len() - facefx_of(b).groups
+    };
+    assert_eq!(unread, Some(i64::try_from(want).unwrap()));
+}
+
+/// A `FaceFX` file read apart from `read_facefx` (`fxe_census.py`'s parse): its class and name
+/// counts, where its groups start (at the two u32s before the group count), and each animation as
+/// its group, its key pool's offset and key count, its curves' key counts, its start time and its
+/// tail. It stops at a name index past the names.
+/// An animation as `facefx_of` reads it: its group, its key pool's offset and key count, its
+/// curves' key counts, its start time and its tail.
+struct Fxa(usize, usize, usize, Vec<i64>, f64, Vec<i64>);
+
+#[derive(Default)]
+struct Fxe {
+    classes: usize,
+    names: Vec<String>,
+    groups: usize,
+    animations: Vec<Fxa>,
+    group_count: usize,
+    stopped: bool,
+}
+
+fn facefx_of(b: &[u8]) -> Fxe {
+    let mut fxe = Fxe::default();
+    let skip_str = |at: &mut usize| {
+        let n = u32_at(b, *at) as usize;
+        *at += 4 + n;
+        String::from_utf8(b[*at - n..*at].to_vec())
+            .unwrap()
+            .trim_end_matches('\0')
+            .to_owned()
+    };
+    let mut at = 12;
+    skip_str(&mut at);
+    skip_str(&mut at);
+    at += 6;
+    fxe.classes = u32_at(b, at) as usize;
+    at += 4;
+    for _ in 0..fxe.classes {
+        at += 8;
+        skip_str(&mut at);
+        at += 2;
+    }
+    let names = u32_at(b, at) as usize;
+    at += 4;
+    for _ in 0..names {
+        fxe.names.push(skip_str(&mut at));
+    }
+    fxe.groups = at;
+    at += 8;
+    fxe.group_count = u32_at(b, at) as usize;
+    at += 4;
+    for g in 0..fxe.group_count {
+        let animations = u32_at(b, at + 4) as usize;
+        at += 8;
+        for _ in 0..animations {
+            if u32_at(b, at) as usize >= names {
+                fxe.stopped = true;
+                return fxe;
+            }
+            let curves = u32_at(b, at + 4) as usize;
+            at += 8 + 8 * curves;
+            let keys = u32_at(b, at) as usize;
+            let pool = at + 4;
+            at = pool + 16 * keys + 4;
+            let owned = (0..curves)
+                .map(|i| i64::from(u32_at(b, at + 4 * i)))
+                .collect();
+            at += 4 * curves;
+            let start = f32_at(b, at);
+            at += 8;
+            let tail = (0..4)
+                .map(|i| i64::from(u32_at(b, at + 4 * i).cast_signed()))
+                .collect();
+            at += 16;
+            fxe.animations.push(Fxa(g, pool, keys, owned, start, tail));
+        }
+    }
+    assert_eq!(at, b.len());
+    fxe
+}
+
+#[given("an .fxe file from the live install")]
+#[given("an .fxe file from the live install that reads to its last byte")]
+fn an_fxe(world: &mut World) {
+    rev7(world, "lord_melicoste.fxe", "facefx");
+    let fxe = facefx_of(&world.unit);
+    assert!(!fxe.stopped && !fxe.animations.is_empty());
+}
+
+#[given("one of the live install's FaceFX files that fail on a name index")]
+fn a_failing_fxa(world: &mut World) {
+    rev7(world, "wampa_base.fxa", "facefx");
+    assert!(facefx_of(&world.unit).stopped);
+}
+
+/// The `FaceFX` unit's animation records, in node order.
+fn animations(world: &World) -> Vec<i64> {
+    records_named(world, "facefx", "animation")
+}
+
+#[then("its tree holds its header, its class table and its name table as records")]
+fn fxe_tables(world: &World) {
+    let fxe = facefx_of(&world.unit);
+    let header = record(world, "facefx", "header");
+    assert_eq!(int_in(world, "facefx", header, "version"), 1720);
+    assert_eq!(
+        texts_in(world, "facefx", header, "licensee"),
+        ["Bioware Edmonton"]
+    );
+    let classes = kids(
+        world,
+        "facefx",
+        record(world, "facefx", "class_table"),
+        "class",
+    );
+    assert_eq!(classes.len(), fxe.classes);
+    let names = texts_in(
+        world,
+        "facefx",
+        record(world, "facefx", "name_table"),
+        "name",
+    );
+    assert_eq!(names, fxe.names);
+}
+
+#[then("each animation group is a record holding a record per animation")]
+fn fxe_groups(world: &World) {
+    let fxe = facefx_of(&world.unit);
+    let groups = kids(world, "facefx", record(world, "facefx", "facefx"), "group");
+    assert_eq!(groups.len(), fxe.group_count);
+    for (g, group) in groups.into_iter().enumerate() {
+        let want = fxe.animations.iter().filter(|a| a.0 == g).count();
+        assert_eq!(kids(world, "facefx", group, "animation").len(), want);
+    }
+    assert_eq!(animations(world).len(), fxe.animations.len());
+}
+
+#[then("each curve of each animation is a record holding its key count")]
+fn fxe_curves(world: &World) {
+    let fxe = facefx_of(&world.unit);
+    for (animation, want) in animations(world).into_iter().zip(&fxe.animations) {
+        let keys: Vec<i64> = kids(world, "facefx", animation, "curve")
+            .into_iter()
+            .map(|c| int_in(world, "facefx", c, "keys"))
+            .collect();
+        assert_eq!(keys, want.3);
+    }
+}
+
+#[then("its key pool's offset and size are facts of its tree")]
+fn fxe_key_pool(world: &World) {
+    let fxe = facefx_of(&world.unit);
+    for (animation, want) in animations(world).into_iter().zip(&fxe.animations) {
+        assert_eq!(
+            buffer_of(world, "facefx", animation, "key_pool"),
+            (want.1, 16 * want.2)
+        );
+    }
+}
+
+#[then("the -1 of its 16-byte tail (0, 0, 0, -1) is a spice_value with tag 0x102")]
+fn fxe_tail(world: &World) {
+    let fxe = facefx_of(&world.unit);
+    for (animation, want) in animations(world).into_iter().zip(&fxe.animations) {
+        assert_eq!(want.5, [0, 0, 0, -1]);
+        assert_eq!(
+            tagged_ints(world, "facefx", animation, "tail", 0x102),
+            want.5
+        );
+    }
+}
+
+#[then("each animation's start time is a spice_value with tag 0x103")]
+fn fxe_start(world: &World) {
+    let fxe = facefx_of(&world.unit);
+    for (animation, want) in animations(world).into_iter().zip(&fxe.animations) {
+        assert_eq!(reals_in(world, "facefx", animation, "start_time"), [want.4]);
+    }
+}
+
+// FR-KESSEL-051: the check's told units and bytes unread.
+
+/// A unit of `kind` in the check scenario's build, decoded by `decoder` with `status` and
+/// `unread`.
+fn told(
+    conn: &Connection,
+    content: &str,
+    kind: &str,
+    decoder: &str,
+    status: &str,
+    unread: Option<i64>,
+) {
+    let b = Rows {
+        conn,
+        build: BUILD.to_owned(),
+    };
+    b.unit(content);
+    conn.execute(
+        "INSERT INTO spice_unit (content, kind) VALUES (?1, ?2)",
+        params![content, kind],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO spice_decode (content, decoder, status, bytes_unread) VALUES (?1, ?2, ?3, ?4)",
+        params![content, decoder, status, unread],
+    )
+    .unwrap();
+}
+
+#[given("a loaded build with a unit told as facefx that did not decode")]
+fn a_facefx_not_decoded(world: &mut World) {
+    check_spice(world, |conn| {
+        loaded_build(conn, BUILD, 1_000);
+        told(conn, "fxe-failed", "facefx", "read_facefx", "failed", None);
+        told(conn, "fxe-ok", "facefx", "read_facefx", "ok", Some(0));
+    });
+}
+
+#[then("that unit is listed as missing in the facefx check")]
+fn facefx_missing(world: &World) {
+    let got: Vec<Vec<Value>> = checked(world, "told_per_kind")
+        .into_iter()
+        .filter(|r| r[0].as_str().unwrap().starts_with("facefx:"))
+        .collect();
+    assert_eq!(
+        got,
+        [row_of("facefx:fxe-failed", [Some(1), Some(0), Some(1)])]
+    );
+}
+
+#[given("a loaded build whose clo units recorded bytes unread")]
+fn clo_with_unread(world: &mut World) {
+    check_spice(world, |conn| {
+        loaded_build(conn, BUILD, 1_000);
+        told(conn, "clo-v3", "clo", "read_clo", "ok", Some(83));
+        told(conn, "clo-v1", "clo", "read_clo", "ok", Some(880));
+        told(conn, "clo-failed", "clo", "read_clo", "failed", None);
+        told(conn, "amx", "amx", "read_amx", "ok", Some(0));
+    });
+}
+
+#[then("spice_check records the clo kind's bytes unread")]
+fn clo_unread_checked(world: &World) {
+    assert_eq!(
+        checked(world, "bytes_unread"),
+        [
+            row_of("amx", [None, None, Some(0)]),
+            row_of("clo", [None, None, Some(963)])
+        ]
+    );
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

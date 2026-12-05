@@ -38,6 +38,20 @@ Feature: Slots outside the GOM are labels and values carry a tag no other format
     When read_room decodes it
     Then each instance record's u8_a is a spice_value with tag 0x101
 
+  @criterion-01a242e5-42a3-70f1-a64d-9f4e29d5d300
+  # crate: kessel-proc (its facefx module)
+  Scenario: A signed value in FaceFX's 16-byte tail is a spice_value with tag 0x102.
+    Given an .fxe file from the live install that reads to its last byte
+    When read_facefx decodes it
+    Then the -1 of its 16-byte tail (0, 0, 0, -1) is a spice_value with tag 0x102
+
+  @criterion-01a242e5-42a3-70f1-a64d-9f56381c9891
+  # crate: kessel-proc (its facefx module)
+  Scenario: A real value in a FaceFX start time is a spice_value with tag 0x103.
+    Given an .fxe file from the live install that reads to its last byte
+    When read_facefx decodes it
+    Then each animation's start time is a spice_value with tag 0x103
+
   @criterion-01a242e5-42a3-70f1-a64d-9f6a17dd521e
   # crate: kessel-proc (its room module)
   Scenario: A room blob property (type 9) is a spice_value with tag 0x209 whose text is the sha256 of the blob.
