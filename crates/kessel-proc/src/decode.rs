@@ -35,7 +35,8 @@ enum Kind {
     Map = 3,
     Tuple = 4,
     Timer = 5,
-    /// Rev 7's record, coded 7 after element's 6 as the form lists them (element, record, chunk).
+    /// Rev 7's element and record, coded 6 and 7 as the form lists them (element, record, chunk).
+    Element = 6,
     Record = 7,
 }
 
@@ -47,6 +48,7 @@ impl Kind {
             Self::Map => "map",
             Self::Tuple => "tuple",
             Self::Timer => "timer",
+            Self::Element => "element",
             Self::Record => "record",
         }
     }
@@ -169,6 +171,17 @@ impl Node {
         self.facts.push(Fact {
             slot,
             field: Some(field),
+            key: None,
+            held,
+        });
+    }
+
+    /// Adds a fact with no field in the next slot, counting from 0.
+    pub(crate) fn push_unnamed(&mut self, held: Held) {
+        let slot = self.facts.len() as u64;
+        self.facts.push(Fact {
+            slot,
+            field: None,
             key: None,
             held,
         });
@@ -588,36 +601,52 @@ pub(crate) fn decode_stream(
 #[derive(Debug)]
 pub(crate) struct Slots {
     kind: &'static str,
-    names: BTreeMap<u64, &'static str>,
+    /// Whose names they are: kessel's (a binary slot) or the client's own text (an XML name).
+    status: &'static str,
+    names: BTreeMap<u64, String>,
 }
 
 impl Slots {
-    /// The slots of units of `kind`, whose labels are of that kind.
+    /// The slots of units of `kind`, whose labels are of that kind; kessel names them.
     pub(crate) fn new(kind: &'static str) -> Self {
         Self {
             kind,
+            status: "kessel",
             names: BTreeMap::new(),
+        }
+    }
+
+    /// The slots of units of `kind` whose names are the client's own text.
+    pub(crate) fn client(kind: &'static str) -> Self {
+        Self {
+            status: "client",
+            ..Self::new(kind)
         }
     }
 
     /// The label id of the slot `name`: FNV-1a 64 of "<kind>:<name>". Its label is given with
     /// the tree.
-    pub(crate) fn id(&mut self, name: &'static str) -> u64 {
+    pub(crate) fn id(&mut self, name: &str) -> u64 {
         let id = format!("{}:{name}", self.kind)
             .bytes()
             .fold(0xCBF2_9CE4_8422_2325, |h, b| {
                 (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3)
             });
-        self.names.insert(id, name);
+        self.names.entry(id).or_insert_with(|| name.to_owned());
         id
     }
 
     /// An empty record named `name`: its class id is that name's label id.
-    pub(crate) fn record(&mut self, name: &'static str) -> Node {
+    pub(crate) fn record(&mut self, name: &str) -> Node {
         Node::new(Kind::Record, Some(self.id(name)), 0)
     }
 
-    /// A `spice_label` row per name: kessel's names, status kessel.
+    /// An empty element named `name`: its class id is that name's label id.
+    pub(crate) fn element(&mut self, name: &str) -> Node {
+        Node::new(Kind::Element, Some(self.id(name)), 0)
+    }
+
+    /// A `spice_label` row per name, with its status.
     fn rows(&self) -> Vec<Value> {
         self.names
             .iter()
@@ -626,7 +655,7 @@ impl Slots {
                     ("id", json!(id.cast_signed())),
                     ("of", json!(self.kind)),
                     ("name", json!(name)),
-                    ("status", json!("kessel")),
+                    ("status", json!(self.status)),
                 ])
             })
             .collect()

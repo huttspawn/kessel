@@ -1,0 +1,20 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Material>
+  <Derived>Skydome</Derived>
+  <PolyType>Collide</PolyType>
+  <DefaultPath></DefaultPath>
+  <DefaultTextureObject></DefaultTextureObject>
+  <Alias></Alias>
+  <input>
+    <semantic>DiffuseMap</semantic>
+    <type>texture</type>
+    <value>art/static/area/dro_kass/sky/texture/sky_dro_skydome</value>
+    <variable></variable>
+  </input>
+  <input>
+    <semantic>UVScaling</semantic>
+    <type>uvscale</type>
+    <value>1,1</value>
+    <variable></variable>
+  </input>
+</Material>
