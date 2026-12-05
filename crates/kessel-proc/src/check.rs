@@ -1,7 +1,8 @@
 //! The build's check (FR-KESSEL-038, FR-KESSEL-051): what a load read, against the client's
-//! registers, the branch's previous build and the kinds its units were told as, as `spice_check`
-//! rows. It reads spice through a read-only connection
-//! of its own; rannoch's built-in store only writes the rows it gives.
+//! registers, the branch's previous build and the kinds its units were told as, with each told
+//! unit that did not decode and each kind's bytes unread, as `spice_check` rows. It reads spice
+//! through a read-only connection of its own; rannoch's built-in store only writes the rows it
+//! gives.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -59,6 +60,8 @@ impl Check<'_> {
         self.guid_proved()?;
         self.decode_errors()?;
         self.told_per_kind()?;
+        self.told_missing()?;
+        self.bytes_unread()?;
         Ok(self.rows)
     }
 
@@ -312,6 +315,49 @@ impl Check<'_> {
                 &kind,
                 [Some(told), Some(decoded), Some(told - decoded)],
             );
+        }
+        Ok(())
+    }
+
+    /// Each of the build's units no decoder ran ok on, under its kind's `told_per_kind` check:
+    /// subject `<kind>:<content>`, expected 1, found 0, missing 1.
+    fn told_missing(&mut self) -> rusqlite::Result<()> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT u.kind, u.content FROM spice_unit u WHERE u.content IN {UNITS} \
+             AND NOT EXISTS (SELECT 1 FROM spice_decode d WHERE d.content = u.content \
+             AND d.status = 'ok') ORDER BY u.kind, u.content"
+        ))?;
+        let missing = statement
+            .query_map([self.build], |r| {
+                let kind = r.get::<_, Option<String>>(0)?.unwrap_or_default();
+                Ok(format!("{kind}:{}", r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        drop(statement);
+        for subject in missing {
+            self.push("told_per_kind", &subject, [Some(1), Some(0), Some(1)]);
+        }
+        Ok(())
+    }
+
+    /// Per kind, the bytes unread its units' ok decode runs recorded, as `missing`.
+    fn bytes_unread(&mut self) -> rusqlite::Result<()> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT u.kind, sum(d.bytes_unread) FROM spice_unit u JOIN spice_decode d \
+             ON d.content = u.content AND d.status = 'ok' AND d.bytes_unread IS NOT NULL \
+             WHERE u.content IN {UNITS} GROUP BY u.kind ORDER BY u.kind"
+        ))?;
+        let kinds = statement
+            .query_map([self.build], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    r.get::<_, i64>(1)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(statement);
+        for (kind, unread) in kinds {
+            self.push("bytes_unread", &kind, [None, None, Some(unread)]);
         }
         Ok(())
     }

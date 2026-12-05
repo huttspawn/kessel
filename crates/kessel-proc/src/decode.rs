@@ -22,10 +22,11 @@ const INNER: usize = 33;
 /// A 0x11 timer's marker that two tick counts follow.
 const TICKS: i64 = 0xDEAD_BEEF;
 /// The shape tags a value takes when its format writes no type number (FR-KESSEL-047): text, an
-/// unsigned number, a signed one. A timer's numbers take them too, having no wire tag.
+/// unsigned number, a signed one, a real. A timer's numbers take them too, having no wire tag.
 pub(crate) const TEXT: u16 = 0x100;
 pub(crate) const UNSIGNED: u16 = 0x101;
-const SIGNED: u16 = 0x102;
+pub(crate) const SIGNED: u16 = 0x102;
+pub(crate) const REAL: u16 = 0x103;
 
 /// A container's kind, and its code in the canonical bytes.
 #[derive(Debug, Clone, Copy)]
@@ -78,6 +79,15 @@ impl Scalar {
         Self {
             tag,
             text: Some(text),
+            ..Self::default()
+        }
+    }
+
+    /// A real, tag 0x103.
+    pub(crate) fn real(real: f64) -> Self {
+        Self {
+            tag: REAL,
+            real: Some(real),
             ..Self::default()
         }
     }
