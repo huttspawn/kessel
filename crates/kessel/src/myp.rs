@@ -131,20 +131,20 @@ impl Archive {
         decompress(entry, &packed).map_err(|e| self.entry_error(entry, &e))
     }
 
-    /// The first four bytes of `entry`, decompressed, or fewer when the entry is shorter. A zstd
-    /// entry decodes only its first block.
-    pub(crate) fn head(&mut self, entry: &Entry) -> Result<Vec<u8>, Error> {
+    /// The first `n` bytes of `entry`, decompressed, or fewer when the entry is shorter. A zstd
+    /// entry decodes only its first block, so `n` is at most a block (128 KB).
+    pub(crate) fn head(&mut self, entry: &Entry, n: u64) -> Result<Vec<u8>, Error> {
         let packed = self.packed(entry, FIRST_BLOCK)?;
-        let mut head = Vec::with_capacity(4);
+        let mut head = Vec::new();
         let read = match (entry.compression, packed.starts_with(&ZSTD_MAGIC)) {
             (0, _) => {
-                head.extend(packed.iter().take(4));
+                head.extend(packed.iter().take(usize::try_from(n).unwrap_or(usize::MAX)));
                 Ok(())
             }
             (1, true) => zstd::stream::read::Decoder::with_buffer(packed.as_slice())
-                .and_then(|d| d.take(4).read_to_end(&mut head).map(drop)),
+                .and_then(|d| d.take(n).read_to_end(&mut head).map(drop)),
             (1, false) => flate2::read::ZlibDecoder::new(packed.as_slice())
-                .take(4)
+                .take(n)
                 .read_to_end(&mut head)
                 .map(drop),
             (flag, _) => return Err(self.entry_error(entry, &format!("compression flag {flag}"))),

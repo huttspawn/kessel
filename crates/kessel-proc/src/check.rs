@@ -1,6 +1,7 @@
 //! The build's check (FR-KESSEL-038, FR-KESSEL-051): what a load read, against the client's
 //! registers, the branch's previous build and the kinds its units were told as, with each told
-//! unit that did not decode and each kind's bytes unread, as `spice_check` rows. It reads spice
+//! unit that did not decode, each kind's bytes unread and the files no kind matched, as
+//! `spice_check` rows. It reads spice
 //! through a read-only connection of its own; rannoch's built-in store only writes the rows it
 //! gives.
 
@@ -62,6 +63,7 @@ impl Check<'_> {
         self.told_per_kind()?;
         self.told_missing()?;
         self.bytes_unread()?;
+        self.unmatched()?;
         Ok(self.rows)
     }
 
@@ -358,6 +360,25 @@ impl Check<'_> {
         drop(statement);
         for (kind, unread) in kinds {
             self.push("bytes_unread", &kind, [None, None, Some(unread)]);
+        }
+        Ok(())
+    }
+
+    /// The build's files no kind matched, one row per first four bytes (the producer's `head`, in
+    /// lowercase hex) with the number of files that start so as `found`.
+    fn unmatched(&mut self) -> rusqlite::Result<()> {
+        let mut statement = self.conn.prepare(
+            "SELECT head, count(*) FROM spice_file WHERE build = ?1 AND head IS NOT NULL \
+             GROUP BY head ORDER BY head",
+        )?;
+        let heads = statement
+            .query_map([self.build], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(statement);
+        for (head, files) in heads {
+            self.push("unmatched", &head, [None, Some(files), None]);
         }
         Ok(())
     }
