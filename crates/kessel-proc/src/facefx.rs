@@ -21,7 +21,7 @@
 use kessel_spice::ByteStore;
 
 use crate::decode::{Held, Node, SIGNED, Scalar, Slots, TEXT, Tree, UNSIGNED};
-use crate::{Cursor, Error, size, take};
+use crate::{Cursor, Error, len_text, size, take, u32_at};
 
 /// The longest string the layout reads.
 const LONGEST: u32 = 4096;
@@ -73,15 +73,13 @@ fn unsigned(n: u32) -> Held {
 
 /// A str32 as a text value.
 fn str32(c: &mut Cursor, what: &'static str) -> Result<Held, Error> {
-    let len = c.u32(what)?;
+    let len = u32_at(c.b, c.at, what)?;
     if len > LONGEST {
         return Err(Error::Layout(format!("{what}: a string length of {len}")));
     }
-    let text = c.text(size(len, what)?, what)?;
-    Ok(Held::Value(Scalar::text(
-        TEXT,
-        text.trim_end_matches('\0').to_owned(),
-    )))
+    let (text, end) = len_text(c.b, c.at, what)?;
+    c.at = end;
+    Ok(Held::Value(Scalar::text(TEXT, text)))
 }
 
 /// A name index, below the name count.

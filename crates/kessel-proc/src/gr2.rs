@@ -31,7 +31,7 @@
 use kessel_spice::ByteStore;
 
 use crate::decode::{Held, Node, SIGNED, Scalar, Slots, TEXT, Tree, UNSIGNED};
-use crate::{Error, Spans, f32_at, size, take, text_at, u16_at, u32_at, u64_at};
+use crate::{Error, Spans, f32_at, len_text, size, take, text_at, u16_at, u32_at, u64_at};
 
 const VERSION: u32 = 5;
 /// The header's tables: meshes, material names, bones.
@@ -256,14 +256,10 @@ impl Model<'_> {
             let names = self.u32(at, "collision name count")?;
             at += 4;
             for _ in 0..names {
-                let len = size(self.u32(at, "collision name")?, "collision name")?;
-                at += 4;
-                let name = std::str::from_utf8(take(b, at, len, "collision name")?)
-                    .map_err(|e| Error::Layout(format!("a collision name is not UTF-8: {e}")))?;
-                self.spans.read(at, len);
-                let name = Scalar::text(TEXT, name.trim_end_matches('\0').to_owned());
-                tail.push(self.slots.id("name"), Held::Value(name));
-                at += len;
+                let (name, end) = len_text(b, at, "collision name")?;
+                self.spans.read(at + 4, end - at - 4);
+                tail.push(self.slots.id("name"), Held::Value(Scalar::text(TEXT, name)));
+                at = end;
             }
         } else {
             if take(b, at, 28, "no blob")?.iter().any(|&z| z != 0) {

@@ -5380,6 +5380,7 @@ fn fxe_groups(world: &World) {
 #[then("each curve of each animation is a record holding its key count")]
 fn fxe_curves(world: &World) {
     let fxe = facefx_of(&world.unit);
+    assert_eq!(animations(world).len(), fxe.animations.len());
     for (animation, want) in animations(world).into_iter().zip(&fxe.animations) {
         let keys: Vec<i64> = kids(world, "facefx", animation, "curve")
             .into_iter()
@@ -5392,6 +5393,7 @@ fn fxe_curves(world: &World) {
 #[then("its key pool's offset and size are facts of its tree")]
 fn fxe_key_pool(world: &World) {
     let fxe = facefx_of(&world.unit);
+    assert_eq!(animations(world).len(), fxe.animations.len());
     for (animation, want) in animations(world).into_iter().zip(&fxe.animations) {
         assert_eq!(
             buffer_of(world, "facefx", animation, "key_pool"),
@@ -5403,6 +5405,7 @@ fn fxe_key_pool(world: &World) {
 #[then("the -1 of its 16-byte tail (0, 0, 0, -1) is a spice_value with tag 0x102")]
 fn fxe_tail(world: &World) {
     let fxe = facefx_of(&world.unit);
+    assert_eq!(animations(world).len(), fxe.animations.len());
     for (animation, want) in animations(world).into_iter().zip(&fxe.animations) {
         assert_eq!(want.5, [0, 0, 0, -1]);
         assert_eq!(
@@ -5415,6 +5418,7 @@ fn fxe_tail(world: &World) {
 #[then("each animation's start time is a spice_value with tag 0x103")]
 fn fxe_start(world: &World) {
     let fxe = facefx_of(&world.unit);
+    assert_eq!(animations(world).len(), fxe.animations.len());
     for (animation, want) in animations(world).into_iter().zip(&fxe.animations) {
         assert_eq!(reals_in(world, "facefx", animation, "start_time"), [want.4]);
     }
