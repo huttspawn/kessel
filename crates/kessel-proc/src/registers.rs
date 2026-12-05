@@ -4,12 +4,12 @@ use serde_json::{Map, Value, json};
 
 use crate::{Error, gives, number, row, take};
 
-/// The byte that ends a PINF or PBCK list.
-const END: u8 = 0xD3;
+/// The byte that ends a PINF, PBCK or SDEF list.
+pub(crate) const END: u8 = 0xD3;
 
-/// The offset after `magic` and version 01 00 05 00 and the GOM-number count that follows them.
-fn after_count(b: &[u8], magic: [u8; 4]) -> Result<usize, Error> {
-    if take(b, 0, 8, "header")? != [&magic[..], &[1, 0, 5, 0]].concat() {
+/// The offset after `magic`, `version` and the GOM-number count that follows them.
+pub(crate) fn after_count(b: &[u8], magic: [u8; 4], version: [u8; 4]) -> Result<usize, Error> {
+    if take(b, 0, 8, "header")? != [magic, version].concat() {
         return Err(Error::Layout(format!(
             "no {} header",
             String::from_utf8_lossy(&magic)
@@ -21,7 +21,7 @@ fn after_count(b: &[u8], magic: [u8; 4]) -> Result<usize, Error> {
 /// A `spice_prototype` row per prototypes.info record: CF, an 8-byte big-endian GUID and a flag,
 /// until D3.
 pub(crate) fn read_pinf(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
-    let mut at = after_count(b, *b"PINF")?;
+    let mut at = after_count(b, *b"PINF", [1, 0, 5, 0])?;
     let mut rows = Vec::new();
     while take(b, at, 1, "D3")?[0] != END {
         let record = take(b, at, 10, "record")?;
@@ -45,7 +45,7 @@ pub(crate) fn read_pinf(b: &[u8], input: &Map<String, Value>) -> Result<Map<Stri
 
 /// A `spice_bucket_listed` row per buckets.info name, each with a one-byte length, until D3.
 pub(crate) fn read_pbck(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
-    let mut at = after_count(b, *b"PBCK")?;
+    let mut at = after_count(b, *b"PBCK", [1, 0, 5, 0])?;
     let mut rows = Vec::new();
     while take(b, at, 1, "D3")?[0] != END {
         let name = take(b, at + 1, usize::from(b[at]), "bucket name")?;
