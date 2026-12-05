@@ -1,0 +1,11 @@
+# Generated from FR-KESSEL-046 (revision 4). Do not hand-edit.
+# Fixtures: tests/fixtures/, cut from the live install (~/swtor/Assets) on 2026-12-04;
+# its version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121.
+Feature: A rev 7 processor decodes as far as the bytes are proved, keeps buffers as offsets, and records what it did not read
+
+  @criterion-01a242e5-424f-72d3-8894-29026260a858
+  # crate: kessel-proc
+  Scenario: A decode run records in spice_decode the number of bytes no proven layout covered.
+    Given a unit of a rev 7 kind some of whose bytes no proven layout covers
+    When its read action decodes it
+    Then spice_decode records the number of those bytes as its bytes unread

@@ -1,7 +1,8 @@
 //! Runs kessel-proc's scenarios from `tests/features/`: FR-KESSEL-031's objects and decode runs,
 //! FR-KESSEL-032's trees, FR-KESSEL-033's string refs, FR-KESSEL-034's string tables,
-//! FR-KESSEL-035's client.gom, FR-KESSEL-036's registers, FR-KESSEL-038's check and
-//! FR-KESSEL-039's unpack and object flow.
+//! FR-KESSEL-035's client.gom, FR-KESSEL-036's registers, FR-KESSEL-038's check,
+//! FR-KESSEL-039's unpack and object flow, and rev 7's area and room processors (FR-KESSEL-045,
+//! 046, 047, 050, 054 and 055).
 //!
 //! Each scenario writes its units' bytes to a byte store and sends their events through a rannoch
 //! Processor running the crate's actions over test flows; each fanned-out row reaches a flow of
@@ -28,6 +29,10 @@
 //! - `client.gom`: 'DBLB' and version, the first instance, enum, field, association and class
 //!   (with up to six property refs) records, and the first field record declaring tag 0x05, with
 //!   their padding, in file order, and the zero length.
+//! - `area.dat`, `cine_soundstage_hyperspace.dat` and `terrain_jigunna_buffer.dat`: whole files
+//!   of Hutta (/resources/world/areas/4611686019802841877/): its area.dat, its smallest room
+//!   holding a position property (686 bytes, two instances), and its smallest room holding a
+//!   terrain heightmap blob (key a3ab26ae).
 //!
 //! No object of the live install holds a tag 0x11 timer (all 715,742 bucket objects and 10,752
 //! conversations decoded, and the 747,155 of the 8.0 PTS), so the timer scenarios read synthetic
@@ -70,6 +75,8 @@ struct World {
     /// The value a number scenario expects, and the build a check scenario checks.
     expected: Option<i64>,
     build: String,
+    /// What a scenario read back from the byte store.
+    read_back: Vec<Vec<u8>>,
 }
 
 #[rstest::fixture]
@@ -163,7 +170,14 @@ const TABLES: &[(u16, &str, &[&str])] = &[
     (
         30,
         "spice_decode",
-        &["content", "decoder", "status", "error", "values_read"],
+        &[
+            "content",
+            "decoder",
+            "status",
+            "error",
+            "values_read",
+            "bytes_unread",
+        ],
     ),
     (
         31,
@@ -178,14 +192,19 @@ const TABLES: &[(u16, &str, &[&str])] = &[
     (
         33,
         "spice_value",
-        &["value", "tag", "int", "real", "text", "x", "y", "z"],
+        &["value", "tag", "int", "real", "text", "x", "y", "z", "w"],
     ),
     (
         34,
         "spice_check",
         &["build", "check", "subject", "expected", "found", "missing"],
     ),
+    (35, "spice_label", &["id", "of", "name", "status"]),
 ];
+
+/// The flows of rev 7's area and room units.
+const AREA: u16 = 40;
+const ROOM: u16 = 41;
 
 /// The `ty` of `table`'s row flow.
 fn to(table: &str) -> u16 {
@@ -233,6 +252,20 @@ fn decoding(name: &str, ty: u16, read: &str, lists: &[&str]) -> Value {
         "steps": steps })
 }
 
+/// A flow that decodes a unit with the rev 7 processor `action`: its decode run, its tree's rows
+/// and its slots' labels each to their table's flow, and the unit's row with its tree.
+fn tree_flow(name: &str, ty: u16, action: &str) -> Value {
+    let mut steps = vec![json!({ "do": action,
+        "next": { "ty": to("spice_decode"), "shape": { "row": "$spice_decode" } } })];
+    steps.extend(["spice_node", "spice_fact", "spice_value", "spice_label"].map(each));
+    steps.push(
+        json!({ "do": "store", "with": { "store": { "table": "spice_unit",
+        "row": { "content": "$content", "kind": "$kind", "tree": "$tree" } } } }),
+    );
+    json!({ "name": name, "ty": ty, "takes": { "content": "string", "kind": "string" },
+        "steps": steps })
+}
+
 /// The test flows: one per reader, one per table its rows go to, and the version's.
 fn flows() -> Vec<(String, FlowDoc)> {
     let content = json!({ "content": "string" });
@@ -269,6 +302,8 @@ fn flows() -> Vec<(String, FlowDoc)> {
                 "row": { "build": { "$concat": ["$branch", ":", "$code_changelist", ":", "$db_version"] },
                     "branch": "$branch", "apes_version": "$apes_version",
                     "code_changelist": "$code_changelist", "db_version": "$db_version" } } } }] }),
+        tree_flow("area", AREA, "read_area"),
+        tree_flow("room", ROOM, "read_room"),
         reader(
             "check",
             9,
@@ -2616,6 +2651,520 @@ fn decode_errors(world: &World) {
             row_of("npc", [Some(2), Some(1), Some(1)])
         ]
     );
+}
+
+// Rev 7: the area and room processors (FR-KESSEL-045, 046, 047, 050, 054, 055).
+
+/// The label id of a slot outside the GOM: FNV-1a 64 of "<kind>:<name>", as spice stores it.
+fn label(kind: &str, name: &str) -> i64 {
+    format!("{kind}:{name}")
+        .bytes()
+        .fold(0xCBF2_9CE4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3)
+        })
+        .cast_signed()
+}
+
+/// One instance of a room .dat as the test reads it, apart from `read_room`.
+#[derive(Debug)]
+struct Placed {
+    u8s: [i64; 3],
+    id: i64,
+    asset: i64,
+    count: u32,
+    length: u32,
+    /// Each property's type, key and value bytes.
+    properties: Vec<(u8, u32, Vec<u8>)>,
+}
+
+/// A room .dat's instance table offset, its instances, and where the last instance ends.
+fn placed(b: &[u8]) -> (usize, Vec<Placed>, usize) {
+    let table = u32_at(b, 28) as usize;
+    let mut at = table + 4;
+    let mut out = Vec::new();
+    for _ in 0..u32_at(b, table) {
+        assert_eq!(b[at..at + 4], [0x34, 0x12, 0xcd, 0xab]);
+        let mut instance = Placed {
+            u8s: [b[at + 4], b[at + 21], b[at + 30]].map(i64::from),
+            id: u64_at(b, at + 5),
+            asset: u64_at(b, at + 13),
+            count: u32_at(b, at + 22),
+            length: u32_at(b, at + 26),
+            properties: Vec::new(),
+        };
+        at += 31;
+        for _ in 0..instance.count {
+            let (kind, key) = (b[at], u32_at(b, at + 1));
+            at += 5;
+            let len = match kind {
+                0 => 1,
+                1..=4 => 4,
+                5 => 8,
+                6 => 12,
+                7 => 16,
+                8 | 9 => {
+                    at += 4;
+                    u32_at(b, at - 4) as usize
+                }
+                other => panic!("property type {other}"),
+            };
+            instance
+                .properties
+                .push((kind, key, b[at..at + len].to_vec()));
+            at += len;
+        }
+        out.push(instance);
+    }
+    (table, out, at)
+}
+
+/// An area.dat's room names, its assets as (id, path), and where its asset table ends.
+fn listed(b: &[u8]) -> (Vec<String>, Vec<(i64, String)>, usize) {
+    let text = |at: usize| {
+        let len = u32_at(b, at) as usize;
+        let s = String::from_utf8(b[at + 4..at + 4 + len].to_vec()).unwrap();
+        (s.trim_end_matches('\0').to_owned(), at + 4 + len)
+    };
+    let mut at = 0x56 + 4;
+    let mut rooms = Vec::new();
+    for _ in 0..u32_at(b, 0x56) {
+        let (room, next) = text(at);
+        rooms.push(room);
+        at = next;
+    }
+    let mut assets = Vec::new();
+    let count = u32_at(b, at);
+    at += 4;
+    for _ in 0..count {
+        let (path, next) = text(at + 8);
+        assets.push((u64_at(b, at), path));
+        at = next;
+    }
+    (rooms, assets, at)
+}
+
+fn rev7(world: &mut World, fixture_name: &str, kind: &str) {
+    world.unit = fixture(fixture_name);
+    kind.clone_into(&mut world.kind);
+}
+
+/// Decodes `units` through the flow of the scenario's kind, in the scenario's spice or a new one.
+fn decode_rev7(world: &mut World, units: &[Vec<u8>]) {
+    let spice = world.spice.take().unwrap_or_else(Spice::new);
+    let ty = if world.kind == "area" { AREA } else { ROOM };
+    let events = units
+        .iter()
+        .map(|unit| (ty, spice.unit(unit, of_kind(&world.kind))))
+        .collect();
+    spice.run(events);
+    world.spice = Some(spice);
+}
+
+/// The record nodes named `name` of a unit of `kind`, in node order.
+fn records_named(world: &World, kind: &str, name: &str) -> Vec<i64> {
+    rows(
+        world,
+        &format!(
+            "SELECT node FROM spice_node WHERE tag = 'record' AND class_id = {} ORDER BY node",
+            label(kind, name)
+        ),
+    )
+    .into_iter()
+    .map(|r| r[0].as_i64().unwrap())
+    .collect()
+}
+
+/// The values node `node` holds in slots of `field`, in slot order, each as its tag, int, real,
+/// text, x, y, z and w.
+fn held(world: &World, node: i64, field: i64) -> Vec<Vec<Value>> {
+    rows(
+        world,
+        &format!(
+            "SELECT v.tag, v.int, v.real, v.text, v.x, v.y, v.z, v.w FROM spice_fact f \
+             JOIN spice_value v ON v.value = f.value WHERE f.node = {node} AND f.field = {field} \
+             ORDER BY f.slot"
+        ),
+    )
+}
+
+/// The one int node `node` holds in its slot `name`, checking its tag is 0x101.
+fn unsigned_in(world: &World, node: i64, name: &str) -> i64 {
+    let got = held(world, node, label("room", name));
+    assert_eq!(got.len(), 1, "{name} of node {node}: {got:?}");
+    assert_eq!(got[0][0], 0x101, "{name}'s tag");
+    got[0][1].as_i64().unwrap()
+}
+
+/// The room's instances as the test reads them, beside spice's instance records.
+fn instances(world: &World) -> Vec<(Placed, i64)> {
+    let (_, placed, _) = placed(&world.unit);
+    let nodes = records_named(world, "room", "instance");
+    assert_eq!(placed.len(), nodes.len());
+    assert_ne!(nodes.len(), 0);
+    placed.into_iter().zip(nodes).collect()
+}
+
+/// The room fixture with a byte changed where no proven layout reads: in the room's own path,
+/// between the instance table offset and the table.
+fn restated_room(unit: &[u8]) -> Vec<u8> {
+    let mut other = unit.to_vec();
+    assert_eq!(other[0x41], b'4');
+    other[0x41] = b'5';
+    other
+}
+
+#[given("two units of one rev 7 kind whose bytes differ and whose canonical decoding is the same")]
+fn two_rooms(world: &mut World) {
+    rev7(world, "cine_soundstage_hyperspace.dat", "room");
+    world.others = vec![restated_room(&world.unit)];
+    assert_ne!(world.unit, world.others[0]);
+}
+
+#[when("both are decoded")]
+fn both_decoded(world: &mut World) {
+    let units = [world.unit.clone(), world.others[0].clone()];
+    decode_rev7(world, &units);
+}
+
+#[then("their spice_unit.tree names the same tree")]
+fn their_tree(world: &World) {
+    same_tree(world);
+    let ok = rows(
+        world,
+        "SELECT count(*) FROM spice_decode WHERE status = 'ok'",
+    );
+    assert_eq!(ok, [vec![json!(2)]]);
+}
+
+#[given("a spice that holds the tree of a unit of a rev 7 kind")]
+fn a_room_held(world: &mut World) {
+    rev7(world, "cine_soundstage_hyperspace.dat", "room");
+    let unit = world.unit.clone();
+    decode_rev7(world, &[unit]);
+    world.before = Some(tree_rows(world));
+}
+
+#[when("another unit with that canonical decoding is decoded")]
+fn another_room(world: &mut World) {
+    let other = restated_room(&world.unit);
+    decode_rev7(world, &[other]);
+}
+
+#[given("a unit of a rev 7 kind some of whose bytes no proven layout covers")]
+#[given("a unit of a rev 7 kind in the byte store")]
+#[given(
+    "a unit of a rev 7 kind whose bytes are in the byte store and whose archive is not present"
+)]
+#[given("a room .dat from Hutta on the live install")]
+fn a_room(world: &mut World) {
+    rev7(world, "cine_soundstage_hyperspace.dat", "room");
+}
+
+#[given("a room .dat from Hutta on the live install holding an instance with a position property")]
+#[given(
+    "a room .dat from Hutta on the live install holding an instance with a position property (type 6, vec3)"
+)]
+fn a_room_with_a_position(world: &mut World) {
+    a_room(world);
+    let (_, placed, _) = placed(&world.unit);
+    assert!(
+        placed
+            .iter()
+            .any(|i| i.properties.iter().any(|p| (p.0, p.1) == (6, 0x4f77_e269)))
+    );
+}
+
+#[given(
+    "a room .dat from the live install holding a terrain heightmap instance, whose heightmap property (key a3ab26ae) is a blob"
+)]
+fn a_heightmap_room(world: &mut World) {
+    rev7(world, "terrain_jigunna_buffer.dat", "room");
+    assert!(!heightmaps(&world.unit).is_empty());
+}
+
+/// The heightmap blobs (type 9, key a3ab26ae) of a room's instances.
+fn heightmaps(unit: &[u8]) -> Vec<Vec<u8>> {
+    let (_, placed, _) = placed(unit);
+    placed
+        .into_iter()
+        .flat_map(|i| i.properties)
+        .filter(|p| (p.0, p.1) == (9, 0xa3ab_26ae))
+        .map(|p| p.2)
+        .collect()
+}
+
+#[given("a decoded room .dat from the live install holding a terrain heightmap blob")]
+fn a_decoded_heightmap_room(world: &mut World) {
+    a_heightmap_room(world);
+    read_room(world);
+}
+
+#[when("its read action decodes it")]
+#[when("read_room decodes it")]
+#[when("read_area decodes it")]
+fn read_room(world: &mut World) {
+    let unit = world.unit.clone();
+    decode_rev7(world, &[unit]);
+}
+
+#[then("spice_decode records the number of those bytes as its bytes unread")]
+fn bytes_unread(world: &World) {
+    let (table, _, end) = placed(&world.unit);
+    let unread = (table - 32) + (world.unit.len() - end);
+    assert!(table > 32 && end < world.unit.len());
+    let got = rows(
+        world,
+        "SELECT bytes_unread FROM spice_decode WHERE decoder = 'read_room'",
+    );
+    assert_eq!(got, [vec![json!(unread)]]);
+}
+
+#[then("spice_decode holds a row for the unit's content and that decoder, with its status")]
+fn rev7_decode_run(world: &World) {
+    let got = rows(world, "SELECT content, decoder, status FROM spice_decode");
+    assert_eq!(
+        got,
+        [vec![
+            json!(sha256(&world.unit)),
+            json!("read_room"),
+            json!("ok")
+        ]]
+    );
+}
+
+#[then("it decodes from the byte store's bytes alone")]
+fn from_the_store(world: &World) {
+    // Nothing under the scenario's directory is an archive: only its database, its migrations
+    // and its byte store.
+    fn archives(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .map(|p| {
+                if p.is_dir() {
+                    archives(&p)
+                } else {
+                    usize::from(p.extension().is_some_and(|x| x == "tor"))
+                }
+            })
+            .sum()
+    }
+    let spice = world.spice.as_ref().unwrap();
+    assert_eq!(archives(spice.db.parent().unwrap()), 0);
+    let got = rows(
+        world,
+        "SELECT d.status, u.tree FROM spice_decode d JOIN spice_unit u ON u.content = d.content",
+    );
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0][0], "ok");
+    assert_eq!(got[0][1].as_str().unwrap().len(), 64);
+}
+
+#[then("each instance record's u8_a is a spice_value with tag 0x101")]
+fn u8_a(world: &World) {
+    for (placed, node) in instances(world) {
+        assert_eq!(unsigned_in(world, node, "u8_a"), placed.u8s[0]);
+    }
+}
+
+#[then(
+    "each instance record holds the u8 after its magic as u8_a, the u8 after its asset id as u8_b and the u8 after its property byte length as u8_c, each a spice_value with tag 0x101"
+)]
+fn three_u8s(world: &World) {
+    for (placed, node) in instances(world) {
+        let got = ["u8_a", "u8_b", "u8_c"].map(|name| unsigned_in(world, node, name));
+        assert_eq!(got, placed.u8s);
+        // In file order: u8_a first, u8_b after the two ids, u8_c after the property byte length.
+        let slots: Vec<i64> = ["u8_a", "instance_id", "asset_id", "u8_b", "property_count"]
+            .iter()
+            .chain(&["property_byte_length", "u8_c"])
+            .map(|name| {
+                rows(
+                    world,
+                    &format!(
+                        "SELECT slot FROM spice_fact WHERE node = {node} AND field = {}",
+                        label("room", name)
+                    ),
+                )[0][0]
+                    .as_i64()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(slots, (0..7).collect::<Vec<_>>());
+    }
+}
+
+#[then("its tree holds one record per instance, each with its u64 instance id and u64 asset id")]
+fn instance_ids(world: &World) {
+    for (placed, node) in instances(world) {
+        assert_eq!(unsigned_in(world, node, "instance_id"), placed.id);
+        assert_eq!(unsigned_in(world, node, "asset_id"), placed.asset);
+    }
+    // Each instance record hangs from the room's root record.
+    let parents = rows(
+        world,
+        &format!(
+            "SELECT DISTINCT p.tag, p.class_id FROM spice_node n JOIN spice_node p \
+             ON p.tree = n.tree AND p.node = n.parent WHERE n.class_id = {}",
+            label("room", "instance")
+        ),
+    );
+    assert_eq!(
+        parents,
+        [vec![json!("record"), json!(label("room", "room"))]]
+    );
+}
+
+#[then("each instance record holds its u32 property count and its u32 property byte length")]
+fn property_count_and_length(world: &World) {
+    for (placed, node) in instances(world) {
+        assert_eq!(
+            unsigned_in(world, node, "property_count"),
+            i64::from(placed.count)
+        );
+        assert_eq!(
+            unsigned_in(world, node, "property_byte_length"),
+            i64::from(placed.length)
+        );
+    }
+}
+
+/// The position properties of the room's instances: each instance record's node and the vec3.
+fn positions(world: &World) -> Vec<(i64, [f64; 3])> {
+    instances(world)
+        .into_iter()
+        .flat_map(|(placed, node)| {
+            placed
+                .properties
+                .into_iter()
+                .filter(|p| (p.0, p.1) == (6, 0x4f77_e269))
+                .map(move |p| {
+                    let f =
+                        |i: usize| f64::from(f32::from_le_bytes(p.2[i..i + 4].try_into().unwrap()));
+                    (node, [f(0), f(4), f(8)])
+                })
+        })
+        .collect()
+}
+
+#[then("the position property is a fact of that instance's record whose field is 4f77e269")]
+fn position_key(world: &World) {
+    let positions = positions(world);
+    assert!(!positions.is_empty());
+    for (node, _) in positions {
+        assert_eq!(held(world, node, 0x4f77_e269).len(), 1);
+        assert_eq!(held(world, node, 0x69e2_774f).len(), 0);
+    }
+}
+
+#[then("the position property's value is a spice_value with tag 0x206")]
+fn position_value(world: &World) {
+    for (node, [x, y, z]) in positions(world) {
+        let got = held(world, node, 0x4f77_e269);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0][0], 0x206);
+        assert_eq!(got[0][4..7], [json!(x), json!(y), json!(z)]);
+        assert_eq!(got[0][7], Value::Null);
+    }
+}
+
+/// The heightmap properties' values, each as its tag and text, in slot order of node order.
+fn heightmap_values(world: &World) -> Vec<(Value, String)> {
+    rows(
+        world,
+        "SELECT v.tag, v.text FROM spice_fact f JOIN spice_value v ON v.value = f.value \
+         WHERE f.field = 2745902766 ORDER BY f.node, f.slot",
+    )
+    .into_iter()
+    .map(|r| (r[0].clone(), r[1].as_str().unwrap().to_owned()))
+    .collect()
+}
+
+#[then(
+    "the heightmap property's value is a spice_value with tag 0x209 whose text is the sha256 of the blob"
+)]
+fn heightmap_hash(world: &World) {
+    let expected: Vec<(Value, String)> = heightmaps(&world.unit)
+        .iter()
+        .map(|blob| (json!(0x209), sha256(blob)))
+        .collect();
+    assert_eq!(heightmap_values(world), expected);
+}
+
+#[when("the agent reads the byte store at the sha256 the blob's 0x209 value holds in text")]
+fn read_the_blob(world: &mut World) {
+    let store = &world.spice.as_ref().unwrap().store;
+    world.read_back = heightmap_values(world)
+        .into_iter()
+        .map(|(tag, text)| {
+            assert_eq!(tag, 0x209);
+            store.get(&text).unwrap()
+        })
+        .collect();
+}
+
+#[then("the byte store gives the blob's bytes")]
+fn the_blob(world: &World) {
+    let blobs = heightmaps(&world.unit);
+    assert!(blobs.iter().all(|b| !b.is_empty()));
+    assert_eq!(world.read_back, blobs);
+}
+
+#[given(
+    "Hutta's area.dat (/resources/world/areas/4611686019802841877/area.dat) from the live install"
+)]
+#[given("Hutta's area.dat from the live install")]
+fn hutta_area(world: &mut World) {
+    rev7(world, "area.dat", "area");
+}
+
+/// The area's root record: node 0.
+fn area_root(world: &World) -> i64 {
+    let root = records_named(world, "area", "area");
+    assert_eq!(root, [0]);
+    root[0]
+}
+
+#[then("its tree is a record holding each room name the file lists at 0x56, in file order")]
+fn area_rooms(world: &World) {
+    let (rooms, _, _) = listed(&world.unit);
+    assert!(rooms.len() > 1);
+    let got: Vec<Vec<Value>> = held(world, area_root(world), label("area", "room"))
+        .into_iter()
+        .map(|v| vec![v[0].clone(), v[3].clone()])
+        .collect();
+    let expected: Vec<Vec<Value>> = rooms.iter().map(|r| vec![json!(0x100), json!(r)]).collect();
+    assert_eq!(got, expected);
+}
+
+#[then("each asset in its asset table is a record of its asset id and its path")]
+fn area_assets(world: &World) {
+    let (_, assets, _) = listed(&world.unit);
+    let nodes = records_named(world, "area", "asset");
+    assert_eq!(nodes.len(), assets.len());
+    for (node, (id, path)) in nodes.into_iter().zip(assets) {
+        let got_id = held(world, node, label("area", "id"));
+        let got_path = held(world, node, label("area", "path"));
+        assert_eq!(
+            (got_id[0][0].clone(), got_id[0][1].clone()),
+            (json!(0x101), json!(id))
+        );
+        assert_eq!(
+            (got_path[0][0].clone(), got_path[0][3].clone()),
+            (json!(0x100), json!(path))
+        );
+    }
+}
+
+#[then("the last asset ends at the offset the u32 at 0x24 gives")]
+fn area_end(world: &World) {
+    let (_, assets, end) = listed(&world.unit);
+    assert_eq!(end, u32_at(&world.unit, 0x24) as usize);
+    // read_area decoded it, which it does only when its asset table ends there, and holds every
+    // asset; the bytes from that offset on are unread, with the 46 between 0x28 and 0x56.
+    let got = rows(world, "SELECT status, bytes_unread FROM spice_decode");
+    assert_eq!(got, [vec![json!("ok"), json!(46 + world.unit.len() - end)]]);
+    assert_eq!(records_named(world, "area", "asset").len(), assets.len());
 }
 
 scenarios!("tests/features", fixtures = [world: World]);
