@@ -1,5 +1,6 @@
 //! Runs the kessel app's producer scenarios from `tests/features/`: FR-KESSEL-028's build, archive
-//! and file rows, FR-KESSEL-029's units and kinds, and FR-KESSEL-030's delta.
+//! and file rows, FR-KESSEL-029's units and kinds, FR-KESSEL-030's delta, FR-KESSEL-048's rev 7
+//! kinds and FR-KESSEL-051's files no kind matched.
 //!
 //! Each scenario loads an install with `kessel::load`, whose events run through a rannoch
 //! Processor over test flows: each row event and each placement stores its row through
@@ -23,11 +24,23 @@
 //!   stored, flag 0, entry) and `ensign_vise`'s dialogue table as they are; abl.stb's first three
 //!   entries as a table of their own, compressed anew.
 //! - `pts/`: the PTS's version.txt, stb.manifest and abl/player/mount.stb, as they are.
+//! - `rev7/`, cut from the live install on 2026-12-05: the live fixtures' version.txt archive, and
+//!   in archives named as the live ones holding them, these entries as they are: the smallest
+//!   area.dat, Hutta's `cine_soundstage_hyperspace.dat`, `utest2.epp`, `lord_melicoste.fxe`,
+//!   compilednative 14988206292365018106, `scriptdef.list`, `darkgreen.tiny.dds`, `z_giraffe.bnk`,
+//!   streamed 16755947.wem, the en-us tatooine trooper .acb (two entries), the smallest .acb whose
+//!   count begins 3C 00 (`cnv_alliance_masters_enigma_sc_a01_jedibiome_vign_nul.acb`, 60
+//!   entries, 672,679 bytes), and kessel-proc's gr2, jba, mph, amx and clo fixtures' files; from
+//!   `swtor_main_gfx_assets_1.tor` its smallest CWS movie (`galaxy_map/noise_3.swf`) and the PNG
+//!   `tutorial.starfighter_hangar_cosmetics_pane3.dds`; the smaller plain UTF-8
+//!   `dogfight_surface_` .fxspec; and metadata.bin and groupmanifest.bin.
 //!
 //! Neither install holds a zlib entry, so the zlib scenario writes one. The live install's one
 //! scan that reads text as a name (a '.' at byte 70,663 of bucket 755) lies in a zstd payload,
 //! and none lies in a stored one, so the printable-text scenario writes a bucket of its own. The
-//! delta scenarios write a second build from the live fixtures with the entries they change.
+//! delta scenarios write a second build from the live fixtures with the entries they change. No
+//! live file is told by a rev 6 rule and also matches a rev 7 one, nor matches two rev 7 kinds, so
+//! those two scenarios write their files.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fmt::Write as _;
@@ -80,6 +93,8 @@ struct World {
     archive: String,
     /// A unit's bytes a scenario follows.
     unit: Vec<u8>,
+    /// The `spice_check` rows the check gave.
+    checked: Vec<Value>,
     /// Kept so a scenario's install directories live as long as it does.
     dirs: Vec<PathBuf>,
 }
@@ -96,6 +111,7 @@ fn world() -> World {
         object: String::new(),
         archive: String::new(),
         unit: Vec::new(),
+        checked: Vec::new(),
         dirs: Vec::new(),
     }
 }
@@ -361,6 +377,7 @@ const TABLES: &[(u16, &str, &[&str])] = &[
             "packed_size",
             "size",
             "content",
+            "head",
         ],
     ),
     (UNIT_IN_ROW, "spice_unit_in", &["file", "position", "unit"]),
@@ -375,6 +392,21 @@ const UNITS: &[(u16, Option<&str>)] = &[
     (ty::PROTOTYPES_INFO, None),
     (ty::BUCKETS_INFO, None),
     (ty::VERSION_TXT, Some("branch")),
+    (ty::AREA, None),
+    (ty::ROOM, None),
+    (ty::ACB, None),
+    (ty::XML, None),
+    (ty::FACEFX, None),
+    (ty::SCPT, None),
+    (ty::SDEF, None),
+    (ty::DDS, None),
+    (ty::BNK, None),
+    (ty::WEM, None),
+    (ty::GR2, None),
+    (ty::JBA, None),
+    (ty::MPH, None),
+    (ty::AMX, None),
+    (ty::CLO, None),
 ];
 
 /// The test flows: a row flow per table, the placements' fan-out, and a flow per unit event
@@ -669,6 +701,9 @@ fn an_archive(world: &mut World) {
 #[when("the producer derives a conversation's dialogue table paths")]
 #[when("the producer finds the locales the build ships")]
 #[when("the producer reads the manifest")]
+#[when("the producer tells its kind")]
+#[when("the producer reads its archive")]
+#[when("the producer reads the archive")]
 fn loads(world: &mut World) {
     load(world);
 }
@@ -774,6 +809,9 @@ fn no_content(world: &mut World) {
 }
 
 #[then("it has its spice_file row and no unit")]
+#[then("it is not a unit of kind dds and gets its spice_file row and nothing more")]
+#[then("metadata.bin has its spice_file row and no unit")]
+#[then("groupmanifest.bin has its spice_file row and no unit")]
 fn row_and_no_unit(world: &mut World) {
     assert_eq!(file_content(world, &world.path), Value::Null);
     let unit = sha256(&entry(&world.install, &world.path).bytes());
@@ -783,7 +821,7 @@ fn row_and_no_unit(world: &mut World) {
             "SELECT 1 FROM spice_unit WHERE content = '{unit}' UNION ALL SELECT 1 FROM spice_unit_in WHERE unit = '{unit}'"
         ),
     );
-    assert!(held.is_empty(), "{GLOBAL_DEP} has a unit");
+    assert!(held.is_empty(), "{} has a unit", world.path);
 }
 
 #[given("an archive entry with compression flag 1 whose data starts with 28 B5 2F FD")]
@@ -1717,22 +1755,364 @@ fn public_items(world: &mut World) {
 
 #[then("the event type numbers the producer sends are among them as constants")]
 fn tys_are_public(world: &mut World) {
-    let public = [
+    let rows = [
         ty::SPICE_BUILD,
         ty::SPICE_ARCHIVE,
         ty::SPICE_FILE,
         ty::SPICE_UNIT_IN,
-        ty::OBJECT,
-        ty::NODE,
-        ty::STB,
-        ty::CLIENT_GOM,
-        ty::PROTOTYPES_INFO,
-        ty::BUCKETS_INFO,
-        ty::VERSION_TXT,
     ];
+    let public: Vec<u16> = rows.into_iter().chain(UNITS.iter().map(|u| u.0)).collect();
     let sent: std::collections::BTreeSet<u16> = sent(world).into_iter().map(|e| e.0).collect();
-    assert_eq!(sent.len(), public.len());
+    // The live fixtures hold every rev 6 kind, and some of the rev 7 ones.
+    let rev6 = UNITS[..7].iter().map(|u| u.0);
+    assert!(
+        rows.into_iter().chain(rev6).all(|t| sent.contains(&t)),
+        "sent {sent:?}"
+    );
     assert!(sent.iter().all(|t| public.contains(t)));
+}
+
+// FR-KESSEL-048: the rev 7 kinds, told by their bytes.
+
+const AREA_DAT: &str = "/resources/world/areas/4611686334870800048/area.dat";
+const ROOM_DAT: &str = "/resources/world/areas/4611686019802841877/cine_soundstage_hyperspace.dat";
+const EPP: &str = "/resources/gamedata/epp/test/jwalker/utest2.epp";
+const FXE: &str =
+    "/resources/en-us/fxe/cnv/location/belsavis/class/sith_warrior/lord_melicoste.fxe";
+const SCPT: &str = "/resources/systemgenerated/compilednative/14988206292365018106";
+const SDEF: &str = "/resources/systemgenerated/scriptdef.list";
+const DDS: &str = "/resources/art/defaultassets/darkgreen.tiny.dds";
+const BNK: &str = "/resources/bnk2/z_giraffe.bnk";
+const WEM: &str = "/resources/bnk2/streamed/16755947.wem";
+const ACB: &str = "/resources/en-us/bnk2/cnv_location_tatooine_class_trooper_republic_trooper.acb";
+/// The live install's smallest .acb whose u64 count begins 3C 00.
+const ACB_3C: &str =
+    "/resources/en-us/bnk2/cnv_alliance_masters_enigma_sc_a01_jedibiome_vign_nul.acb";
+const GR2: &str = "/resources/art/dynamic/face/model/face_gemask38_bmn_archetype.gr2";
+const JBA: &str = "/resources/anim/placeable/envraidsoaplatform/ad_offset_down_up.jba";
+const MPH: &str = "/resources/anim/placeable/taxi_neu_ship_small_02/anim_library.mph";
+const AMX: &str = "/resources/anim/creature/banthaboss/creature_loco_cnv.mph.amx";
+const CLO: &str = "/resources/art/dynamic/creature/model/acklay_swampacklay_a01.clo";
+const MOVIE: &str = "/resources/gfx/placeables/galaxy_map/noise_3.swf";
+const PNG: &str = "/resources/gfx/tutorials/tutorial.starfighter_hangar_cosmetics_pane3.dds";
+const FXSPEC: &str =
+    "/resources/art/fx/fxspec/environments/manaan_main/dogfight_surface_1v1_rep_chase_imp.fxspec";
+/// The written file whose bytes match two rev 7 kinds.
+const TWO_KINDS: &str = "/resources/two_kinds.bin";
+
+/// Looks at the rev 7 fixtures' file `path`, whose bytes start `start`, and gives its bytes.
+fn rev7_file(world: &mut World, path: &str, start: &[u8]) -> Vec<u8> {
+    world.install = fixtures("rev7");
+    path.clone_into(&mut world.path);
+    let bytes = entry(&world.install, path).bytes();
+    assert!(
+        bytes.starts_with(start),
+        "{path} starts {:02x?}",
+        &bytes[..8]
+    );
+    bytes
+}
+
+/// Asserts the scenario's file is one unit of `kind`, placed at position 0.
+fn one_of(world: &World, kind: &str) {
+    assert_eq!(one_unit_kind(world, &world.path), kind);
+}
+
+#[given(
+    "an area.dat file from the live install, whose decompressed bytes start 18 00 00 00 and carry AREA_DAT_BINARY_FORMAT_ from byte 4"
+)]
+fn given_area(world: &mut World) {
+    rev7_file(world, AREA_DAT, b"\x18\0\0\0AREA_DAT_BINARY_FORMAT_");
+}
+
+#[then("it is one unit of kind area")]
+fn one_area(world: &mut World) {
+    one_of(world, "area");
+}
+
+#[given(
+    "a room .dat file from the live install, whose decompressed bytes start 18 00 00 00 and carry ROOM_DAT_BINARY_FORMAT_ from byte 4"
+)]
+fn given_room(world: &mut World) {
+    rev7_file(world, ROOM_DAT, b"\x18\0\0\0ROOM_DAT_BINARY_FORMAT_");
+}
+
+#[then("it is one unit of kind room")]
+fn one_room(world: &mut World) {
+    one_of(world, "room");
+}
+
+#[given("an .epp file from the live install, whose decompressed bytes start FF FE 3C 00")]
+fn given_xml(world: &mut World) {
+    rev7_file(world, EPP, &[0xFF, 0xFE, 0x3C, 0x00]);
+}
+
+#[then("it is one unit of kind xml")]
+fn one_xml(world: &mut World) {
+    one_of(world, "xml");
+}
+
+#[given("an .fxe file from the live install, whose decompressed bytes start FACE")]
+fn given_facefx(world: &mut World) {
+    rev7_file(world, FXE, b"FACE");
+}
+
+#[then("it is one unit of kind facefx")]
+fn one_facefx(world: &mut World) {
+    one_of(world, "facefx");
+}
+
+#[given("a compilednative script from the live install, whose decompressed bytes start SCPT")]
+fn given_scpt(world: &mut World) {
+    rev7_file(world, SCPT, b"SCPT");
+}
+
+#[then("it is one unit of kind scpt")]
+fn one_scpt(world: &mut World) {
+    one_of(world, "scpt");
+}
+
+#[given("scriptdef.list from the live install, whose decompressed bytes start SDEF")]
+fn given_sdef(world: &mut World) {
+    rev7_file(world, SDEF, b"SDEF");
+}
+
+#[then("it is one unit of kind sdef")]
+fn one_sdef(world: &mut World) {
+    one_of(world, "sdef");
+}
+
+#[given("a .dds texture from the live install, whose decompressed bytes start 'DDS '")]
+fn given_dds(world: &mut World) {
+    rev7_file(world, DDS, b"DDS ");
+}
+
+#[then("it is one unit of kind dds")]
+fn one_dds(world: &mut World) {
+    one_of(world, "dds");
+}
+
+#[given("a .bnk Wwise bank from the live install, whose decompressed bytes start BKHD")]
+fn given_bnk(world: &mut World) {
+    rev7_file(world, BNK, b"BKHD");
+}
+
+#[then("it is one unit of kind bnk")]
+fn one_bnk(world: &mut World) {
+    one_of(world, "bnk");
+}
+
+#[given(
+    "a streamed .wem from the live install, whose decompressed bytes start RIFF and carry WAVE at byte 8"
+)]
+fn given_wem(world: &mut World) {
+    let bytes = rev7_file(world, WEM, b"RIFF");
+    assert_eq!(&bytes[8..12], b"WAVE");
+}
+
+#[then("it is one unit of kind wem")]
+fn one_wem(world: &mut World) {
+    one_of(world, "wem");
+}
+
+#[given("a .gr2 model from the live install, whose decompressed bytes start GAWB")]
+fn given_gr2(world: &mut World) {
+    rev7_file(world, GR2, b"GAWB");
+}
+
+#[then("it is one unit of kind gr2")]
+fn one_gr2(world: &mut World) {
+    one_of(world, "gr2");
+}
+
+#[given("a .jba animation from the live install, whose decompressed bytes start JAWB")]
+fn given_jba(world: &mut World) {
+    rev7_file(world, JBA, b"JAWB");
+}
+
+#[then("it is one unit of kind jba")]
+fn one_jba(world: &mut World) {
+    one_of(world, "jba");
+}
+
+#[given("a .mph rig from the live install, whose decompressed bytes start MAWB")]
+fn given_mph(world: &mut World) {
+    rev7_file(world, MPH, b"MAWB");
+}
+
+#[then("it is one unit of kind mph")]
+fn one_mph(world: &mut World) {
+    one_of(world, "mph");
+}
+
+#[given("an .amx file from the live install, whose decompressed bytes start 'AMX '")]
+fn given_amx(world: &mut World) {
+    rev7_file(world, AMX, b"AMX ");
+}
+
+#[then("it is one unit of kind amx")]
+fn one_amx(world: &mut World) {
+    one_of(world, "amx");
+}
+
+#[given("a .clo cloth file from the live install, whose decompressed bytes start OLCB")]
+fn given_clo(world: &mut World) {
+    rev7_file(world, CLO, b"OLCB");
+}
+
+#[then("it is one unit of kind clo")]
+fn one_clo(world: &mut World) {
+    one_of(world, "clo");
+}
+
+#[given(
+    "a voice-over .acb from the live install, whose decompressed bytes are a u64 count whose records of name, NUL, u64 size and u64 offset tile the file exactly, each record's offset at RIFF"
+)]
+fn given_acb(world: &mut World) {
+    rev7_file(world, ACB, &[2, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+#[given("a voice-over .acb from the live install whose u64 record count begins 3C 00")]
+fn given_acb_3c(world: &mut World) {
+    rev7_file(world, ACB_3C, &[0x3C, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+#[then("it is one unit of kind acb")]
+fn one_acb(world: &mut World) {
+    one_of(world, "acb");
+}
+
+#[given(
+    "an environments/manaan_main/dogfight_surface_ .fxspec from the live install, shipped as plain UTF-8"
+)]
+fn given_fxspec(world: &mut World) {
+    let bytes = rev7_file(world, FXSPEC, b"<");
+    assert!(String::from_utf8(bytes).is_ok());
+}
+
+#[given(
+    "a Scaleform movie in swtor_main_gfx_assets_1.tor from the live install, whose decompressed bytes start CWS"
+)]
+fn given_movie(world: &mut World) {
+    rev7_file(world, MOVIE, b"CWS");
+    let gfx = fixtures("rev7").join("swtor_main_gfx_assets_1.tor");
+    assert!(
+        read_archive(&gfx)
+            .2
+            .iter()
+            .any(|e| e.key == kessel_proc::lookup3(MOVIE))
+    );
+}
+
+#[given(
+    "gfx/tutorials/tutorial.starfighter_hangar_cosmetics_pane3.dds from the live install, whose bytes are a PNG"
+)]
+fn given_png(world: &mut World) {
+    rev7_file(world, PNG, b"\x89PNG\r\n\x1a\n");
+}
+
+#[given("an archive of the live install holding metadata.bin")]
+fn given_metadata(world: &mut World) {
+    rev7_file(world, "metadata.bin", b"");
+}
+
+#[given("an archive of the live install holding groupmanifest.bin")]
+fn given_groupmanifest(world: &mut World) {
+    rev7_file(world, "groupmanifest.bin", b"");
+}
+
+#[given("a file the rev 6 rules tell as a kind")]
+fn a_rev6_file(world: &mut World) {
+    // A string table the manifest lists, its bytes an XML start: rev 6 tells it by its path.
+    let table = entry(&fixtures("live"), MOUNT);
+    install(
+        world,
+        &[Entry::zstd(table.key, table.crc32, b"<stb/>")],
+        &[],
+        false,
+    );
+    MOUNT.clone_into(&mut world.path);
+}
+
+#[then("it keeps that rev 6 kind")]
+fn keeps_rev6(world: &mut World) {
+    one_of(world, "stb");
+}
+
+#[given("a file whose bytes match two rev 7 kinds")]
+fn two_kinds(world: &mut World) {
+    // A container of 60 entries, each an 8-byte RIFF: acb's tiling, and xml's 3C 00.
+    let count = 60_u64;
+    let records = 8 + count * 18;
+    let mut bytes = count.to_le_bytes().to_vec();
+    for i in 0..count {
+        bytes.extend_from_slice(b"a\0");
+        bytes.extend_from_slice(&8_u64.to_le_bytes());
+        bytes.extend_from_slice(&(records + 8 * i).to_le_bytes());
+    }
+    for _ in 0..count {
+        bytes.extend_from_slice(b"RIFF\0\0\0\0");
+    }
+    assert!(bytes.starts_with(&[0x3C, 0x00]));
+    let file = Entry::zstd(kessel_proc::lookup3(TWO_KINDS), 0, &bytes);
+    install(
+        world,
+        &[],
+        &[("swtor_main_two_kinds_1.tor", vec![file])],
+        false,
+    );
+    TWO_KINDS.clone_into(&mut world.path);
+}
+
+#[then(
+    "it takes the kind that comes first in the order area, room, acb, xml, facefx, scpt, sdef, dds, bnk, wem, gr2, jba, mph, amx, clo"
+)]
+fn takes_the_first(world: &mut World) {
+    one_of(world, "acb");
+}
+
+// FR-KESSEL-051: the files no kind matched, in the check.
+
+#[given("a loaded build holding /resources/global.dep, which no kind matches")]
+fn a_loaded_build(world: &mut World) {
+    GLOBAL_DEP.clone_into(&mut world.path);
+    load(world);
+}
+
+#[when("the check runs")]
+fn the_check_runs(world: &mut World) {
+    let spice = world.spice.as_ref().unwrap();
+    let build = rows(
+        world,
+        "SELECT build FROM spice_build ORDER BY rowid DESC LIMIT 1",
+    );
+    let input = json!({ "build": build[0][0] });
+    let actions = kessel_proc::actions(&spice.store, &spice.db);
+    let check = actions.iter().find(|a| a.sig().action == "check").unwrap();
+    let gave = check.run(&Value::Null, input.as_object().unwrap()).unwrap();
+    world
+        .checked
+        .clone_from(gave["spice_check"].as_array().unwrap());
+}
+
+#[then("spice_check counts it under its first four bytes")]
+fn counted_by_head(world: &mut World) {
+    let bytes = entry(&world.install, &world.path).bytes();
+    let head = format!("{:08x}", u32::from_be_bytes(bytes[..4].try_into().unwrap()));
+    let files = rows(
+        world,
+        &format!("SELECT count(*) FROM spice_file WHERE head = '{head}'"),
+    );
+    let row = world
+        .checked
+        .iter()
+        .find(|r| r["check"] == "unmatched" && r["subject"] == head.as_str())
+        .unwrap_or_else(|| panic!("no unmatched row for {head}: {:?}", world.checked));
+    assert_eq!(row["found"], files[0][0]);
+    assert_eq!(
+        (&row["expected"], &row["missing"]),
+        (&Value::Null, &Value::Null)
+    );
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

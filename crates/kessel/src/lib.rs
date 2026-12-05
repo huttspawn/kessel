@@ -11,7 +11,8 @@
 //! A row event's data is `{"row": {<column>: <value>, ...}}`, a placements event's
 //! `{"spice_unit_in": [<row>, ...]}`, and a unit event's `{"content", "kind", "size"}`, with
 //! `path` for a string table and `branch` for version.txt. Numbers above `i64::MAX` (keys) are
-//! sent as their bits in an i64, as spice stores them.
+//! sent as their bits in an i64, as spice stores them. A file no kind matches has its first four
+//! bytes, as lowercase hex, in its row's `head`.
 
 mod bucket;
 mod build;
@@ -57,6 +58,37 @@ pub mod ty {
     pub const BUCKETS_INFO: u16 = 15;
     /// A unit of kind `version_txt`.
     pub const VERSION_TXT: u16 = 16;
+    // A rev 7 unit's type is 100 plus its kind's place in the order kinds are told.
+    /// A unit of kind area.
+    pub const AREA: u16 = 100;
+    /// A unit of kind room.
+    pub const ROOM: u16 = 101;
+    /// A unit of kind acb.
+    pub const ACB: u16 = 102;
+    /// A unit of kind xml.
+    pub const XML: u16 = 103;
+    /// A unit of kind facefx.
+    pub const FACEFX: u16 = 104;
+    /// A unit of kind scpt.
+    pub const SCPT: u16 = 105;
+    /// A unit of kind sdef.
+    pub const SDEF: u16 = 106;
+    /// A unit of kind dds.
+    pub const DDS: u16 = 107;
+    /// A unit of kind bnk.
+    pub const BNK: u16 = 108;
+    /// A unit of kind wem.
+    pub const WEM: u16 = 109;
+    /// A unit of kind gr2.
+    pub const GR2: u16 = 110;
+    /// A unit of kind jba.
+    pub const JBA: u16 = 111;
+    /// A unit of kind mph.
+    pub const MPH: u16 = 112;
+    /// A unit of kind amx.
+    pub const AMX: u16 = 113;
+    /// A unit of kind clo.
+    pub const CLO: u16 = 114;
 }
 
 /// The branch a build is loaded as.
@@ -160,8 +192,9 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<String, Error> {
             let mut row = json!({ "build": build, "archive": archive.name,
                 "key": entry.key.cast_signed(), "crc32": entry.crc32,
                 "compression": entry.compression, "packed_size": entry.packed_size,
-                "size": entry.size, "content": null });
+                "size": entry.size, "content": null, "head": null });
             let Some(kind) = kind else {
+                row["head"] = kinds.head(a, e);
                 emit(ty::SPICE_FILE, json!({ "row": row }))?;
                 continue;
             };
@@ -245,9 +278,14 @@ fn send(sender: &Sender<u16, Value>, ty: u16, data: Value) -> Result<(), Error> 
 
 /// The lowercase hex sha256 of `bytes`, as spice keys content.
 fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
+    hex(&Sha256::digest(bytes))
+}
+
+/// `bytes` in lowercase hex.
+fn hex(bytes: &[u8]) -> String {
+    bytes
         .iter()
-        .fold(String::with_capacity(64), |mut hex, b| {
+        .fold(String::with_capacity(bytes.len() * 2), |mut hex, b| {
             let _ = write!(hex, "{b:02x}");
             hex
         })
