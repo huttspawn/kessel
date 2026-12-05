@@ -23,3 +23,10 @@ Feature: A rev 7 processor decodes as far as the bytes are proved, keeps buffers
     Given a unit of a rev 7 kind that holds a buffer
     When its read action decodes it
     Then no spice_value holds the buffer's bytes
+
+  @criterion-01a242e5-424f-72d3-8894-294fdd167cee
+  # crate: kessel-proc (its dds module)
+  Scenario: A buffer's bytes are read back from the unit's bytes in the byte store at the offset and size its facts give.
+    Given a decoded DDS texture from the live install whose unit bytes are in the byte store
+    When the agent reads the unit's bytes at its pixel data's offset and size
+    Then those bytes are the texture's pixel data

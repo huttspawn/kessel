@@ -1,5 +1,6 @@
-//! The build's check (FR-KESSEL-038): what a load read, against the client's registers and the
-//! branch's previous build, as `spice_check` rows. It reads spice through a read-only connection
+//! The build's check (FR-KESSEL-038, FR-KESSEL-051): what a load read, against the client's
+//! registers, the branch's previous build and the kinds its units were told as, as `spice_check`
+//! rows. It reads spice through a read-only connection
 //! of its own; rannoch's built-in store only writes the rows it gives.
 
 use std::collections::HashSet;
@@ -57,6 +58,7 @@ impl Check<'_> {
         self.unresolved_refs()?;
         self.guid_proved()?;
         self.decode_errors()?;
+        self.told_per_kind()?;
         Ok(self.rows)
     }
 
@@ -281,6 +283,35 @@ impl Check<'_> {
         drop(statement);
         for (kind, counts) in kinds {
             self.push("decode_errors", &kind, counts);
+        }
+        Ok(())
+    }
+
+    /// Per kind, the build's files told as that kind against the units decoded: a file and its
+    /// units are keyed by content, so each told unit counts once, however many entries hold it,
+    /// and is found when a decoder's run on it is ok.
+    fn told_per_kind(&mut self) -> rusqlite::Result<()> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT u.kind, count(*), sum(EXISTS (SELECT 1 FROM spice_decode d \
+             WHERE d.content = u.content AND d.status = 'ok')) \
+             FROM spice_unit u WHERE u.content IN {UNITS} GROUP BY u.kind ORDER BY u.kind"
+        ))?;
+        let kinds = statement
+            .query_map([self.build], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(statement);
+        for (kind, told, decoded) in kinds {
+            self.push(
+                "told_per_kind",
+                &kind,
+                [Some(told), Some(decoded), Some(told - decoded)],
+            );
         }
         Ok(())
     }
