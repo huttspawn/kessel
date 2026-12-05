@@ -12,7 +12,7 @@
 use kessel_spice::ByteStore;
 
 use crate::decode::{Held, Scalar, Slots, Tree, UNSIGNED};
-use crate::{Error, take, u32_at, u64_at};
+use crate::{Error, f32_at, take, u32_at, u64_at};
 
 /// Each instance's magic, bytes 34 12 cd ab.
 const MAGIC: u32 = 0xABCD_1234;
@@ -80,18 +80,14 @@ fn byte(b: &[u8], at: usize) -> Result<i64, Error> {
     Ok(i64::from(take(b, at, 1, "u8")?[0]))
 }
 
-/// The f32 LE at `at`, widened.
-fn f32_at(b: &[u8], at: usize) -> Result<f64, Error> {
-    Ok(f64::from(f32::from_bits(u32_at(b, at, "f32")?)))
-}
-
 /// A property value of `kind` at `at`, tagged 0x200 + `kind`, and the offset after it: 0 a bool
 /// (one byte); 1 to 3 a u32; 4 an f32; 5 a u64; 6 a vec3; 7 a vec4; 8 UTF-16 text after its u32
 /// byte length; 9 a blob after its u32 byte length, held as its sha256, its bytes kept in `store`.
 fn property(b: &[u8], at: usize, kind: u8, store: &ByteStore) -> Result<(Scalar, usize), Error> {
     let tag = PROPERTY + u16::from(kind);
-    let floats =
-        |n: usize| -> Result<Vec<f64>, Error> { (0..n).map(|i| f32_at(b, at + 4 * i)).collect() };
+    let floats = |n: usize| -> Result<Vec<f64>, Error> {
+        (0..n).map(|i| f32_at(b, at + 4 * i, "f32")).collect()
+    };
     let sized = |what| -> Result<&[u8], Error> {
         let len = u32_at(b, at, what)?;
         take(
@@ -107,7 +103,7 @@ fn property(b: &[u8], at: usize, kind: u8, store: &ByteStore) -> Result<(Scalar,
         4 => (
             Scalar {
                 tag,
-                real: Some(f32_at(b, at)?),
+                real: Some(f32_at(b, at, "f32")?),
                 ..Scalar::default()
             },
             at + 4,

@@ -10,6 +10,13 @@ Feature: A rev 7 processor decodes as far as the bytes are proved, keeps buffers
     When its read action decodes it
     Then spice_decode records the number of those bytes as its bytes unread
 
+  @criterion-01a242e5-424f-72d3-8894-29128b2fd1d6
+  # crate: kessel-proc (its amx module)
+  Scenario: A unit whose proven layout covers every byte records no bytes unread.
+    Given an .amx file from the live install, which the knowledge documents read to its last byte
+    When read_amx decodes it
+    Then spice_decode records 0 bytes unread
+
   @criterion-01a242e5-424f-72d3-8894-292127077dfe
   # crate: kessel-proc
   Scenario: A buffer's offset and size are facts of the unit's tree.

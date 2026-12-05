@@ -9,18 +9,26 @@
 //! (GUIDs, class ids) are given as their bits in an i64, as spice stores them.
 //!
 //! Each rev 7 processor (`read_area`, `read_room`, `read_xml`, `read_scpt`, `read_dds`, `read_bnk`,
-//! `read_wem`, `read_acb`) decodes a unit to one tree in the tables a GOM object's tree uses, and
-//! gives it with the labels of the slots it fills and a `spice_decode` row that counts the bytes
-//! no proven layout covered. A register (`read_sdef` among them) gives its rows and no tree.
+//! `read_wem`, `read_acb`, and the model and animation readers `read_gr2`, `read_jba`, `read_mph`,
+//! `read_amx`, `read_clo` and `read_facefx`) decodes a unit to one tree in the tables a GOM
+//! object's tree uses, and gives it with the labels of the slots it fills and a `spice_decode` row
+//! that counts the bytes no proven layout covered. A register (`read_sdef` among them) gives its
+//! rows and no tree.
 
 mod acb;
+mod amx;
 mod area;
 mod bnk;
 mod check;
 mod client_gom;
+mod clo;
 mod dds;
 mod decode;
+mod facefx;
+mod gr2;
+mod jba;
 mod lookup3;
+mod mph;
 mod object;
 mod registers;
 mod room;
@@ -72,6 +80,12 @@ pub fn actions(store: &ByteStore, spice: &Path) -> Vec<Arc<dyn Action>> {
                 "read_bnk" => Read::Tree(bnk::read_bnk),
                 "read_wem" => Read::Tree(wem::read_wem),
                 "read_acb" => Read::Tree(acb::read_acb),
+                "read_gr2" => Read::Tree(gr2::read_gr2),
+                "read_jba" => Read::Tree(jba::read_jba),
+                "read_mph" => Read::Tree(mph::read_mph),
+                "read_amx" => Read::Tree(amx::read_amx),
+                "read_clo" => Read::Tree(clo::read_clo),
+                "read_facefx" => Read::Tree(facefx::read_facefx),
                 _ => return None,
             };
             let store = store.clone();
@@ -200,6 +214,86 @@ fn u64_at(b: &[u8], at: usize, what: &'static str) -> Result<i64, Error> {
     Ok(i64::from_le_bytes(eight))
 }
 
+/// The little-endian f32 at `at`, as an f64.
+fn f32_at(b: &[u8], at: usize, what: &'static str) -> Result<f64, Error> {
+    Ok(f64::from(f32::from_bits(u32_at(b, at, what)?)))
+}
+
+/// A `usize` from a count or offset the bytes give, or [`Error::Short`] naming `what`.
+fn size(n: impl TryInto<usize>, what: &'static str) -> Result<usize, Error> {
+    n.try_into().map_err(|_| Error::Short(what))
+}
+
+/// A reader's place in a unit, moving past what it reads.
+#[derive(Debug)]
+struct Cursor<'b> {
+    b: &'b [u8],
+    at: usize,
+}
+
+impl Cursor<'_> {
+    fn bytes(&mut self, n: usize, what: &'static str) -> Result<&[u8], Error> {
+        let s = take(self.b, self.at, n, what)?;
+        self.at += n;
+        Ok(s)
+    }
+
+    fn u8(&mut self, what: &'static str) -> Result<u8, Error> {
+        Ok(self.bytes(1, what)?[0])
+    }
+
+    fn u16(&mut self, what: &'static str) -> Result<u16, Error> {
+        let v = u16_at(self.b, self.at, what)?;
+        self.at += 2;
+        Ok(v)
+    }
+
+    fn u32(&mut self, what: &'static str) -> Result<u32, Error> {
+        let v = u32_at(self.b, self.at, what)?;
+        self.at += 4;
+        Ok(v)
+    }
+
+    fn f32(&mut self, what: &'static str) -> Result<f64, Error> {
+        let v = f32_at(self.b, self.at, what)?;
+        self.at += 4;
+        Ok(v)
+    }
+
+    /// `n` bytes as UTF-8 text.
+    fn text(&mut self, n: usize, what: &'static str) -> Result<String, Error> {
+        let bytes = self.bytes(n, what)?;
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|e| Error::Layout(format!("{what} is not UTF-8: {e}")))
+    }
+}
+
+/// The byte spans a reader read, to count the bytes of a unit it did not.
+#[derive(Debug, Default)]
+struct Spans(Vec<(usize, usize)>);
+
+impl Spans {
+    /// Records `n` bytes read at `at`.
+    fn read(&mut self, at: usize, n: usize) {
+        self.0.push((at, at.saturating_add(n)));
+    }
+
+    /// The bytes of a unit of `len` bytes that no span covers.
+    fn unread(mut self, len: usize) -> usize {
+        self.0.sort_unstable();
+        let (mut covered, mut end) = (0, 0);
+        for (start, stop) in self.0 {
+            let (start, stop) = (start.max(end), stop.min(len));
+            if stop > start {
+                covered += stop - start;
+                end = stop;
+            }
+        }
+        len - covered
+    }
+}
+
 /// The NUL-terminated text at `at` and the offset of its NUL.
 fn text_at(b: &[u8], at: usize, what: &'static str) -> Result<(String, usize), Error> {
     let rest = b.get(at..).ok_or(Error::Short(what))?;
@@ -269,7 +363,7 @@ mod tests {
         let store = ByteStore::new("unused");
         let sigs: Vec<Sig> = serde_json::from_str(SIGNATURES).unwrap();
         assert_eq!(actions(&store, Path::new("unused")).len(), sigs.len());
-        assert_eq!(sigs.len(), 19);
+        assert_eq!(sigs.len(), 25);
     }
 
     #[test]
