@@ -1,8 +1,9 @@
 //! Runs kessel-proc's scenarios from `tests/features/`: FR-KESSEL-031's objects and decode runs,
 //! FR-KESSEL-032's trees, FR-KESSEL-033's string refs, FR-KESSEL-034's string tables,
 //! FR-KESSEL-035's client.gom, FR-KESSEL-036's registers, FR-KESSEL-038's check,
-//! FR-KESSEL-039's unpack and object flow, rev 7's area, room, xml and scpt processors
-//! (FR-KESSEL-045, 046, 047, 050, 054, 055, 056 and 058) and its sdef register (FR-KESSEL-059).
+//! FR-KESSEL-039's unpack and object flow, rev 7's area, room, xml, scpt and dds processors
+//! (FR-KESSEL-045, 046, 047, 050, 054, 055, 056, 058 and 060), its sdef register (FR-KESSEL-059),
+//! and FR-KESSEL-051's per-kind counts.
 //!
 //! Each scenario writes its units' bytes to a byte store and sends their events through a rannoch
 //! Processor running the crate's actions over test flows; each fanned-out row reaches a flow of
@@ -42,6 +43,11 @@
 //! - `compilednative_14988206292365018106` (/resources/systemgenerated/compilednative/
 //!   14988206292365018106, archive key 4527b9cb7a1d5624) and `scriptdef.list`: whole files; the
 //!   script is the smallest whose body holds a whole x86-64 function.
+//! - `darkgreen.tiny.dds` (DXT5), `white_tile_01.tiny.dds` (DXT1) and
+//!   `arena_phase_1_minimaps_r.dds` (BC7 with a DX10 header): whole files, the smallest of each
+//!   format with more than one mip: `/resources/art/defaultassets/darkgreen.tiny.dds`,
+//!   `/resources/art/fx/texture/glow/white_tile_01.tiny.dds` and
+//!   `/resources/world/areas/4611686313826084003/minimaps/arena_phase_1_minimaps_r.dds`.
 //!
 //! No object of the live install holds a tag 0x11 timer (all 715,742 bucket objects and 10,752
 //! conversations decoded, and the 747,155 of the 8.0 PTS), so the timer scenarios read synthetic
@@ -221,6 +227,8 @@ const XML: u16 = 42;
 const SCPT: u16 = 43;
 /// The flow of scriptdef.list, a register: its rows, and its unit's row with no tree.
 const SDEF: u16 = 44;
+/// The flow of rev 7's dds units.
+const DDS: u16 = 45;
 
 /// The `ty` of `table`'s row flow.
 fn to(table: &str) -> u16 {
@@ -322,6 +330,7 @@ fn flows() -> Vec<(String, FlowDoc)> {
         tree_flow("room", ROOM, "read_room"),
         tree_flow("xml", XML, "read_xml"),
         tree_flow("scpt", SCPT, "read_scpt"),
+        tree_flow("dds", DDS, "read_dds"),
         json!({ "name": "sdef", "ty": SDEF, "takes": { "content": "string", "kind": "string" },
             "steps": [{ "do": "read_sdef" }, each("spice_script_listed"),
                 { "do": "store", "with": { "store": { "table": "spice_unit",
@@ -2514,6 +2523,7 @@ fn three_builds(world: &mut World) {
 
 #[when("the build's check runs")]
 #[when("the third build's check runs")]
+#[when("the check runs")]
 fn check_runs(world: &mut World) {
     let spice = world.spice.as_ref().unwrap();
     let data = Map::from_iter([("build".to_owned(), json!(world.build))]);
@@ -2780,6 +2790,7 @@ fn decode_rev7(world: &mut World, units: &[Vec<u8>]) {
         "xml" => XML,
         "scpt" => SCPT,
         "sdef" => SDEF,
+        "dds" => DDS,
         _ => ROOM,
     };
     let events = units
@@ -3900,6 +3911,252 @@ fn rows_and_no_tree(world: &World) {
         sdef["gives"],
         json!({ "spice_script_listed": "list<string>" })
     );
+}
+
+// FR-KESSEL-060: read_dds; FR-KESSEL-046: a buffer read back; FR-KESSEL-051: per-kind counts.
+
+/// A record's facts in slot order, each as its field and its int, or `{"child": node}`.
+fn record_facts(world: &World, node: i64) -> Vec<(i64, Value)> {
+    rows(
+        world,
+        &format!(
+            "SELECT f.field, v.int, f.child FROM spice_fact f LEFT JOIN spice_value v \
+             ON v.value = f.value WHERE f.node = {node} ORDER BY f.slot"
+        ),
+    )
+    .into_iter()
+    .map(|r| {
+        let held = if r[2].is_null() {
+            r[1].clone()
+        } else {
+            json!({ "child": r[2] })
+        };
+        (r[0].as_i64().unwrap(), held)
+    })
+    .collect()
+}
+
+/// The u32 LE fields `names` of a DDS from byte `at`, each with its slot's label id.
+fn dds_u32s(unit: &[u8], at: usize, names: &[&str]) -> Vec<(i64, Value)> {
+    (0..)
+        .zip(names)
+        .map(|(i, name)| (label("dds", name), json!(u32_at(unit, at + 4 * i))))
+        .collect()
+}
+
+/// The one record named `name` of the decoded DDS.
+fn dds_record(world: &World, name: &str) -> i64 {
+    let got = records_named(world, "dds", name);
+    assert_eq!(got.len(), 1, "{name} records: {got:?}");
+    got[0]
+}
+
+/// The DDS header as the test reads it, from byte 4 to byte 128: its fields, then its pixel
+/// format as the record `pixel_format`, then caps to reserved2.
+fn expected_header(unit: &[u8], pixel_format: i64) -> Vec<(i64, Value)> {
+    let mut names = vec![
+        "size",
+        "flags",
+        "height",
+        "width",
+        "pitch_or_linear_size",
+        "depth",
+        "mip_map_count",
+    ];
+    names.extend(["reserved1"; 11]);
+    let mut header = dds_u32s(unit, 4, &names);
+    header.push((
+        label("dds", "pixel_format"),
+        json!({ "child": pixel_format }),
+    ));
+    let caps = ["caps", "caps2", "caps3", "caps4", "reserved2"];
+    header.extend(dds_u32s(unit, 108, &caps));
+    header
+}
+
+/// Its tree holds the DDS header as a record: the root record's first fact, its fields in file
+/// order, with the pixel format a record of its own.
+fn holds_the_dds_header(world: &World) {
+    let header = dds_record(world, "header");
+    let pixel_format = dds_record(world, "pixel_format");
+    assert_eq!(
+        record_facts(world, header),
+        expected_header(&world.unit, pixel_format)
+    );
+    let pf = [
+        "size",
+        "flags",
+        "fourcc",
+        "rgb_bit_count",
+        "r_bit_mask",
+        "g_bit_mask",
+        "b_bit_mask",
+        "a_bit_mask",
+    ];
+    assert_eq!(
+        record_facts(world, pixel_format),
+        dds_u32s(&world.unit, 76, &pf)
+    );
+    assert_eq!(dds_record(world, "dds"), 0);
+    assert_eq!(
+        record_facts(world, 0)[0],
+        (label("dds", "header"), json!({ "child": header }))
+    );
+}
+
+/// The size of a block-compressed texture's mip chain: `block` bytes per 4x4 block.
+fn mip_chain(unit: &[u8], block: usize) -> usize {
+    let (height, width, mips) = (u32_at(unit, 12), u32_at(unit, 16), u32_at(unit, 28));
+    (0..mips)
+        .map(|m| {
+            let side = |s: u32| (s >> m).max(1).div_ceil(4) as usize;
+            side(width) * side(height) * block
+        })
+        .sum()
+}
+
+/// The decoded DDS's pixel data as its tree gives it: (offset, size), each tagged 0x101.
+fn pixels(world: &World) -> (usize, usize) {
+    let node = dds_record(world, "pixels");
+    let got = record_facts(world, node);
+    assert_eq!(
+        got.iter().map(|f| f.0).collect::<Vec<_>>(),
+        [label("dds", "offset"), label("dds", "size")]
+    );
+    for field in ["offset", "size"] {
+        assert_eq!(held(world, node, label("dds", field))[0][0], 0x101);
+    }
+    let at = |i: usize| usize::try_from(got[i].1.as_i64().unwrap()).unwrap();
+    (at(0), at(1))
+}
+
+#[given("a DXT5 texture from the live install")]
+fn a_dxt5(world: &mut World) {
+    rev7(world, "darkgreen.tiny.dds", "dds");
+    assert_eq!(world.unit[84..88], *b"DXT5");
+}
+
+#[given("a BC7 texture with a DX10 header from the live install")]
+fn a_bc7(world: &mut World) {
+    rev7(world, "arena_phase_1_minimaps_r.dds", "dds");
+    assert_eq!(world.unit[84..88], *b"DX10");
+    // DXGI_FORMAT_BC7_UNORM.
+    assert_eq!(u32_at(&world.unit, 128), 98);
+}
+
+#[given("a DXT1 texture from the live install")]
+fn a_dxt1(world: &mut World) {
+    rev7(world, "white_tile_01.tiny.dds", "dds");
+    assert_eq!(world.unit[84..88], *b"DXT1");
+}
+
+#[given("a decoded DDS texture from the live install whose unit bytes are in the byte store")]
+fn a_decoded_bc7(world: &mut World) {
+    a_bc7(world);
+    read_dds(world);
+}
+
+#[when("read_dds decodes it")]
+fn read_dds(world: &mut World) {
+    let unit = world.unit.clone();
+    decode_rev7(world, &[unit]);
+    let got = rows(
+        world,
+        "SELECT decoder, status, bytes_unread FROM spice_decode",
+    );
+    assert_eq!(got, [vec![json!("read_dds"), json!("ok"), json!(0)]]);
+}
+
+#[then("its tree holds its DDS header as a record")]
+fn dds_header(world: &World) {
+    holds_the_dds_header(world);
+    assert!(records_named(world, "dds", "dx10").is_empty());
+}
+
+#[then("its tree holds its DDS header and its DX10 header as records")]
+fn dds_and_dx10_headers(world: &World) {
+    holds_the_dds_header(world);
+    let dx10 = dds_record(world, "dx10");
+    let names = [
+        "dxgi_format",
+        "resource_dimension",
+        "misc_flag",
+        "array_size",
+        "alpha_mode",
+    ];
+    assert_eq!(
+        record_facts(world, dx10),
+        dds_u32s(&world.unit, 128, &names)
+    );
+    assert_eq!(
+        record_facts(world, 0)[1],
+        (label("dds", "dx10"), json!({ "child": dx10 }))
+    );
+}
+
+#[then("its pixel data's offset and size are facts of its tree")]
+fn dds_pixels(world: &World) {
+    // DXT1: 8 bytes per 4x4 block, every mip the header declares, after the 128-byte header.
+    let size = mip_chain(&world.unit, 8);
+    assert_eq!(128 + size, world.unit.len());
+    assert_eq!(pixels(world), (128, size));
+    let node = dds_record(world, "pixels");
+    assert_eq!(
+        record_facts(world, 0).last().unwrap(),
+        &(label("dds", "pixels"), json!({ "child": node }))
+    );
+}
+
+#[when("the agent reads the unit's bytes at its pixel data's offset and size")]
+fn read_the_pixels(world: &mut World) {
+    let (offset, size) = pixels(world);
+    let content = rows(world, "SELECT content FROM spice_unit WHERE kind = 'dds'");
+    let spice = world.spice.as_ref().unwrap();
+    let bytes = spice.store.get(content[0][0].as_str().unwrap()).unwrap();
+    world.read_back = vec![bytes[offset..offset + size].to_vec()];
+}
+
+#[then("those bytes are the texture's pixel data")]
+fn the_pixels(world: &World) {
+    // BC7: 16 bytes per 4x4 block, every mip the header declares, after the DDS and DX10 headers.
+    let size = mip_chain(&world.unit, 16);
+    assert_eq!(148 + size, world.unit.len());
+    assert_eq!(world.read_back, [world.unit[148..].to_vec()]);
+}
+
+#[given("a loaded build with files told as dds")]
+fn a_build_with_dds(world: &mut World) {
+    rev7(world, "darkgreen.tiny.dds", "dds");
+    let units = [
+        "darkgreen.tiny.dds",
+        "white_tile_01.tiny.dds",
+        "arena_phase_1_minimaps_r.dds",
+    ]
+    .map(fixture);
+    decode_rev7(world, &units);
+    let conn = db(world);
+    let b = Rows::new(&conn, BUILD, "live", 1_000);
+    for (key, unit) in (1..).zip(&units) {
+        b.file(key, &sha256(unit));
+    }
+    // The first texture again, under a key of its own: one unit, held by two entries.
+    b.file(4, &sha256(&units[0]));
+    // A unit told as dds that no decoder ran on.
+    b.unit("undecoded.dds");
+    conn.execute(
+        "INSERT INTO spice_unit (content, kind) VALUES ('undecoded.dds', 'dds')",
+        [],
+    )
+    .unwrap();
+    BUILD.clone_into(&mut world.build);
+}
+
+#[then(
+    "spice_check records for kind dds the number of files told as expected and the number of units decoded as found"
+)]
+fn told_dds(world: &World) {
+    let got = checked(world, "told_per_kind");
+    assert_eq!(got, [row_of("dds", [Some(4), Some(3), Some(1)])]);
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

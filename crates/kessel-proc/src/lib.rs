@@ -8,14 +8,15 @@
 //! and `check` reads spice through a read-only connection of its own. Numbers above `i64::MAX`
 //! (GUIDs, class ids) are given as their bits in an i64, as spice stores them.
 //!
-//! Each rev 7 processor (`read_area`, `read_room`, `read_xml`, `read_scpt`) decodes a unit to one
-//! tree in the tables a GOM object's tree uses, and gives it with the labels of the slots it fills
-//! and a `spice_decode` row that counts the bytes no proven layout covered. A register
-//! (`read_sdef` among them) gives its rows and no tree.
+//! Each rev 7 processor (`read_area`, `read_room`, `read_xml`, `read_scpt`, `read_dds`) decodes a
+//! unit to one tree in the tables a GOM object's tree uses, and gives it with the labels of the
+//! slots it fills and a `spice_decode` row that counts the bytes no proven layout covered. A
+//! register (`read_sdef` among them) gives its rows and no tree.
 
 mod area;
 mod check;
 mod client_gom;
+mod dds;
 mod decode;
 mod lookup3;
 mod object;
@@ -64,6 +65,7 @@ pub fn actions(store: &ByteStore, spice: &Path) -> Vec<Arc<dyn Action>> {
                 "read_room" => Read::Tree(room::read_room),
                 "read_xml" => Read::Tree(xml::read_xml),
                 "read_scpt" => Read::Tree(scpt::read_scpt),
+                "read_dds" => Read::Tree(dds::read_dds),
                 _ => return None,
             };
             let store = store.clone();
@@ -261,7 +263,7 @@ mod tests {
         let store = ByteStore::new("unused");
         let sigs: Vec<Sig> = serde_json::from_str(SIGNATURES).unwrap();
         assert_eq!(actions(&store, Path::new("unused")).len(), sigs.len());
-        assert_eq!(sigs.len(), 15);
+        assert_eq!(sigs.len(), 16);
     }
 
     #[test]
