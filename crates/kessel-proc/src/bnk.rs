@@ -31,11 +31,6 @@ const SOURCE: usize = 16;
 /// The bytes of an Action the layout gives: its type and its target.
 const ACTION_FIELDS: usize = 6;
 
-/// An unsigned scalar.
-fn unsigned(v: u32) -> Held {
-    Held::Value(Scalar::int(UNSIGNED, i64::from(v)))
-}
-
 /// `n` as a length, or [`Error::Short`] naming `what`.
 fn length(n: u32, what: &'static str) -> Result<usize, Error> {
     usize::try_from(n).map_err(|_| Error::Short(what))
@@ -61,8 +56,14 @@ pub(crate) fn read_bnk(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         let mut chunk = slots.chunk(&tag);
         unread += match tag.as_str() {
             "BKHD" => {
-                chunk.push(slots.id("version"), unsigned(u32_at(body, 0, "version")?));
-                chunk.push(slots.id("bank_id"), unsigned(u32_at(body, 4, "bank id")?));
+                chunk.push(
+                    slots.id("version"),
+                    Held::unsigned(u32_at(body, 0, "version")?),
+                );
+                chunk.push(
+                    slots.id("bank_id"),
+                    Held::unsigned(u32_at(body, 4, "bank id")?),
+                );
                 size - 8
             }
             "DIDX" => didx(body, &mut slots, &mut chunk)?,
@@ -99,7 +100,7 @@ fn didx(body: &[u8], slots: &mut Slots, chunk: &mut Node) -> Result<usize, Error
     for e in entries {
         let mut entry = slots.record("entry");
         for (at, name) in [(0, "media_id"), (4, "offset"), (8, "size")] {
-            entry.push(slots.id(name), unsigned(u32_at(e, at, "DIDX entry")?));
+            entry.push(slots.id(name), Held::unsigned(u32_at(e, at, "DIDX entry")?));
         }
         chunk.push(slots.id("entry"), Held::Child(entry));
     }
@@ -122,23 +123,23 @@ fn hirc(body: &[u8], slots: &mut Slots, chunk: &mut Node) -> Result<usize, Error
         let id = u32_at(body, at + 5, "HIRC object id")?;
         let fields = take(body, at + 9, len, "HIRC object")?;
         let mut object = slots.record("object");
-        object.push(slots.id("type"), unsigned(u32::from(ty)));
-        object.push(slots.id("id"), unsigned(id));
+        object.push(slots.id("type"), Held::unsigned(u32::from(ty)));
+        object.push(slots.id("id"), Held::unsigned(id));
         let read = match ty {
             EVENT => {
                 let actions = length(u32_at(fields, 0, "Event action count")?, "Event")?;
                 for n in 0..actions {
                     let action = u32_at(fields, 4 + 4 * n, "Event action id")?;
-                    object.push(slots.id("action_id"), unsigned(action));
+                    object.push(slots.id("action_id"), Held::unsigned(action));
                 }
                 4 + 4 * actions
             }
             ACTION => {
                 let kind = u16_at(fields, 0, "Action type")?;
-                object.push(slots.id("action_type"), unsigned(u32::from(kind)));
+                object.push(slots.id("action_type"), Held::unsigned(u32::from(kind)));
                 object.push(
                     slots.id("target"),
-                    unsigned(u32_at(fields, 2, "Action target")?),
+                    Held::unsigned(u32_at(fields, 2, "Action target")?),
                 );
                 ACTION_FIELDS
             }
@@ -146,11 +147,11 @@ fn hirc(body: &[u8], slots: &mut Slots, chunk: &mut Node) -> Result<usize, Error
                 take(fields, 0, SOURCE, "Sound source")?;
                 object.push(
                     slots.id("source_id"),
-                    unsigned(u32_at(fields, 8, "source")?),
+                    Held::unsigned(u32_at(fields, 8, "source")?),
                 );
                 object.push(
                     slots.id("source_kind"),
-                    unsigned(u32_at(fields, 4, "stream")?),
+                    Held::unsigned(u32_at(fields, 4, "stream")?),
                 );
                 SOURCE
             }
@@ -178,7 +179,7 @@ fn stid(body: &[u8], slots: &mut Slots, chunk: &mut Node) -> Result<usize, Error
         let bank = u32_at(body, at, "STID bank id")?;
         let len = usize::from(take(body, at + 4, 1, "STID name length")?[0]);
         let name = take(body, at + 5, len, "STID name")?;
-        chunk.push(slots.id("bank_id"), unsigned(bank));
+        chunk.push(slots.id("bank_id"), Held::unsigned(bank));
         let name = name.iter().map(|&c| char::from(c)).collect();
         chunk.push(slots.id("name"), Held::Value(Scalar::text(TEXT, name)));
         at += 5 + len;

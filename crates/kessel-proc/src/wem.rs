@@ -35,11 +35,6 @@ const VORB: usize = 0x18;
 const FMT_FIELDS: usize = 8;
 const VORB_FIELDS: usize = 18;
 
-/// An unsigned scalar.
-fn unsigned(v: u32) -> Held {
-    Held::Value(Scalar::int(UNSIGNED, i64::from(v)))
-}
-
 /// `n` as an unsigned scalar.
 fn length(n: usize) -> Held {
     Held::Value(Scalar::int(UNSIGNED, i64::try_from(n).unwrap_or(i64::MAX)))
@@ -111,7 +106,7 @@ type Vorb = (usize, usize);
 fn fmt(body: &[u8], slots: &mut Slots, chunk: &mut Node) -> Result<(usize, Option<Vorb>), Error> {
     let tag = u16_at(body, 0, "format tag")?;
     take(body, 0, FMT_FIELDS, "fmt")?;
-    chunk.push(slots.id("format_tag"), unsigned(u32::from(tag)));
+    chunk.push(slots.id("format_tag"), Held::unsigned(u32::from(tag)));
     if tag != VORBIS {
         return Ok((FMT_FIELDS, None));
     }
@@ -131,12 +126,12 @@ fn fmt(body: &[u8], slots: &mut Slots, chunk: &mut Node) -> Result<(usize, Optio
             "blocksize exponents {small} and {large}"
         )));
     }
-    chunk.push(slots.id("sample_count"), unsigned(samples));
-    chunk.push(slots.id("seek_table_size"), unsigned(seek));
-    chunk.push(slots.id("first_audio_packet"), unsigned(first));
-    chunk.push(slots.id("codebook_hash"), unsigned(hash));
-    chunk.push(slots.id("blocksize_0"), unsigned(u32::from(small)));
-    chunk.push(slots.id("blocksize_1"), unsigned(u32::from(large)));
+    chunk.push(slots.id("sample_count"), Held::unsigned(samples));
+    chunk.push(slots.id("seek_table_size"), Held::unsigned(seek));
+    chunk.push(slots.id("first_audio_packet"), Held::unsigned(first));
+    chunk.push(slots.id("codebook_hash"), Held::unsigned(hash));
+    chunk.push(slots.id("blocksize_0"), Held::unsigned(u32::from(small)));
+    chunk.push(slots.id("blocksize_1"), Held::unsigned(u32::from(large)));
     let at = |n: u32| usize::try_from(n).map_err(|_| Error::Short("vorb"));
     Ok((FMT_FIELDS + VORB_FIELDS, Some((at(seek)?, at(first)?))))
 }

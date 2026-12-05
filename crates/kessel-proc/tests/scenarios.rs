@@ -4406,11 +4406,17 @@ fn sound_source(world: &World) {
             ints_in(world, record, "bnk", "source_id"),
             [i64::from(source)]
         );
-        // 0 embedded, 1 streamed, 2 prefetch (claim 15): an embedded source is in DIDX.
+        // 0 embedded, 1 streamed, 2 prefetch (claim 15): an embedded source is in DIDX (a
+        // prefetch source's head is too, so only this direction holds).
         let kind = ints_in(world, record, "bnk", "source_kind");
         assert_eq!(kind, [i64::from(u32_at(body, 4))]);
         assert!([0, 1, 2].contains(&kind[0]));
-        assert_eq!(kind[0] == 0, media.contains(&source));
+        if kind[0] == 0 {
+            assert!(
+                media.contains(&source),
+                "embedded source {source} is not in DIDX"
+            );
+        }
     }
 }
 

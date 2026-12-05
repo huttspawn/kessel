@@ -115,6 +115,13 @@ pub(crate) enum Held {
     Child(Node),
 }
 
+impl Held {
+    /// An unsigned number of a format with no type numbers, tagged 0x101.
+    pub(crate) fn unsigned(v: u32) -> Self {
+        Self::Value(Scalar::int(UNSIGNED, i64::from(v)))
+    }
+}
+
 #[derive(Debug)]
 struct Fact {
     slot: u64,
