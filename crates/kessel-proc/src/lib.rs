@@ -7,13 +7,19 @@
 //! values as fields. `unpack` gives a fanned-out row's fields as values a `store` step can read,
 //! and `check` reads spice through a read-only connection of its own. Numbers above `i64::MAX`
 //! (GUIDs, class ids) are given as their bits in an i64, as spice stores them.
+//!
+//! Each rev 7 processor (`read_area`, `read_room`) decodes a unit to one tree in the tables a GOM
+//! object's tree uses, and gives it with the labels of the slots it fills and a `spice_decode`
+//! row that counts the bytes no proven layout covered.
 
+mod area;
 mod check;
 mod client_gom;
 mod decode;
 mod lookup3;
 mod object;
 mod registers;
+mod room;
 mod stb;
 
 use std::path::{Path, PathBuf};
@@ -41,14 +47,16 @@ pub fn actions(store: &ByteStore, spice: &Path) -> Vec<Arc<dyn Action>> {
                     let spice = spice.to_owned();
                     return Some(Arc::new(Check { sig, spice }) as Arc<dyn Action>);
                 }
-                "decode_stream" => decode::decode_stream,
-                "read_header" => object::read_header,
-                "read_prot" => object::read_prot,
-                "read_stb" => stb::read_stb,
-                "read_client_gom" => client_gom::read_client_gom,
-                "read_pinf" => registers::read_pinf,
-                "read_pbck" => registers::read_pbck,
-                "read_version" => registers::read_version,
+                "decode_stream" => Read::Rows(decode::decode_stream),
+                "read_header" => Read::Rows(object::read_header),
+                "read_prot" => Read::Rows(object::read_prot),
+                "read_stb" => Read::Rows(stb::read_stb),
+                "read_client_gom" => Read::Rows(client_gom::read_client_gom),
+                "read_pinf" => Read::Rows(registers::read_pinf),
+                "read_pbck" => Read::Rows(registers::read_pbck),
+                "read_version" => Read::Rows(registers::read_version),
+                "read_area" => Read::Tree(area::read_area),
+                "read_room" => Read::Tree(room::read_room),
                 _ => return None,
             };
             let store = store.clone();
@@ -57,8 +65,18 @@ pub fn actions(store: &ByteStore, spice: &Path) -> Vec<Arc<dyn Action>> {
         .collect()
 }
 
-/// A reader: a unit's bytes and the action's input in, the action's output fields out.
-type Read = fn(&[u8], &Map<String, Value>) -> Result<Map<String, Value>, Error>;
+/// A reader or `decode_stream`: the unit's bytes and the action's input in, its output fields out.
+type Rows = fn(&[u8], &Map<String, Value>) -> Result<Map<String, Value>, Error>;
+
+/// How an action reads a unit's bytes.
+#[derive(Clone, Copy)]
+enum Read {
+    /// A reader or `decode_stream`.
+    Rows(Rows),
+    /// A rev 7 processor: the unit's bytes in, its tree out; the bytes values it holds are kept in
+    /// the byte store.
+    Tree(fn(&[u8], &ByteStore) -> Result<decode::Tree, Error>),
+}
 
 /// Why a unit could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -72,6 +90,9 @@ pub(crate) enum Error {
     /// The zstd payload does not decompress.
     #[error("payload: {0}")]
     Zstd(std::io::Error),
+    /// The byte store could not keep a bytes value.
+    #[error("byte store: {0}")]
+    Store(#[from] kessel_spice::Error),
 }
 
 /// A reader as a rannoch action over the byte store.
@@ -90,7 +111,19 @@ impl Action for Reader {
         let content = input.get("content").and_then(Value::as_str);
         let content = content.ok_or_else(|| format!("{}: no content", self.sig.action))?;
         let bytes = self.store.get(content).map_err(|e| e.to_string())?;
-        (self.read)(&bytes, input).map_err(|e| format!("{} {content}: {e}", self.sig.action))
+        let failed = |e: Error| format!("{} {content}: {e}", self.sig.action);
+        match self.read {
+            Read::Rows(read) => read(&bytes, input).map_err(failed),
+            Read::Tree(decode) => match decode(&bytes, &self.store) {
+                // A store that cannot write fails the action; the unit is not at fault.
+                Err(e @ Error::Store(_)) => Err(failed(e)),
+                decoded => Ok(decode::gives_tree(
+                    &self.sig.action,
+                    &input["content"],
+                    decoded,
+                )),
+            },
+        }
     }
 }
 
@@ -164,6 +197,16 @@ fn text_at(b: &[u8], at: usize, what: &'static str) -> Result<(String, usize), E
     Ok((text.to_owned(), at + len))
 }
 
+/// The text at `at` after its u32 LE byte length, its terminating NULs dropped, and the offset
+/// after it.
+fn len_text(b: &[u8], at: usize, what: &'static str) -> Result<(String, usize), Error> {
+    let len = usize::try_from(u32_at(b, at, what)?).map_err(|_| Error::Short(what))?;
+    let bytes = take(b, at + 4, len, what)?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| Error::Layout(format!("{what} is not UTF-8: {e}")))?;
+    Ok((text.trim_end_matches('\0').to_owned(), at + 4 + len))
+}
+
 /// A GOM number read unsigned at `at`, and the offset after it: a first byte below 0xC0 is the
 /// value; 0xC0-0xCF are followed by (b - 0xBF) or (b - 0xC7) big-endian bytes; 0xD0 by one
 /// byte; 0xD2 is a prefix flag before the real prefix. The value is given as its bits in an i64.
@@ -211,7 +254,7 @@ mod tests {
         let store = ByteStore::new("unused");
         let sigs: Vec<Sig> = serde_json::from_str(SIGNATURES).unwrap();
         assert_eq!(actions(&store, Path::new("unused")).len(), sigs.len());
-        assert_eq!(sigs.len(), 10);
+        assert_eq!(sigs.len(), 12);
     }
 
     #[test]

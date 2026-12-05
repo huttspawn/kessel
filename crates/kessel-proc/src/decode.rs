@@ -4,8 +4,11 @@
 //! An object (singletons included) decodes from its header's stream start, hdr[36] - hdr[10] of
 //! its decompressed payload; a conversation (.node) from the object at byte 33 of the region after
 //! its PROT header. Either way one embedded object is read, and it must end at the last byte.
+//!
+//! A unit outside the GOM decodes to a [`Tree`] of the same nodes, facts and values, its slots
+//! named by [`Slots`] (FR-KESSEL-045, FR-KESSEL-047); [`gives_tree`] gives its rows.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
@@ -18,9 +21,11 @@ use crate::{Error, gives, number, row, take};
 const INNER: usize = 33;
 /// A 0x11 timer's marker that two tick counts follow.
 const TICKS: i64 = 0xDEAD_BEEF;
-/// The shape tags a timer's numbers take, having no wire tag: a signed number, an unsigned one.
+/// The shape tags a value takes when its format writes no type number (FR-KESSEL-047): text, an
+/// unsigned number, a signed one. A timer's numbers take them too, having no wire tag.
+pub(crate) const TEXT: u16 = 0x100;
+pub(crate) const UNSIGNED: u16 = 0x101;
 const SIGNED: u16 = 0x102;
-const UNSIGNED: u16 = 0x101;
 
 /// A container's kind, and its code in the canonical bytes.
 #[derive(Debug, Clone, Copy)]
@@ -30,6 +35,8 @@ enum Kind {
     Map = 3,
     Tuple = 4,
     Timer = 5,
+    /// Rev 7's record, coded 7 after element's 6 as the form lists them (element, record, chunk).
+    Record = 7,
 }
 
 impl Kind {
@@ -40,22 +47,24 @@ impl Kind {
             Self::Map => "map",
             Self::Tuple => "tuple",
             Self::Timer => "timer",
+            Self::Record => "record",
         }
     }
 }
 
 /// A scalar: its tag and the columns of `spice_value` it fills.
 #[derive(Debug, Clone, Default)]
-struct Scalar {
-    tag: u16,
-    int: Option<i64>,
-    real: Option<f64>,
-    text: Option<String>,
-    xyz: Option<[f64; 3]>,
+pub(crate) struct Scalar {
+    pub(crate) tag: u16,
+    pub(crate) int: Option<i64>,
+    pub(crate) real: Option<f64>,
+    pub(crate) text: Option<String>,
+    pub(crate) xyz: Option<[f64; 3]>,
+    pub(crate) w: Option<f64>,
 }
 
 impl Scalar {
-    fn int(tag: u16, int: i64) -> Self {
+    pub(crate) fn int(tag: u16, int: i64) -> Self {
         Self {
             tag,
             int: Some(int),
@@ -63,8 +72,16 @@ impl Scalar {
         }
     }
 
+    pub(crate) fn text(tag: u16, text: String) -> Self {
+        Self {
+            tag,
+            text: Some(text),
+            ..Self::default()
+        }
+    }
+
     /// The sha256 of its tag as u16 LE, then by column: int as i64 LE, real as f64 LE, text as
-    /// its u32 LE byte length then its UTF-8, and x, y, z as f64 LE each.
+    /// its u32 LE byte length then its UTF-8, and x, y, z and w as f64 LE each.
     fn hash(&self) -> [u8; 32] {
         let mut h = Sha256::new();
         h.update(self.tag.to_le_bytes());
@@ -80,7 +97,7 @@ impl Scalar {
             h.update(u32::try_from(text.len()).unwrap_or(u32::MAX).to_le_bytes());
             h.update(text.as_bytes());
         }
-        for v in self.xyz.iter().flatten() {
+        for v in self.xyz.iter().flatten().chain(&self.w) {
             h.update(v.to_le_bytes());
         }
         h.finalize().into()
@@ -89,7 +106,7 @@ impl Scalar {
 
 /// What a slot holds: a scalar, or a container.
 #[derive(Debug)]
-enum Held {
+pub(crate) enum Held {
     Value(Scalar),
     Child(Node),
 }
@@ -103,7 +120,7 @@ struct Fact {
 }
 
 #[derive(Debug)]
-struct Node {
+pub(crate) struct Node {
     kind: Kind,
     class_id: Option<u64>,
     facts: Vec<Fact>,
@@ -144,6 +161,29 @@ impl Node {
                 }
             }
         }
+    }
+
+    /// Adds a fact of `field` in the next slot, counting from 0.
+    pub(crate) fn push(&mut self, field: u64, held: Held) {
+        let slot = self.facts.len() as u64;
+        self.facts.push(Fact {
+            slot,
+            field: Some(field),
+            key: None,
+            held,
+        });
+    }
+
+    /// Its scalars and its children's in pre-order, each with its field (0 when none).
+    #[cfg(test)]
+    pub(crate) fn values(&self) -> Vec<(u64, &Scalar)> {
+        self.facts
+            .iter()
+            .flat_map(|f| match &f.held {
+                Held::Value(v) => vec![(f.field.unwrap_or(0), v)],
+                Held::Child(child) => child.values(),
+            })
+            .collect()
     }
 
     /// The sha256 of its canonical bytes: the key of the tree it is the root of.
@@ -463,6 +503,7 @@ impl Rows {
                 ("x", json!(x)),
                 ("y", json!(y)),
                 ("z", json!(z)),
+                ("w", json!(v.w)),
             ])
         });
         key
@@ -541,6 +582,118 @@ pub(crate) fn decode_stream(
         ("spice_fact", Value::Array(rows.facts)),
         ("spice_value", rows.values.into_values().collect()),
     ]))
+}
+
+/// The names of the slots a format outside the GOM fills, by their label ids.
+#[derive(Debug)]
+pub(crate) struct Slots {
+    kind: &'static str,
+    names: BTreeMap<u64, &'static str>,
+}
+
+impl Slots {
+    /// The slots of units of `kind`, whose labels are of that kind.
+    pub(crate) fn new(kind: &'static str) -> Self {
+        Self {
+            kind,
+            names: BTreeMap::new(),
+        }
+    }
+
+    /// The label id of the slot `name`: FNV-1a 64 of "<kind>:<name>". Its label is given with
+    /// the tree.
+    pub(crate) fn id(&mut self, name: &'static str) -> u64 {
+        let id = format!("{}:{name}", self.kind)
+            .bytes()
+            .fold(0xCBF2_9CE4_8422_2325, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3)
+            });
+        self.names.insert(id, name);
+        id
+    }
+
+    /// An empty record named `name`: its class id is that name's label id.
+    pub(crate) fn record(&mut self, name: &'static str) -> Node {
+        Node::new(Kind::Record, Some(self.id(name)), 0)
+    }
+
+    /// A `spice_label` row per name: kessel's names, status kessel.
+    fn rows(&self) -> Vec<Value> {
+        self.names
+            .iter()
+            .map(|(id, name)| {
+                row([
+                    ("id", json!(id.cast_signed())),
+                    ("of", json!(self.kind)),
+                    ("name", json!(name)),
+                    ("status", json!("kessel")),
+                ])
+            })
+            .collect()
+    }
+}
+
+/// A unit outside the GOM decoded: its tree's root, the slots it fills, and the bytes no proven
+/// layout covered.
+#[derive(Debug)]
+pub(crate) struct Tree {
+    pub(crate) root: Node,
+    pub(crate) slots: Slots,
+    pub(crate) unread: usize,
+}
+
+/// A rev 7 processor's output: its tree's `tree` key and its `spice_node`, `spice_fact`,
+/// `spice_value` and `spice_label` rows, and its `spice_decode` row under `decoder`, with the
+/// bytes unread. A unit that does not decode gives a failed `spice_decode` row, no other rows,
+/// and an empty `tree`.
+pub(crate) fn gives_tree(
+    decoder: &str,
+    content: &Value,
+    result: Result<Tree, Error>,
+) -> Map<String, Value> {
+    let decode_row = |status: &str, error: Option<String>, facts: usize, unread: Option<usize>| {
+        row([
+            ("content", content.clone()),
+            ("decoder", json!(decoder)),
+            ("status", json!(status)),
+            ("error", json!(error)),
+            ("values_read", json!(facts)),
+            ("bytes_unread", json!(unread)),
+        ])
+    };
+    match result {
+        Ok(Tree {
+            root,
+            slots,
+            unread,
+        }) => {
+            let tree = hex(&root.tree());
+            let mut rows = Rows::default();
+            rows.node(&tree, &root, None);
+            gives([
+                (
+                    "spice_decode",
+                    decode_row("ok", None, root.fact_count(), Some(unread)),
+                ),
+                ("tree", json!(tree)),
+                ("spice_node", Value::Array(rows.nodes)),
+                ("spice_fact", Value::Array(rows.facts)),
+                ("spice_value", rows.values.into_values().collect()),
+                ("spice_label", Value::Array(slots.rows())),
+            ])
+        }
+        Err(e) => gives([
+            ("tree", json!("")),
+            (
+                "spice_decode",
+                decode_row("failed", Some(e.to_string()), 0, None),
+            ),
+            ("spice_node", json!([])),
+            ("spice_fact", json!([])),
+            ("spice_value", json!([])),
+            ("spice_label", json!([])),
+        ]),
+    }
 }
 
 #[cfg(test)]
