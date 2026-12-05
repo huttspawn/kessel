@@ -257,7 +257,7 @@ impl Model<'_> {
             at += 4;
             for _ in 0..names {
                 let (name, end) = len_text(b, at, "collision name")?;
-                self.spans.read(at + 4, end - at - 4);
+                self.spans.read(at, end - at);
                 tail.push(self.slots.id("name"), Held::Value(Scalar::text(TEXT, name)));
                 at = end;
             }
@@ -431,5 +431,14 @@ mod tests {
         assert!(read_gr2(&d, &ByteStore::new("unused")).is_err());
         let d = model(0);
         assert!(read_gr2(&d[..0x1C0], &ByteStore::new("unused")).is_err());
+    }
+
+    #[test]
+    fn a_collidable_model_reads_its_collision_names_and_their_lengths() {
+        // man_arch_ext_floor_16m_curve_small.gr2, cut from the live install: each collision
+        // name's u32 length is read with its name, as the census reads it.
+        let d = include_bytes!("../tests/fixtures/man_arch_ext_floor_16m_curve_small.gr2");
+        let tree = read_gr2(d, &ByteStore::new("unused")).unwrap();
+        assert_eq!(tree.unread, 312);
     }
 }
