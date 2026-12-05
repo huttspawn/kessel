@@ -1,6 +1,7 @@
 //! Runs kessel-spice's scenarios from `tests/features/`: FR-KESSEL-027's byte store, FR-KESSEL-033's
-//! resolution by join within a build, and FR-KESSEL-040's tables without time or links across
-//! builds. Every scenario's bytes and rows are written by its steps; none reads game bytes.
+//! resolution by join within a build, FR-KESSEL-040's tables without time or links across builds,
+//! and FR-KESSEL-044's rev 7 migration. Every scenario's bytes and rows are written by its steps;
+//! none reads game bytes.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fmt::Write as _;
@@ -34,6 +35,10 @@ struct World {
     reached: Option<String>,
     /// Each spice table with its columns.
     tables: Vec<(String, Vec<String>)>,
+    /// The database's file, for a scenario that migrates it again.
+    path: PathBuf,
+    /// Each spice table's columns and rows before a migration.
+    before: Vec<(String, Vec<String>, Vec<String>)>,
 }
 
 #[rstest::fixture]
@@ -176,11 +181,15 @@ fn at_its_path(world: &World) {
 /// A database holding the spice tables from this crate's migrations.
 fn ontology() -> Connection {
     let path = fresh_dir().join("spice.db");
-    let migrations = migratr::load_dir(Path::new(MIGRATIONS_DIR)).unwrap();
-    let mut exec = migratr::RusqliteExecutor::new(Connection::open(&path).unwrap());
-    migratr::up(&mut exec, &migrations, None).unwrap();
-    drop(exec);
+    migrate(&path, None);
     Connection::open(&path).unwrap()
+}
+
+/// Runs this crate's migrations on the database at `path`, up to the version `to` when given.
+fn migrate(path: &Path, to: Option<u64>) {
+    let migrations = migratr::load_dir(Path::new(MIGRATIONS_DIR)).unwrap();
+    let mut exec = migratr::RusqliteExecutor::new(Connection::open(path).unwrap());
+    migratr::up(&mut exec, &migrations, to).unwrap();
 }
 
 /// The sha256 a row's content would carry, made from a name for the test's sake.
@@ -591,7 +600,8 @@ fn list_tables(world: &mut World) {
         })
         .collect();
     println!("{} spice tables: {:?}", world.tables.len(), world.tables);
-    assert_eq!(world.tables.len(), 20);
+    // The 20 of the rev 6 ontology and spice_script_listed, rev 7's (FR-KESSEL-044).
+    assert_eq!(world.tables.len(), 21);
 }
 
 /// Whether a column's name says it holds a time.
@@ -659,6 +669,396 @@ fn no_link_across_builds(world: &World) {
         }
         assert_eq!(foreign, 0, "{table}");
     }
+}
+
+// FR-KESSEL-044: the rev 7 migration.
+
+/// The kinds rev 7 adds to `spice_unit`.
+const REV7_KINDS: [&str; 15] = [
+    "area", "room", "xml", "facefx", "scpt", "sdef", "dds", "bnk", "wem", "acb", "gr2", "jba",
+    "mph", "amx", "clo",
+];
+
+/// The label id of a slot's name outside the GOM: FNV-1a 64 of "<kind>:<name>", as its bits.
+fn label_id(kind: &str, name: &str) -> i64 {
+    let hash = format!("{kind}:{name}")
+        .bytes()
+        .fold(0xCBF2_9CE4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3)
+        });
+    bits(hash)
+}
+
+/// Every row of `sql`, each column as SQLite quotes it.
+fn quoted(conn: &Connection, sql: &str) -> Vec<String> {
+    let mut statement = conn.prepare(sql).unwrap();
+    let n = statement.column_count();
+    statement
+        .query_map([], |r| {
+            Ok((0..n)
+                .map(|i| format!("{:?}", r.get_ref(i).unwrap()))
+                .collect::<Vec<_>>()
+                .join(" | "))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[given("a spice database migrated to rev 7")]
+fn migrated_to_rev7(world: &mut World) {
+    world.db = Some(ontology());
+}
+
+#[when("a unit of each rev 7 kind is recorded")]
+fn a_unit_of_each_kind(world: &mut World) {
+    let conn = world.db.as_ref().unwrap();
+    for kind in REV7_KINDS {
+        place(conn, "live:1078953:20261107163121", &hash(kind), kind);
+    }
+}
+
+#[then(
+    "spice_unit holds one unit of each kind area, room, xml, facefx, scpt, sdef, dds, bnk, wem, acb, gr2, jba, mph, amx, clo"
+)]
+fn a_unit_of_each_kind_held(world: &World) {
+    let got: Vec<(String, i64)> = world
+        .db
+        .as_ref()
+        .unwrap()
+        .prepare("SELECT kind, count(*) FROM spice_unit GROUP BY kind ORDER BY kind")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut expected: Vec<(String, i64)> =
+        REV7_KINDS.iter().map(|k| ((*k).to_owned(), 1)).collect();
+    expected.sort();
+    assert_eq!(got, expected);
+}
+
+#[when(
+    "a node with tag element, record or chunk is recorded with the label id of its name as its class id"
+)]
+fn rev7_nodes(world: &mut World) {
+    let conn = world.db.as_ref().unwrap();
+    for (node, (tag, kind, name)) in (0_i64..).zip([
+        ("element", "xml", "Material"),
+        ("record", "room", "instance"),
+        ("chunk", "bnk", "HIRC"),
+    ]) {
+        conn.execute(
+            "INSERT INTO spice_node (tree, node, parent, tag, class_id) VALUES (?1, ?2, NULL, ?3, ?4)",
+            params![hash("tree"), node, tag, label_id(kind, name)],
+        )
+        .unwrap();
+    }
+}
+
+#[then("spice_node holds that node with its tag and that class id")]
+fn rev7_nodes_held(world: &World) {
+    let conn = world.db.as_ref().unwrap();
+    let got: Vec<(String, i64)> = conn
+        .prepare("SELECT tag, class_id FROM spice_node ORDER BY node")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        got,
+        [
+            ("element".to_owned(), label_id("xml", "Material")),
+            ("record".to_owned(), label_id("room", "instance")),
+            ("chunk".to_owned(), label_id("bnk", "HIRC")),
+        ]
+    );
+}
+
+#[given("a spice database migrated to rev 7 and a node with tag record")]
+fn a_record(world: &mut World) {
+    let conn = ontology();
+    conn.execute(
+        "INSERT INTO spice_node (tree, node, tag, class_id) VALUES (?1, 0, 'record', ?2)",
+        params![hash("tree"), label_id("area", "asset")],
+    )
+    .unwrap();
+    world.db = Some(conn);
+}
+
+#[when("a fact of that node is recorded with a label id as its field")]
+fn a_record_fact(world: &mut World) {
+    world
+        .db
+        .as_ref()
+        .unwrap()
+        .execute(
+            "INSERT INTO spice_fact (tree, node, slot, field, value) VALUES (?1, 0, 0, ?2, ?3)",
+            params![hash("tree"), label_id("area", "path"), hash("value")],
+        )
+        .unwrap();
+}
+
+#[then("spice_fact holds that fact with that field")]
+fn a_record_fact_held(world: &World) {
+    let field: i64 = world
+        .db
+        .as_ref()
+        .unwrap()
+        .query_row(
+            "SELECT f.field FROM spice_fact f JOIN spice_node n ON n.tree = f.tree AND n.node = f.node \
+             WHERE n.tag = 'record'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(field, label_id("area", "path"));
+}
+
+#[when("a value with x, y, z and w is recorded")]
+fn a_vec4(world: &mut World) {
+    world.db.as_ref().unwrap()
+        .execute(
+            "INSERT INTO spice_value (value, tag, x, y, z, w) VALUES (?1, 519, 0.5, -1.25, 2.0, 1.0)",
+            [hash("vec4")],
+        )
+        .unwrap();
+}
+
+#[then("spice_value holds its x, y, z and w")]
+fn a_vec4_held(world: &World) {
+    let got: (f64, f64, f64, f64) = world
+        .db
+        .as_ref()
+        .unwrap()
+        .query_row("SELECT x, y, z, w FROM spice_value", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap();
+    assert_eq!(got, (0.5, -1.25, 2.0, 1.0));
+}
+
+#[when("a decode run is recorded with a number of bytes unread")]
+fn a_decode_run(world: &mut World) {
+    world
+        .db
+        .as_ref()
+        .unwrap()
+        .execute(
+            "INSERT INTO spice_decode (content, decoder, status, values_read, bytes_unread) \
+             VALUES (?1, 'read_area', 'ok', 12, 46)",
+            [hash("area.dat")],
+        )
+        .unwrap();
+}
+
+#[then("spice_decode holds that run's bytes unread")]
+fn a_decode_run_held(world: &World) {
+    let unread: i64 = world
+        .db
+        .as_ref()
+        .unwrap()
+        .query_row(
+            "SELECT bytes_unread FROM spice_decode WHERE content = ?1 AND decoder = 'read_area'",
+            [hash("area.dat")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unread, 46);
+}
+
+#[when("a scriptdef.list record is recorded with its sdef content, id, flag and hash")]
+fn a_script_listed(world: &mut World) {
+    world
+        .db
+        .as_ref()
+        .unwrap()
+        .execute(
+            "INSERT INTO spice_script_listed (sdef, id, flag, hash) VALUES (?1, ?2, 1, ?3)",
+            params![
+                hash("scriptdef.list"),
+                bits(0xE000_0000_1234_5678),
+                0x7F6E_1C3B_i64
+            ],
+        )
+        .unwrap();
+}
+
+#[then("spice_script_listed holds that hash under that sdef content, id and flag")]
+fn a_script_listed_held(world: &World) {
+    let conn = world.db.as_ref().unwrap();
+    let got: i64 = conn
+        .query_row(
+            "SELECT hash FROM spice_script_listed WHERE sdef = ?1 AND id = ?2 AND flag = 1",
+            params![hash("scriptdef.list"), bits(0xE000_0000_1234_5678)],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(got, 0x7F6E_1C3B);
+    let keyed: Vec<(String, i64)> = conn
+        .prepare("SELECT name, pk FROM pragma_table_info('spice_script_listed') ORDER BY cid")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let expected: Vec<(String, i64)> = [("sdef", 1), ("id", 2), ("flag", 3), ("hash", 0)]
+        .map(|(c, pk)| (c.to_owned(), pk))
+        .to_vec();
+    assert_eq!(keyed, expected);
+}
+
+/// The labels the scenario records: a tag's, a Wwise name's, and one per rev 7 kind.
+fn rev7_labels() -> Vec<(i64, String, String)> {
+    let mut labels = vec![
+        (0x101, "tag".to_owned(), "unsigned".to_owned()),
+        (0x82C1_4ED4, "wwise".to_owned(), "play_music".to_owned()),
+    ];
+    labels.extend(REV7_KINDS.iter().map(|kind| {
+        (
+            label_id(kind, "name"),
+            (*kind).to_owned(),
+            "name".to_owned(),
+        )
+    }));
+    labels
+}
+
+#[when("labels of tag, of wwise and of each rev 7 kind are recorded")]
+fn rev7_labels_recorded(world: &mut World) {
+    let conn = world.db.as_ref().unwrap();
+    for (id, of, name) in rev7_labels() {
+        conn.execute(
+            "INSERT INTO spice_label (id, of, name, status) VALUES (?1, ?2, ?3, 'kessel')",
+            params![id, of, name],
+        )
+        .unwrap();
+    }
+}
+
+#[then("spice_label holds each of them")]
+fn rev7_labels_held(world: &World) {
+    let got: Vec<(i64, String, String)> = world
+        .db
+        .as_ref()
+        .unwrap()
+        .prepare("SELECT id, of, name FROM spice_label ORDER BY rowid")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(got, rev7_labels());
+}
+
+/// The rev 6 ontology's version: its one migration's.
+const REV6: u64 = 20_261_204_000_001;
+
+/// A table's column names, in order.
+fn column_names(conn: &Connection, table: &str) -> Vec<String> {
+    conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")
+        .unwrap()
+        .query_map([table], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// `table`'s rows over its first `n` columns, sorted.
+fn table_rows(conn: &Connection, table: &str, n: usize) -> Vec<String> {
+    let list = column_names(conn, table)[..n]
+        .iter()
+        .map(|c| format!("\"{c}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    quoted(conn, &format!("SELECT {list} FROM {table} ORDER BY {list}"))
+}
+
+/// Each spice table with its columns (name, type, not null, key) and its rows.
+fn snapshot(conn: &Connection) -> Vec<(String, Vec<String>, Vec<String>)> {
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'spice\\_%' ESCAPE '\\' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    tables
+        .into_iter()
+        .map(|table| {
+            let columns = quoted(
+                conn,
+                &format!("SELECT name, type, \"notnull\", pk FROM pragma_table_info('{table}') ORDER BY cid"),
+            );
+            let rows = table_rows(conn, &table, columns.len());
+            (table, columns, rows)
+        })
+        .collect()
+}
+
+#[given("a spice database at the rev 6 ontology holding a loaded build")]
+fn a_rev6_build(world: &mut World) {
+    world.path = fresh_dir().join("spice.db");
+    migrate(&world.path, Some(REV6));
+    let conn = Connection::open(&world.path).unwrap();
+    let build = "live:1078953:20261107163121";
+    client_gom(&conn, build, bits(FIELD), Some(ENUM_TAG), Some(7));
+    object_with_value(
+        &conn,
+        build,
+        "abl.sith_warrior.ravage",
+        bits(0xE000_0829_44AF_A2A5),
+        bits(FIELD),
+        UNSIGNED,
+        3,
+    );
+    conn.execute(
+        "INSERT INTO spice_decode (content, decoder, status, values_read) VALUES (?1, 'decode_stream', 'ok', 1)",
+        [hash("abl.sith_warrior.ravage")],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO spice_value (value, tag, x, y, z) VALUES (?1, 18, 1.5, 2.5, -3.0)",
+        [hash("vector")],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO spice_label (id, of, name, status) VALUES (?1, 'field', 'ablDescription', 'client')",
+        [bits(FIELD)],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO spice_check (build, \"check\", subject, expected, found, missing) VALUES (?1, 'guid_proved', 'all', 1, 1, 0)",
+        [build],
+    )
+    .unwrap();
+    world.before = snapshot(&conn);
+    assert_eq!(world.before.len(), 20);
+    world.db = Some(conn);
+}
+
+#[when("the rev 7 migration runs")]
+fn rev7_runs(world: &mut World) {
+    migrate(&world.path, None);
+}
+
+#[then("every table, column and row it held before is unchanged")]
+fn rev6_unchanged(world: &World) {
+    let conn = Connection::open(&world.path).unwrap();
+    let after = snapshot(&conn);
+    for (table, columns, rows) in &world.before {
+        let (_, now, _) = after.iter().find(|t| &t.0 == table).unwrap();
+        assert_eq!(&now[..columns.len()], columns.as_slice(), "{table}");
+        assert_eq!(&table_rows(&conn, table, columns.len()), rows, "{table}");
+        println!(
+            "{table}: {} columns, {} rows unchanged",
+            columns.len(),
+            rows.len()
+        );
+    }
+    assert!(world.before.iter().map(|t| t.2.len()).sum::<usize>() > 0);
+    assert_eq!(after.len(), 21);
 }
 
 scenarios!("tests/features", fixtures = [world: World]);
