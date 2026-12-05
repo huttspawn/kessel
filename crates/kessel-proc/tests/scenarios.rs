@@ -1,8 +1,8 @@
 //! Runs kessel-proc's scenarios from `tests/features/`: FR-KESSEL-031's objects and decode runs,
 //! FR-KESSEL-032's trees, FR-KESSEL-033's string refs, FR-KESSEL-034's string tables,
 //! FR-KESSEL-035's client.gom, FR-KESSEL-036's registers, FR-KESSEL-038's check,
-//! FR-KESSEL-039's unpack and object flow, and rev 7's area, room and xml processors (FR-KESSEL-045,
-//! 046, 047, 050, 054, 055 and 056).
+//! FR-KESSEL-039's unpack and object flow, rev 7's area, room, xml and scpt processors
+//! (FR-KESSEL-045, 046, 047, 050, 054, 055, 056 and 058) and its sdef register (FR-KESSEL-059).
 //!
 //! Each scenario writes its units' bytes to a byte store and sends their events through a rannoch
 //! Processor running the crate's actions over test flows; each fanned-out row reaches a flow of
@@ -39,6 +39,9 @@
 //!   elements and text), an .epp (FF FE 3C 00, attributes)
 //!   and the smaller of the two `environments/manaan_main/dogfight_surface_` .fxspec shipped as plain
 //!   UTF-8.
+//! - `compilednative_14988206292365018106` (/resources/systemgenerated/compilednative/
+//!   14988206292365018106, archive key 4527b9cb7a1d5624) and `scriptdef.list`: whole files; the
+//!   script is the smallest whose body holds a whole x86-64 function.
 //!
 //! No object of the live install holds a tag 0x11 timer (all 715,742 bucket objects and 10,752
 //! conversations decoded, and the 747,155 of the 8.0 PTS), so the timer scenarios read synthetic
@@ -208,12 +211,16 @@ const TABLES: &[(u16, &str, &[&str])] = &[
         &["build", "check", "subject", "expected", "found", "missing"],
     ),
     (35, "spice_label", &["id", "of", "name", "status"]),
+    (36, "spice_script_listed", &["sdef", "id", "flag", "hash"]),
 ];
 
 /// The flows of rev 7's area, room and xml units.
 const AREA: u16 = 40;
 const ROOM: u16 = 41;
 const XML: u16 = 42;
+const SCPT: u16 = 43;
+/// The flow of scriptdef.list, a register: its rows, and its unit's row with no tree.
+const SDEF: u16 = 44;
 
 /// The `ty` of `table`'s row flow.
 fn to(table: &str) -> u16 {
@@ -314,6 +321,11 @@ fn flows() -> Vec<(String, FlowDoc)> {
         tree_flow("area", AREA, "read_area"),
         tree_flow("room", ROOM, "read_room"),
         tree_flow("xml", XML, "read_xml"),
+        tree_flow("scpt", SCPT, "read_scpt"),
+        json!({ "name": "sdef", "ty": SDEF, "takes": { "content": "string", "kind": "string" },
+            "steps": [{ "do": "read_sdef" }, each("spice_script_listed"),
+                { "do": "store", "with": { "store": { "table": "spice_unit",
+                    "row": { "content": "$content", "kind": "$kind" } } } }] }),
         reader(
             "check",
             9,
@@ -2766,6 +2778,8 @@ fn decode_rev7(world: &mut World, units: &[Vec<u8>]) {
     let ty = match world.kind.as_str() {
         "area" => AREA,
         "xml" => XML,
+        "scpt" => SCPT,
+        "sdef" => SDEF,
         _ => ROOM,
     };
     let events = units
@@ -3572,6 +3586,320 @@ fn node_w_classes_root(world: &World) {
     let root = spice_root(world);
     assert_eq!(root.name, "nodeWClasses");
     assert_eq!(root, xml_root(&world.unit));
+}
+
+// FR-KESSEL-046 and FR-KESSEL-058: read_scpt and a script's body, the first buffer.
+
+/// The script fixture, and its file id: the name its archive files it under.
+const SCRIPT: &str = "compilednative_14988206292365018106";
+const SCRIPT_ID: u64 = 14_988_206_292_365_018_106;
+/// Where a script's body starts.
+const SCRIPT_BODY: usize = 37;
+
+/// A script's body size, the u24 little-endian at 33-35.
+fn body_size(unit: &[u8]) -> usize {
+    usize::try_from(u32::from_le_bytes([unit[33], unit[34], unit[35], 0])).unwrap()
+}
+
+/// `body` with the keystream reapplied: each byte XOR ((0x43 + 11 x its index) mod 256).
+fn keystream(body: &[u8]) -> Vec<u8> {
+    body.iter()
+        .zip(0_u8..=255)
+        .map(|(&b, i)| b ^ 0x43_u8.wrapping_add(i.wrapping_mul(11)))
+        .collect()
+}
+
+/// The one int the script's record `record` holds in its slot `name`, checking its tag is 0x101.
+fn script_fact(world: &World, record: &str, name: &str) -> i64 {
+    let nodes = records_named(world, "scpt", record);
+    assert_eq!(nodes.len(), 1, "{record} records");
+    let got = held(world, nodes[0], label("scpt", name));
+    assert_eq!(got.len(), 1, "{record}.{name}: {got:?}");
+    assert_eq!(got[0][0], 0x101, "{record}.{name}'s tag");
+    got[0][1].as_i64().unwrap()
+}
+
+#[given("a unit of a rev 7 kind that holds a buffer")]
+#[given("a compilednative script from the live install")]
+fn a_script(world: &mut World) {
+    rev7(world, SCRIPT, "scpt");
+    assert!(world.unit.starts_with(b"SCPT"));
+}
+
+#[given("a decoded compilednative script from the live install")]
+fn a_decoded_script(world: &mut World) {
+    a_script(world);
+    read_scpt(world);
+}
+
+#[when("read_scpt decodes it")]
+fn read_scpt(world: &mut World) {
+    let unit = world.unit.clone();
+    decode_rev7(world, &[unit]);
+    let got = rows(
+        world,
+        "SELECT decoder, status, bytes_unread FROM spice_decode",
+    );
+    assert_eq!(got, [vec![json!("read_scpt"), json!("ok"), json!(0)]]);
+}
+
+#[then(
+    "its header record holds the file id from bytes 16-23 read little-endian and the body size from bytes 33-35"
+)]
+fn script_header(world: &World) {
+    let b = &world.unit;
+    // Read little-endian, bytes 16-23 are the file's id (its name, and scriptdef.list's), as for
+    // all 1,196 live scripts; read big-endian they are not (FR-KESSEL-058 rev 5).
+    let id = u64::from_le_bytes(b[16..24].try_into().unwrap());
+    assert_eq!(id, SCRIPT_ID);
+    assert_ne!(u64::from_be_bytes(b[16..24].try_into().unwrap()), SCRIPT_ID);
+    assert_eq!(script_fact(world, "header", "file_id"), id.cast_signed());
+    let size = script_fact(world, "header", "body_size");
+    assert_eq!(usize::try_from(size).unwrap(), body_size(b));
+}
+
+#[then("its tree holds the buffer's offset and size as facts")]
+#[then("its tree holds the body's offset 37 and the size its header's bytes 33-35 give as facts")]
+fn script_buffer(world: &World) {
+    let size = body_size(&world.unit);
+    assert_eq!(size, world.unit.len() - SCRIPT_BODY);
+    assert_eq!(script_fact(world, "body", "offset"), 37);
+    assert_eq!(
+        usize::try_from(script_fact(world, "body", "size")).unwrap(),
+        size
+    );
+}
+
+#[then("no spice_value holds the buffer's bytes")]
+fn no_value_holds_the_body(world: &World) {
+    // The tree's values are its ids, sizes and offset: numbers, none of them text.
+    let got = rows(
+        world,
+        "SELECT tag, int, real, text, x, w FROM spice_value ORDER BY int",
+    );
+    let size = i64::try_from(body_size(&world.unit)).unwrap();
+    let mut ints = vec![37, size, SCRIPT_ID.cast_signed()];
+    ints.sort_unstable();
+    let expected: Vec<Vec<Value>> = ints
+        .into_iter()
+        .map(|int| {
+            vec![
+                json!(0x101),
+                json!(int),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+            ]
+        })
+        .collect();
+    assert_eq!(got, expected);
+}
+
+#[when("the agent reads its body buffer from the byte store and reapplies the keystream")]
+fn read_the_body(world: &mut World) {
+    let content = rows(world, "SELECT content FROM spice_unit")
+        .remove(0)
+        .remove(0);
+    let offset = usize::try_from(script_fact(world, "body", "offset")).unwrap();
+    let size = usize::try_from(script_fact(world, "body", "size")).unwrap();
+    let store = &world.spice.as_ref().unwrap().store;
+    let unit = store.get(content.as_str().unwrap()).unwrap();
+    world.read_back = vec![keystream(&unit[offset..offset + size])];
+}
+
+#[then("the result is native x86-64 machine code")]
+fn x86_64(world: &World) {
+    // push rbp; mov rbp, rsp; push rax; mov byte [rbp-1], 1; mov al, [rbp-1]; add rsp, 8;
+    // pop rbp; ret: a whole function, as a C compiler for x86-64 emits it.
+    let function = [
+        0x55, 0x48, 0x89, 0xE5, 0x50, 0xC6, 0x45, 0xFF, 0x01, 0x8A, 0x45, 0xFF, 0x48, 0x83, 0xC4,
+        0x08, 0x5D, 0xC3,
+    ];
+    let body = &world.read_back[0];
+    assert!(body.windows(function.len()).any(|w| w == function));
+}
+
+#[then("neither spice nor the byte store holds the decrypted body")]
+fn no_decrypted_body(world: &World) {
+    let plain = keystream(&world.unit[SCRIPT_BODY..]);
+    let spice = world.spice.as_ref().unwrap();
+    let mut held = Vec::new();
+    let mut dirs = vec![spice.db.parent().unwrap().join("bytes")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                held.push(zstd::decode_all(fs::read(path).unwrap().as_slice()).unwrap());
+            }
+        }
+    }
+    // The store holds the unit's bytes and nothing else.
+    assert_eq!(held, std::slice::from_ref(&world.unit));
+    assert!(!held[0].windows(plain.len()).any(|w| w == plain.as_slice()));
+    let texts = rows(
+        world,
+        "SELECT count(*) FROM spice_value WHERE text IS NOT NULL",
+    );
+    assert_eq!(texts, [vec![json!(0)]]);
+}
+
+// FR-KESSEL-059: read_sdef.
+
+/// scriptdef.list's records as the test reads them: id read big-endian, flag, hash, the hash's
+/// form byte and where the record ends.
+fn sdef_records(b: &[u8]) -> Vec<(i64, i64, i64, u8, usize)> {
+    assert_eq!(b[..11], *b"SDEF\x02\x00\x05\x00\xc9\x09\x58");
+    let mut at = 11;
+    let mut records = Vec::new();
+    while b[at] != 0xD3 {
+        assert_eq!((b[at], b[at + 9]), (0xCF, 0));
+        let id = i64::from_be_bytes(b[at + 1..at + 9].try_into().unwrap());
+        let width = match b[at + 10] {
+            0xCA => 3,
+            0xCB => 4,
+            other => panic!("a hash form {other:#04x}"),
+        };
+        let hash = b[at + 11..at + 11 + width]
+            .iter()
+            .fold(0_i64, |h, &d| h << 8 | i64::from(d));
+        let end = at + 12 + width;
+        records.push((id, i64::from(b[end - 1]), hash, b[at + 10], end));
+        at = end;
+    }
+    records
+}
+
+/// `spice_script_listed`'s rows, each its id, flag and hash, ordered by id and flag.
+fn scripts_listed(world: &World) -> Vec<(i64, i64, i64)> {
+    rows(
+        world,
+        "SELECT id, flag, hash FROM spice_script_listed ORDER BY id, flag",
+    )
+    .into_iter()
+    .map(|r| {
+        (
+            r[0].as_i64().unwrap(),
+            r[1].as_i64().unwrap(),
+            r[2].as_i64().unwrap(),
+        )
+    })
+    .collect()
+}
+
+#[given("the live install's scriptdef.list")]
+fn scriptdef(world: &mut World) {
+    rev7(world, "scriptdef.list", "sdef");
+}
+
+#[given("the live install's scriptdef.list, holding records whose hash is written CA + u24")]
+fn scriptdef_short_hashes(world: &mut World) {
+    scriptdef(world);
+    assert!(sdef_records(&world.unit).iter().any(|r| r.3 == 0xCA));
+}
+
+#[given(
+    "the live install's scriptdef.list, whose version 02 00 05 00 is followed by the count C9 09 58"
+)]
+fn scriptdef_count(world: &mut World) {
+    scriptdef(world);
+    assert_eq!(world.unit[4..11], [2, 0, 5, 0, 0xC9, 0x09, 0x58]);
+}
+
+#[when("read_sdef reads it")]
+fn read_sdef(world: &mut World) {
+    let unit = world.unit.clone();
+    decode_rev7(world, &[unit]);
+}
+
+#[then("spice_script_listed holds each record's id, read big-endian, its flag and its hash")]
+fn script_listed(world: &World) {
+    let mut expected: Vec<(i64, i64, i64)> = sdef_records(&world.unit)
+        .into_iter()
+        .map(|(id, flag, hash, _, _)| (id, flag, hash))
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(expected.len(), 2392);
+    assert_eq!(scripts_listed(world), expected);
+    let sdef = rows(world, "SELECT DISTINCT sdef FROM spice_script_listed");
+    assert_eq!(sdef, [vec![json!(sha256(&world.unit))]]);
+}
+
+#[then("each such record's hash is the 24-bit value that follows CA")]
+fn short_hashes(world: &World) {
+    let listed = scripts_listed(world);
+    let short: Vec<_> = sdef_records(&world.unit)
+        .into_iter()
+        .filter(|r| r.3 == 0xCA)
+        .collect();
+    assert_eq!(short.len(), 12);
+    for (id, flag, hash, _, end) in short {
+        let b = &world.unit;
+        let follows =
+            i64::from(b[end - 4]) << 16 | i64::from(b[end - 3]) << 8 | i64::from(b[end - 2]);
+        assert!(hash < 0x0100_0000);
+        assert_eq!(follows, hash);
+        assert!(listed.contains(&(id, flag, follows)));
+    }
+}
+
+#[then("each id has one spice_script_listed row with flag 0 and one with flag 1")]
+fn both_flags(world: &World) {
+    let got = rows(
+        world,
+        "SELECT count(*) FROM (SELECT id FROM spice_script_listed GROUP BY id \
+         HAVING count(*) = 2 AND min(flag) = 0 AND max(flag) = 1 AND min(hash) = max(hash))",
+    );
+    let ids = rows(world, "SELECT count(DISTINCT id) FROM spice_script_listed");
+    assert_eq!(got, [vec![json!(1196)]]);
+    assert_eq!(ids, got);
+}
+
+#[then("the last row recorded is the record before the trailing 0xD3")]
+fn ends_at_d3(world: &World) {
+    let b = &world.unit;
+    let records = sdef_records(b);
+    let &(id, flag, hash, _, end) = records.last().unwrap();
+    // The last record ends at the D3, the unit's last byte, and no row is past it.
+    assert_eq!((end, b[end]), (b.len() - 1, 0xD3));
+    let last = rows(
+        world,
+        "SELECT id, flag, hash FROM spice_script_listed ORDER BY rowid DESC LIMIT 1",
+    );
+    assert_eq!(last, [vec![json!(id), json!(flag), json!(hash)]]);
+    assert_eq!(scripts_listed(world).len(), records.len());
+}
+
+#[then("the first row recorded is the first record after that count")]
+fn first_after_count(world: &World) {
+    let (id, flag, hash, _, _) = sdef_records(&world.unit)[0];
+    // The first record starts at 11, after the 8 header bytes and the 3 of the count.
+    assert_eq!(world.unit[11], 0xCF);
+    let first = rows(
+        world,
+        "SELECT id, flag, hash FROM spice_script_listed ORDER BY rowid LIMIT 1",
+    );
+    assert_eq!(first, [vec![json!(id), json!(flag), json!(hash)]]);
+}
+
+#[then("spice_script_listed holds its rows and its spice_unit has no tree")]
+fn rows_and_no_tree(world: &World) {
+    assert_eq!(scripts_listed(world).len(), 2392);
+    let unit = rows(world, "SELECT content, kind, tree FROM spice_unit");
+    assert_eq!(
+        unit,
+        [vec![json!(sha256(&world.unit)), json!("sdef"), Value::Null]]
+    );
+    assert_eq!(tree_rows(world), [json!(0), json!(0), json!(0)]);
+    let sigs: Vec<Sig> = serde_json::from_str(kessel_proc::SIGNATURES).unwrap();
+    let sdef =
+        serde_json::to_value(sigs.iter().find(|s| s.action == "read_sdef").unwrap()).unwrap();
+    assert_eq!(
+        sdef["gives"],
+        json!({ "spice_script_listed": "list<string>" })
+    );
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

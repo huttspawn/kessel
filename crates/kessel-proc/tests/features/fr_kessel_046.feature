@@ -9,3 +9,17 @@ Feature: A rev 7 processor decodes as far as the bytes are proved, keeps buffers
     Given a unit of a rev 7 kind some of whose bytes no proven layout covers
     When its read action decodes it
     Then spice_decode records the number of those bytes as its bytes unread
+
+  @criterion-01a242e5-424f-72d3-8894-292127077dfe
+  # crate: kessel-proc
+  Scenario: A buffer's offset and size are facts of the unit's tree.
+    Given a unit of a rev 7 kind that holds a buffer
+    When its read action decodes it
+    Then its tree holds the buffer's offset and size as facts
+
+  @criterion-01a242e5-424f-72d3-8894-2937310c092c
+  # crate: kessel-proc
+  Scenario: No spice_value holds a buffer's bytes.
+    Given a unit of a rev 7 kind that holds a buffer
+    When its read action decodes it
+    Then no spice_value holds the buffer's bytes

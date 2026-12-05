@@ -26,6 +26,11 @@
   { "action": "read_xml", "takes": { "content": "string" },
     "gives": { "tree": "string", "spice_decode": "any", "spice_node": "list<string>",
       "spice_fact": "list<string>", "spice_value": "list<string>", "spice_label": "list<string>" } },
+  { "action": "read_scpt", "takes": { "content": "string" },
+    "gives": { "tree": "string", "spice_decode": "any", "spice_node": "list<string>",
+      "spice_fact": "list<string>", "spice_value": "list<string>", "spice_label": "list<string>" } },
+  { "action": "read_sdef", "takes": { "content": "string" },
+    "gives": { "spice_script_listed": "list<string>" } },
   { "action": "unpack" },
   { "action": "check", "takes": { "build": "string" },
     "gives": { "spice_check": "list<string>" } }
