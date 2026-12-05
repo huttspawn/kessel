@@ -10,7 +10,7 @@
 
 use kessel_spice::ByteStore;
 
-use crate::decode::{Held, Node, Scalar, Slots, TEXT, Tree, UNSIGNED};
+use crate::decode::{Held, Node, Scalar, Slots, TEXT, Tree};
 use crate::{Cursor, Error, size, take};
 
 /// An animation list's tree.
@@ -24,19 +24,21 @@ pub(crate) fn read_amx(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
     let mut c = Cursor { b, at: 4 };
     let mut slots = Slots::new("amx");
     let mut amx = slots.record("amx");
-    let unsigned = |n: u32| Held::Value(Scalar::int(UNSIGNED, i64::from(n)));
-    amx.push(slots.id("version"), unsigned(c.u8("version")?.into()));
+    amx.push(slots.id("version"), Held::unsigned(c.u8("version")?.into()));
     loop {
         let kind = c.u8("record kind")?;
         if kind == 0 {
             break;
         }
         let mut animation = slots.record("animation");
-        animation.push(slots.id("kind"), unsigned(kind.into()));
+        animation.push(slots.id("kind"), Held::unsigned(kind.into()));
         animation.push(slots.id("name"), str8(&mut c, "animation name")?);
         animation.push(slots.id("folder"), str8(&mut c, "network folder")?);
         match kind {
-            1 | 3 => animation.push(slots.id("pose_list"), unsigned(c.u32("pose list index")?)),
+            1 | 3 => animation.push(
+                slots.id("pose_list"),
+                Held::unsigned(c.u32("pose list index")?),
+            ),
             2 => {}
             other => return Err(Error::Layout(format!("no record kind {other}"))),
         }

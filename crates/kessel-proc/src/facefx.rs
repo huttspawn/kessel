@@ -67,10 +67,6 @@ pub(crate) fn read_facefx(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
 /// A section's facts of the root, each its field and what it holds.
 type Facts = Vec<(u64, Held)>;
 
-fn unsigned(n: u32) -> Held {
-    Held::Value(Scalar::int(UNSIGNED, i64::from(n)))
-}
-
 /// A str32 as a text value.
 fn str32(c: &mut Cursor, what: &'static str) -> Result<Held, Error> {
     let len = u32_at(c.b, c.at, what)?;
@@ -88,17 +84,17 @@ fn name_index(c: &mut Cursor, names: u32, what: &'static str) -> Result<Held, Er
     if index >= names {
         return Err(Error::Layout(format!("{what} {index} of {names} names")));
     }
-    Ok(unsigned(index))
+    Ok(Held::unsigned(index))
 }
 
 fn header(c: &mut Cursor, slots: &mut Slots) -> Result<Node, Error> {
     let mut header = slots.record("header");
-    header.push(slots.id("version"), unsigned(c.u32("version")?));
-    header.push(slots.id("u32_a"), unsigned(c.u32("header")?));
+    header.push(slots.id("version"), Held::unsigned(c.u32("version")?));
+    header.push(slots.id("u32_a"), Held::unsigned(c.u32("header")?));
     header.push(slots.id("licensee"), str32(c, "licensee")?);
     header.push(slots.id("project"), str32(c, "project")?);
-    header.push(slots.id("u32_b"), unsigned(c.u32("header")?));
-    header.push(slots.id("u16_a"), unsigned(c.u16("header")?.into()));
+    header.push(slots.id("u32_b"), Held::unsigned(c.u32("header")?));
+    header.push(slots.id("u16_a"), Held::unsigned(c.u16("header")?.into()));
     Ok(header)
 }
 
@@ -106,12 +102,12 @@ fn classes(c: &mut Cursor, slots: &mut Slots, _: &mut u32) -> Result<Facts, Erro
     let mut table = slots.record("class_table");
     for _ in 0..c.u32("class count")? {
         let mut class = slots.record("class");
-        class.push(slots.id("id"), unsigned(c.u32("class id")?));
-        class.push(slots.id("u32_a"), unsigned(c.u32("class")?));
+        class.push(slots.id("id"), Held::unsigned(c.u32("class id")?));
+        class.push(slots.id("u32_a"), Held::unsigned(c.u32("class")?));
         class.push(slots.id("name"), str32(c, "class name")?);
         class.push(
             slots.id("version"),
-            unsigned(c.u16("class version")?.into()),
+            Held::unsigned(c.u16("class version")?.into()),
         );
         table.push(slots.id("class"), Held::Child(class));
     }
@@ -129,8 +125,14 @@ fn name_table(c: &mut Cursor, slots: &mut Slots, names: &mut u32) -> Result<Fact
 
 fn groups(c: &mut Cursor, slots: &mut Slots, names: &mut u32) -> Result<Facts, Error> {
     let mut facts = vec![
-        (slots.id("u32_a"), unsigned(c.u32("before the groups")?)),
-        (slots.id("u32_b"), unsigned(c.u32("before the groups")?)),
+        (
+            slots.id("u32_a"),
+            Held::unsigned(c.u32("before the groups")?),
+        ),
+        (
+            slots.id("u32_b"),
+            Held::unsigned(c.u32("before the groups")?),
+        ),
     ];
     for _ in 0..c.u32("group count")? {
         let mut group = slots.record("group");
@@ -155,7 +157,7 @@ fn animation(c: &mut Cursor, slots: &mut Slots, names: u32) -> Result<Node, Erro
     for _ in 0..count {
         let mut curve = slots.record("curve");
         curve.push(slots.id("name"), name_index(c, names, "curve name index")?);
-        curve.push(slots.id("flags"), unsigned(c.u32("curve flags")?));
+        curve.push(slots.id("flags"), Held::unsigned(c.u32("curve flags")?));
         curves.push(curve);
     }
     let keys = c.u32("key count")?;
@@ -174,7 +176,7 @@ fn animation(c: &mut Cursor, slots: &mut Slots, names: u32) -> Result<Node, Erro
     for mut curve in curves {
         let n = c.u32("curve key count")?;
         owned += u64::from(n);
-        curve.push(slots.id("keys"), unsigned(n));
+        curve.push(slots.id("keys"), Held::unsigned(n));
         animation.push(slots.id("curve"), Held::Child(curve));
     }
     if owned != u64::from(keys) {

@@ -9,7 +9,7 @@
 
 use kessel_spice::ByteStore;
 
-use crate::decode::{Held, SIGNED, Scalar, Slots, TEXT, Tree, UNSIGNED};
+use crate::decode::{Held, SIGNED, Scalar, Slots, TEXT, Tree};
 use crate::{Error, Spans, size, take, text_at, u32_at};
 
 /// Where the bone count is.
@@ -33,8 +33,7 @@ pub(crate) fn read_mph(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
     spans.read(COUNT, 4);
     let mut slots = Slots::new("mph");
     let mut rig = slots.record("rig");
-    let bone_count = Scalar::int(UNSIGNED, i64::from(count));
-    rig.push(slots.id("bone_count"), Held::Value(bone_count));
+    rig.push(slots.id("bone_count"), Held::unsigned(count));
     let count = size(count, "bone count")?;
     let parents = take(b, PARENTS, count.saturating_mul(4), "parent table")?;
     spans.read(PARENTS, parents.len());

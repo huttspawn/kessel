@@ -33,10 +33,6 @@ fn align128(at: usize) -> usize {
     (at + 127) & !127
 }
 
-fn unsigned(n: u32) -> Held {
-    Held::Value(Scalar::int(UNSIGNED, i64::from(n)))
-}
-
 /// An animation's tree.
 pub(crate) fn read_jba(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
     let magic = take(b, 0, 4, "magic")?;
@@ -57,11 +53,11 @@ pub(crate) fn read_jba(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         spans.read(at, n);
     }
     let mut header = slots.record("header");
-    header.push(slots.id("version"), unsigned(version));
+    header.push(slots.id("version"), Held::unsigned(version));
     header.push(slots.id("length"), Held::Value(Scalar::real(length)));
     header.push(slots.id("fps"), Held::Value(Scalar::real(fps)));
-    header.push(slots.id("block_count"), unsigned(blocks));
-    header.push(slots.id("track_count"), unsigned(tracks));
+    header.push(slots.id("block_count"), Held::unsigned(blocks));
+    header.push(slots.id("track_count"), Held::unsigned(tracks));
     let mut jba = slots.record("jba");
     jba.push(slots.id("header"), Held::Child(header));
     let (blocks, tracks) = (size(blocks, "block count")?, size(tracks, "track count")?);
@@ -70,10 +66,10 @@ pub(crate) fn read_jba(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         let mut block = slots.record("block");
         let start = u32_at(b, BLOCKS + 8 * i, "block start frame")?;
         starts.push(start);
-        block.push(slots.id("start_frame"), unsigned(start));
+        block.push(slots.id("start_frame"), Held::unsigned(start));
         block.push(
             slots.id("size"),
-            unsigned(u32_at(b, BLOCKS + 8 * i + 4, "block size")?),
+            Held::unsigned(u32_at(b, BLOCKS + 8 * i + 4, "block size")?),
         );
         jba.push(slots.id("block"), Held::Child(block));
     }
