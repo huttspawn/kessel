@@ -14,10 +14,11 @@ const ZSTD: u8 = 0x0F;
 const STORED: u8 = 0x0E;
 
 /// A bucket object's `spice_object` row and its `spice_object_class` rows.
-pub(crate) fn read_header(
-    b: &[u8],
-    input: &Map<String, Value>,
-) -> Result<Map<String, Value>, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a bucket object's layout puts
+/// there, or its zstd payload does not decompress.
+pub fn read_header(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
     let content = &input["content"];
     take(b, 0, 42, "header")?;
     let guid = u64_at(b, 0, "guid")?;
@@ -131,7 +132,11 @@ pub(crate) fn stream(b: &[u8]) -> Result<(Vec<u8>, Option<usize>), Error> {
 }
 
 /// A conversation's `spice_object` row from its PROT header: what the header proves, the rest null.
-pub(crate) fn read_prot(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a conversation's PROT header puts
+/// there.
+pub fn read_prot(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
     if take(b, 0, 4, "magic")? != b"PROT" {
         return Err(Error::Layout("no PROT magic".to_owned()));
     }

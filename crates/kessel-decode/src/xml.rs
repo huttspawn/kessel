@@ -10,7 +10,6 @@
 //! field is its name's label id; text has no field. Reading ends at the root element's end, and
 //! the bytes after it are unread.
 
-use kessel_spice::ByteStore;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
@@ -94,7 +93,11 @@ fn element(slots: &mut Slots, start: &BytesStart) -> Result<(u64, Node), Error> 
 }
 
 /// An XML document's tree.
-pub(crate) fn read_xml(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes are not an XML document in a known encoding whose root element
+/// closes.
+pub fn read_xml(b: &[u8]) -> Result<Tree, Error> {
     let (text, encoding, mark) = decode_xml_bom(b)?;
     let mut reader = Reader::from_str(&text);
     reader.trim_text(true);
@@ -126,6 +129,7 @@ pub(crate) fn read_xml(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
                 root: closed.1,
                 slots,
                 unread: b.len().saturating_sub(read),
+                blobs: Vec::new(),
             });
         };
         parent.push(closed.0, Held::Child(closed.1));
@@ -183,7 +187,7 @@ mod tests {
     }
 
     fn read(b: &[u8]) -> Result<Tree, Error> {
-        read_xml(b, &ByteStore::new("unused"))
+        read_xml(b)
     }
 
     #[test]

@@ -11,10 +11,10 @@ const ENUM: u8 = 0x05;
 /// A `spice_gom_type` row per record, a `spice_gom_field_of` row per class record's property ref,
 /// and a `spice_gom_member` row per enum record's member. No field record carries a default, so
 /// default is null; a field declared 0x05 names its enum's type id, the u64 little-endian at 0x21.
-pub(crate) fn read_client_gom(
-    b: &[u8],
-    input: &Map<String, Value>,
-) -> Result<Map<String, Value>, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what client.gom's layout puts there.
+pub fn read_client_gom(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
     let gom = &input["content"];
     if take(b, 0, 4, "magic")? != b"DBLB" || u32_at(b, 4, "version")? != 2 {
         return Err(Error::Layout("not a DBLB file of version 2".to_owned()));

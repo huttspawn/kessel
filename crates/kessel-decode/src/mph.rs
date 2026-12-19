@@ -7,8 +7,6 @@
 //! before it; the bone names, NUL-terminated in bone order, from the first `CharacterWorldSpaceTM`.
 //! Every other byte, the network's blend logic among them, is unread.
 
-use kessel_spice::ByteStore;
-
 use crate::decode::{Held, SIGNED, Scalar, Slots, TEXT, Tree};
 use crate::{Error, Spans, size, take, text_at, u32_at};
 
@@ -20,7 +18,10 @@ const PARENTS: usize = 0x68;
 const ROOT: &[u8] = b"CharacterWorldSpaceTM\0";
 
 /// A network's tree: its rig.
-pub(crate) fn read_mph(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a network's layout puts there.
+pub fn read_mph(b: &[u8]) -> Result<Tree, Error> {
     let magic = take(b, 0, 4, "magic")?;
     if magic != b"MAWB" {
         return Err(Error::Layout(format!(
@@ -65,6 +66,7 @@ pub(crate) fn read_mph(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         root: mph,
         slots,
         unread: spans.unread(b.len()),
+        blobs: Vec::new(),
     })
 }
 
@@ -90,7 +92,7 @@ mod tests {
     #[test]
     fn reads_the_rig_and_counts_the_rest_unread() {
         let d = mph(1, 9);
-        let tree = read_mph(&d, &ByteStore::new("unused")).unwrap();
+        let tree = read_mph(&d).unwrap();
         let ints: Vec<Option<i64>> = tree.root.values().iter().map(|v| v.1.int).collect();
         assert_eq!(
             ints,
@@ -109,7 +111,7 @@ mod tests {
 
     #[test]
     fn a_parent_after_its_child_is_refused() {
-        assert!(read_mph(&mph(2, 0), &ByteStore::new("unused")).is_err());
-        assert!(read_mph(&mph(-1, 0), &ByteStore::new("unused")).is_err());
+        assert!(read_mph(&mph(2, 0)).is_err());
+        assert!(read_mph(&mph(-1, 0)).is_err());
     }
 }

@@ -12,8 +12,6 @@
 //! no newtonparticle). The parameter block, the header's other bytes and every byte after the
 //! first 16 of a version 1 or 2 file are unread.
 
-use kessel_spice::ByteStore;
-
 use crate::decode::{Held, Scalar, Slots, TEXT, Tree, UNSIGNED};
 use crate::{Error, Spans, size, take, u32_at, u64_at};
 
@@ -27,7 +25,10 @@ const NAME: usize = 32;
 const NODE: usize = 96;
 
 /// A cloth file's tree.
-pub(crate) fn read_clo(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a cloth file's layout puts there.
+pub fn read_clo(b: &[u8]) -> Result<Tree, Error> {
     let magic = take(b, 0, 4, "magic")?;
     if magic != b"OLCB" {
         return Err(Error::Layout(format!("not a cloth file: {magic:02x?}")));
@@ -58,6 +59,7 @@ pub(crate) fn read_clo(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
             root: clo,
             slots,
             unread: spans.unread(b.len()),
+            blobs: Vec::new(),
         });
     }
     let names = u32_at(b, COUNTS, "name count")?;
@@ -117,6 +119,7 @@ pub(crate) fn read_clo(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         root: clo,
         slots,
         unread: spans.unread(b.len()),
+        blobs: Vec::new(),
     })
 }
 
@@ -150,7 +153,7 @@ mod tests {
 
     #[test]
     fn reads_the_names_and_a_record_per_node() {
-        let tree = read_clo(&clo(7), &ByteStore::new("unused")).unwrap();
+        let tree = read_clo(&clo(7)).unwrap();
         let names: Vec<&str> = tree
             .root
             .values()
@@ -166,7 +169,7 @@ mod tests {
     fn a_version_1_file_is_read_to_its_header() {
         let mut d = clo(0);
         d[4] = 1;
-        let tree = read_clo(&d, &ByteStore::new("unused")).unwrap();
+        let tree = read_clo(&d).unwrap();
         assert_eq!(tree.unread, d.len() - 16);
     }
 
@@ -174,9 +177,9 @@ mod tests {
     fn a_body_length_or_a_node_table_out_of_true_is_refused() {
         let mut d = clo(0);
         d[12] ^= 1;
-        assert!(read_clo(&d, &ByteStore::new("unused")).is_err());
+        assert!(read_clo(&d).is_err());
         let mut d = clo(0);
         d[COUNTS + 4] = 2;
-        assert!(read_clo(&d, &ByteStore::new("unused")).is_err());
+        assert!(read_clo(&d).is_err());
     }
 }

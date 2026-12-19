@@ -13,8 +13,6 @@
 //! headers. It is a buffer (FR-KESSEL-046): its offset and size are facts, and its bytes stay in
 //! the unit's bytes in the byte store. Every byte is read, so none is unread.
 
-use kessel_spice::ByteStore;
-
 use crate::decode::{Held, Node, Scalar, Slots, Tree, UNSIGNED};
 use crate::{Error, take, u32_at};
 
@@ -53,7 +51,10 @@ const DX10: [&str; 5] = [
 const FOURCC: u32 = 0x4;
 
 /// A DDS texture's tree.
-pub(crate) fn read_dds(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a DDS texture's layout puts there.
+pub fn read_dds(b: &[u8]) -> Result<Tree, Error> {
     let magic = take(b, 0, 4, "magic")?;
     if magic != b"DDS " {
         return Err(Error::Layout(format!("not a DDS: {magic:02x?}")));
@@ -95,6 +96,7 @@ pub(crate) fn read_dds(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         root: dds,
         slots,
         unread: 0,
+        blobs: Vec::new(),
     })
 }
 
@@ -146,7 +148,7 @@ mod tests {
     }
 
     fn read(b: &[u8]) -> Result<Tree, Error> {
-        read_dds(b, &ByteStore::new("unused"))
+        read_dds(b)
     }
 
     /// The tree's values of the slot `name`.

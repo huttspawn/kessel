@@ -5,7 +5,10 @@ use serde_json::{Map, Value, json};
 use crate::{Error, gives, row, take, u16_at, u32_at};
 
 /// A string table's `spice_stb` row, from its path, and a `spice_string` row per entry.
-pub(crate) fn read_stb(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a string table's layout puts there.
+pub fn read_stb(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
     let content = &input["content"];
     let file = input
         .get("path")

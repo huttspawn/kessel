@@ -8,13 +8,14 @@
 //! index; then a u32 pose list count, and per pose list a u32 bone count and per bone its str8
 //! name, f32[4] rotation and f32[3] translation. Bytes after the last pose list are unread.
 
-use kessel_spice::ByteStore;
-
 use crate::decode::{Held, Node, Scalar, Slots, TEXT, Tree};
 use crate::{Cursor, Error, size, take};
 
 /// An animation list's tree.
-pub(crate) fn read_amx(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what an animation list's layout puts there.
+pub fn read_amx(b: &[u8]) -> Result<Tree, Error> {
     let magic = take(b, 0, 4, "magic")?;
     if magic != b"AMX " {
         return Err(Error::Layout(format!(
@@ -55,6 +56,7 @@ pub(crate) fn read_amx(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         root: amx,
         slots,
         unread: b.len() - c.at,
+        blobs: Vec::new(),
     })
 }
 
@@ -113,7 +115,7 @@ mod tests {
 
     #[test]
     fn reads_each_animation_and_its_pose_list_to_the_last_byte() {
-        let tree = read_amx(&amx(), &ByteStore::new("unused")).unwrap();
+        let tree = read_amx(&amx()).unwrap();
         assert_eq!(tree.unread, 0);
         let texts: Vec<&str> = tree
             .root
@@ -146,10 +148,10 @@ mod tests {
     fn trailing_bytes_are_unread_and_an_unknown_kind_is_refused() {
         let mut d = amx();
         d.extend_from_slice(&[0xEE; 3]);
-        assert_eq!(read_amx(&d, &ByteStore::new("unused")).unwrap().unread, 3);
+        assert_eq!(read_amx(&d).unwrap().unread, 3);
         let mut d = amx();
         d[5] = 4;
-        assert!(read_amx(&d, &ByteStore::new("unused")).is_err());
-        assert!(read_amx(&d[..20], &ByteStore::new("unused")).is_err());
+        assert!(read_amx(&d).is_err());
+        assert!(read_amx(&d[..20]).is_err());
     }
 }

@@ -7,8 +7,6 @@
 //! NUL, and the path. The asset table ends exactly at the second section offset. The bytes from
 //! 0x28 to 0x56, and from the second section offset to the end, are not proven, so not read.
 
-use kessel_spice::ByteStore;
-
 use crate::decode::{Held, Scalar, Slots, TEXT, Tree, UNSIGNED};
 use crate::{Error, len_text, u32_at, u64_at};
 
@@ -20,7 +18,10 @@ const HEADER: usize = 0x28;
 const ROOMS: usize = 0x56;
 
 /// An area.dat's tree.
-pub(crate) fn read_area(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what an area.dat's layout puts there.
+pub fn read_area(b: &[u8]) -> Result<Tree, Error> {
     let (signature, _) = len_text(b, 0, "signature")?;
     if signature != "AREA_DAT_BINARY_FORMAT_" {
         return Err(Error::Layout(format!("not an area.dat: {signature:?}")));
@@ -56,6 +57,7 @@ pub(crate) fn read_area(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         root: area,
         slots,
         unread: (ROOMS - HEADER) + (b.len() - end),
+        blobs: Vec::new(),
     })
 }
 
@@ -89,7 +91,7 @@ mod tests {
 
     #[test]
     fn reads_rooms_and_assets_in_file_order() {
-        let tree = read_area(&area(5), &ByteStore::new("unused")).unwrap();
+        let tree = read_area(&area(5)).unwrap();
         let values: Vec<(u64, Option<&str>, Option<i64>)> = tree
             .root
             .values()
@@ -115,7 +117,7 @@ mod tests {
         let mut d = area(0);
         d[SECOND_SECTION] += 1;
         d.push(0);
-        assert!(read_area(&d, &ByteStore::new("unused")).is_err());
+        assert!(read_area(&d).is_err());
     }
 
     #[test]
@@ -123,7 +125,7 @@ mod tests {
         let mut d = Vec::new();
         len_str(&mut d, "ROOM_DAT_BINARY_FORMAT_");
         d.resize(0x80, 0);
-        assert!(read_area(&d, &ByteStore::new("unused")).is_err());
-        assert!(read_area(b"\x04\0\0\0nope", &ByteStore::new("unused")).is_err());
+        assert!(read_area(&d).is_err());
+        assert!(read_area(b"\x04\0\0\0nope").is_err());
     }
 }

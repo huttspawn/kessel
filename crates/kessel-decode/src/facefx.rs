@@ -18,8 +18,6 @@
 //! groups do not read (a first animation's name index past the names) and 1 file's class table does
 //! not (a name length past 4,096).
 
-use kessel_spice::ByteStore;
-
 use crate::decode::{Held, Node, SIGNED, Scalar, Slots, TEXT, Tree, UNSIGNED};
 use crate::{Cursor, Error, len_text, size, take, u32_at};
 
@@ -29,7 +27,10 @@ const LONGEST: u32 = 4096;
 const KEY: usize = 16;
 
 /// A `FaceFX` file's tree.
-pub(crate) fn read_facefx(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a `FaceFX` file's layout puts there.
+pub fn read_facefx(b: &[u8]) -> Result<Tree, Error> {
     let magic = take(b, 0, 4, "magic")?;
     if magic != b"FACE" {
         return Err(Error::Layout(format!("not a FaceFX file: {magic:02x?}")));
@@ -53,6 +54,7 @@ pub(crate) fn read_facefx(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
                     root: facefx,
                     slots,
                     unread: b.len() - start,
+                    blobs: Vec::new(),
                 });
             }
         }
@@ -61,6 +63,7 @@ pub(crate) fn read_facefx(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         root: facefx,
         slots,
         unread: b.len() - c.at,
+        blobs: Vec::new(),
     })
 }
 
@@ -240,7 +243,7 @@ mod tests {
     #[test]
     fn reads_to_the_last_byte_with_the_key_pool_as_offset_and_size() {
         let d = fxe(1);
-        let tree = read_facefx(&d, &ByteStore::new("unused")).unwrap();
+        let tree = read_facefx(&d).unwrap();
         assert_eq!(tree.unread, 0);
         let values = tree.root.values();
         let mut slots = Slots::new("facefx");
@@ -279,8 +282,8 @@ mod tests {
     #[test]
     fn groups_that_do_not_read_are_unread_from_the_two_words_before_them() {
         let d = fxe(9);
-        let tree = read_facefx(&d, &ByteStore::new("unused")).unwrap();
+        let tree = read_facefx(&d).unwrap();
         assert_eq!(tree.unread, 10 * 4 + 2 * KEY + 2 * 4 + 8 + 16);
-        assert!(read_facefx(&d[..20], &ByteStore::new("unused")).is_err());
+        assert!(read_facefx(&d[..20]).is_err());
     }
 }

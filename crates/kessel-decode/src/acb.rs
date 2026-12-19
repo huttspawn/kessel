@@ -8,13 +8,15 @@
 //! in offset order they tile the file from the end of the table to its last byte. Each wem is a
 //! buffer, its offset and size facts of its entry; none of the bytes is unread.
 
-use kessel_spice::ByteStore;
-
 use crate::decode::{Held, Scalar, Slots, TEXT, Tree, UNSIGNED};
 use crate::{Error, take, text_at, u32_at, u64_at};
 
 /// A container's tree.
-pub(crate) fn read_acb(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a voice-over container's layout
+/// puts there.
+pub fn read_acb(b: &[u8]) -> Result<Tree, Error> {
     let count = u64_at(b, 0, "entry count")?;
     let mut at = 8;
     let mut entries = Vec::new();
@@ -72,6 +74,7 @@ pub(crate) fn read_acb(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         root: acb,
         slots,
         unread: 0,
+        blobs: Vec::new(),
     })
 }
 
@@ -105,7 +108,7 @@ mod tests {
     #[test]
     fn reads_each_entry_in_table_order() {
         let b = acb(&[("cnv_a_1_m.wem", b"WAVEone"), ("cnv_a_2_f.wem", b"WAVE2")]);
-        let tree = read_acb(&b, &ByteStore::new("unused")).unwrap();
+        let tree = read_acb(&b).unwrap();
         let got: Vec<(Option<i64>, Option<&str>)> = tree
             .root
             .values()
@@ -129,7 +132,7 @@ mod tests {
 
     #[test]
     fn an_empty_container_has_no_entries() {
-        let tree = read_acb(&[0; 8], &ByteStore::new("unused")).unwrap();
+        let tree = read_acb(&[0; 8]).unwrap();
         assert!(tree.root.values().is_empty());
     }
 
@@ -137,12 +140,12 @@ mod tests {
     fn entries_that_do_not_tile_the_file_are_refused() {
         let mut b = acb(&[("cnv_a_1_m.wem", b"WAVEone")]);
         b.push(0);
-        assert!(read_acb(&b, &ByteStore::new("unused")).is_err());
+        assert!(read_acb(&b).is_err());
         let b = acb(&[("cnv_a_1_m.wem", b"WAVEone")]);
         let mut gap = b[..8 + 14 + 8].to_vec();
         gap.extend_from_slice(&u64::try_from(8 + 14 + 16 + 1).unwrap().to_le_bytes());
         gap.push(0);
         gap.extend_from_slice(&b[8 + 14 + 16..]);
-        assert!(read_acb(&gap, &ByteStore::new("unused")).is_err());
+        assert!(read_acb(&gap).is_err());
     }
 }

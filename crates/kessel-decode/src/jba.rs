@@ -20,8 +20,6 @@
 //! header's other bytes, the table's u32 and index table, and anything else after the key data are
 //! unread.
 
-use kessel_spice::ByteStore;
-
 use crate::decode::{Held, Node, Scalar, Slots, TEXT, Tree, UNSIGNED};
 use crate::{Error, Spans, f32_at, size, take, text_at, u32_at, u64_at};
 
@@ -34,7 +32,10 @@ fn align128(at: usize) -> usize {
 }
 
 /// An animation's tree.
-pub(crate) fn read_jba(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what an animation's layout puts there.
+pub fn read_jba(b: &[u8]) -> Result<Tree, Error> {
     let magic = take(b, 0, 4, "magic")?;
     let version = u32_at(b, 4, "version")?;
     if magic != b"JAWB" || version != VERSION {
@@ -104,6 +105,7 @@ pub(crate) fn read_jba(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         root: jba,
         slots,
         unread: spans.unread(b.len()),
+        blobs: Vec::new(),
     })
 }
 
@@ -268,7 +270,7 @@ mod tests {
 
     #[test]
     fn walks_to_the_key_data_end_and_keeps_it_as_a_buffer() {
-        let tree = read_jba(&jba(false), &ByteStore::new("unused")).unwrap();
+        let tree = read_jba(&jba(false)).unwrap();
         assert_eq!(ints(&tree, "offset"), [0x100]);
         // The block's size, then the key data's.
         assert_eq!(ints(&tree, "size"), [99, 0x1EC - 0x100]);
@@ -288,7 +290,7 @@ mod tests {
 
     #[test]
     fn reads_a_bone_name_table_after_the_key_data() {
-        let tree = read_jba(&jba(true), &ByteStore::new("unused")).unwrap();
+        let tree = read_jba(&jba(true)).unwrap();
         let names: Vec<&str> = tree
             .root
             .values()
@@ -303,6 +305,6 @@ mod tests {
     fn a_block_head_without_the_track_count_is_refused() {
         let mut d = jba(false);
         put(&mut d, 0x108, &2_u32.to_le_bytes());
-        assert!(read_jba(&d, &ByteStore::new("unused")).is_err());
+        assert!(read_jba(&d).is_err());
     }
 }

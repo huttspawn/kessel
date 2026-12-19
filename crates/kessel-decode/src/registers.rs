@@ -20,7 +20,10 @@ pub(crate) fn after_count(b: &[u8], magic: [u8; 4], version: [u8; 4]) -> Result<
 
 /// A `spice_prototype` row per prototypes.info record: CF, an 8-byte big-endian GUID and a flag,
 /// until D3.
-pub(crate) fn read_pinf(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what prototypes.info's layout puts there.
+pub fn read_pinf(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
     let mut at = after_count(b, *b"PINF", [1, 0, 5, 0])?;
     let mut rows = Vec::new();
     while take(b, at, 1, "D3")?[0] != END {
@@ -44,7 +47,10 @@ pub(crate) fn read_pinf(b: &[u8], input: &Map<String, Value>) -> Result<Map<Stri
 }
 
 /// A `spice_bucket_listed` row per buckets.info name, each with a one-byte length, until D3.
-pub(crate) fn read_pbck(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what buckets.info's layout puts there.
+pub fn read_pbck(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
     let mut at = after_count(b, *b"PBCK", [1, 0, 5, 0])?;
     let mut rows = Vec::new();
     while take(b, at, 1, "D3")?[0] != END {
@@ -62,7 +68,10 @@ pub(crate) fn read_pbck(b: &[u8], input: &Map<String, Value>) -> Result<Map<Stri
 }
 
 /// version.txt's apesVersion, codeChangelist and dbVersion, from its INI lines.
-pub(crate) fn read_version(b: &[u8], _: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes are not text holding the three values, the last two numbers.
+pub fn read_version(b: &[u8], _: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
     let text = std::str::from_utf8(b).map_err(|e| Error::Layout(format!("not text: {e}")))?;
     let value = |key: &str| {
         text.lines()

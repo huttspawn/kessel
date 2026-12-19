@@ -9,9 +9,9 @@
 //! value. The bytes between the offset and the table, and after the last instance, are not proven,
 //! so not read.
 
-use kessel_spice::ByteStore;
+use sha2::{Digest, Sha256};
 
-use crate::decode::{Held, Scalar, Slots, Tree, UNSIGNED};
+use crate::decode::{Held, Scalar, Slots, Tree, UNSIGNED, hex};
 use crate::{Error, f32_at, take, u32_at, u64_at};
 
 /// Each instance's magic, bytes 34 12 cd ab.
@@ -21,8 +21,11 @@ const HEADER: usize = 32;
 /// A property of type t is tagged `PROPERTY` + t (FR-KESSEL-047).
 const PROPERTY: u16 = 0x200;
 
-/// A room .dat's tree; each blob property's bytes go to `store`.
-pub(crate) fn read_room(b: &[u8], store: &ByteStore) -> Result<Tree, Error> {
+/// A room .dat's tree, with the bytes of each blob property it holds.
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a room .dat's layout puts there.
+pub fn read_room(b: &[u8]) -> Result<Tree, Error> {
     let (signature, _) = crate::len_text(b, 0, "signature")?;
     if signature != "ROOM_DAT_BINARY_FORMAT_" {
         return Err(Error::Layout(format!("not a room .dat: {signature:?}")));
@@ -34,6 +37,7 @@ pub(crate) fn read_room(b: &[u8], store: &ByteStore) -> Result<Tree, Error> {
         .ok_or_else(|| Error::Layout(format!("the instance table at {table} is in the header")))?;
     let mut slots = Slots::new("room");
     let mut room = slots.record("room");
+    let mut blobs = Vec::new();
     let count = u32_at(b, table, "instance count")?;
     let mut at = table + 4;
     for _ in 0..count {
@@ -62,7 +66,7 @@ pub(crate) fn read_room(b: &[u8], store: &ByteStore) -> Result<Tree, Error> {
         for _ in 0..properties {
             let kind = take(b, at, 1, "property type")?[0];
             let key = u32_at(b, at + 1, "property key")?;
-            let (value, next) = property(b, at + 5, kind, store)?;
+            let (value, next) = property(b, at + 5, kind, &mut blobs)?;
             instance.push(u64::from(key), Held::Value(value));
             at = next;
         }
@@ -72,6 +76,7 @@ pub(crate) fn read_room(b: &[u8], store: &ByteStore) -> Result<Tree, Error> {
         root: room,
         slots,
         unread: before + (b.len() - at),
+        blobs,
     })
 }
 
@@ -82,8 +87,13 @@ fn byte(b: &[u8], at: usize) -> Result<i64, Error> {
 
 /// A property value of `kind` at `at`, tagged 0x200 + `kind`, and the offset after it: 0 a bool
 /// (one byte); 1 to 3 a u32; 4 an f32; 5 a u64; 6 a vec3; 7 a vec4; 8 UTF-16 text after its u32
-/// byte length; 9 a blob after its u32 byte length, held as its sha256, its bytes kept in `store`.
-fn property(b: &[u8], at: usize, kind: u8, store: &ByteStore) -> Result<(Scalar, usize), Error> {
+/// byte length; 9 a blob after its u32 byte length, held as its sha256, its bytes added to `blobs`.
+fn property(
+    b: &[u8],
+    at: usize,
+    kind: u8,
+    blobs: &mut Vec<Vec<u8>>,
+) -> Result<(Scalar, usize), Error> {
     let tag = PROPERTY + u16::from(kind);
     let floats = |n: usize| -> Result<Vec<f64>, Error> {
         (0..n).map(|i| f32_at(b, at + 4 * i, "f32")).collect()
@@ -145,7 +155,8 @@ fn property(b: &[u8], at: usize, kind: u8, store: &ByteStore) -> Result<(Scalar,
         9 => {
             let blob = sized("blob")?;
             let next = at + 4 + blob.len();
-            (Scalar::text(tag, store.put(blob)?), next)
+            blobs.push(blob.to_vec());
+            (Scalar::text(tag, hex(&Sha256::digest(blob))), next)
         }
         other => {
             return Err(Error::Layout(format!("property type {other} at {at}")));
@@ -205,14 +216,10 @@ mod tests {
         d
     }
 
-    fn store() -> ByteStore {
-        ByteStore::new(std::env::temp_dir().join(format!("kessel-room-{}", std::process::id())))
-    }
-
     #[test]
     fn reads_an_instance_and_each_property_type() {
         let d = room(3, 2);
-        let tree = read_room(&d, &store()).unwrap();
+        let tree = read_room(&d).unwrap();
         assert_eq!(tree.unread, 5);
         let mut slots = Slots::new("room");
         let values: Vec<(u64, u16, Option<i64>)> = tree
@@ -256,7 +263,8 @@ mod tests {
         );
         assert_eq!(all[13].1.text.as_deref(), Some("hyd.a"));
         let blob = all[14].1.text.as_deref().unwrap();
-        assert_eq!(store().get(blob).unwrap(), [0xaa, 0xbb]);
+        assert_eq!(blob, hex(&Sha256::digest([0xaa, 0xbb])));
+        assert_eq!(tree.blobs(), [vec![0xaa, 0xbb]]);
     }
 
     #[test]
@@ -264,17 +272,17 @@ mod tests {
         let d = room(0, 0);
         let mut bad = d.clone();
         bad[HEADER + 4] ^= 1;
-        assert!(read_room(&bad, &store()).is_err());
+        assert!(read_room(&bad).is_err());
         let mut bad = d;
         let first_property = HEADER + 4 + 31;
         bad[first_property] = 10;
-        assert!(read_room(&bad, &store()).is_err());
+        assert!(read_room(&bad).is_err());
     }
 
     #[test]
     fn a_table_inside_the_header_is_refused() {
         let mut d = room(0, 0);
         d[28..32].copy_from_slice(&4_u32.to_le_bytes());
-        assert!(read_room(&d, &store()).is_err());
+        assert!(read_room(&d).is_err());
     }
 }

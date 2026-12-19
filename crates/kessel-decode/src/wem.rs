@@ -18,8 +18,6 @@
 //! What the layout does not give is unread: the rest of fmt, and every chunk other than fmt and
 //! data.
 
-use kessel_spice::ByteStore;
-
 use crate::decode::{Held, Node, Scalar, Slots, Tree, UNSIGNED};
 use crate::{Error, take, u16_at, u32_at};
 
@@ -41,7 +39,10 @@ fn length(n: usize) -> Held {
 }
 
 /// A sound's tree.
-pub(crate) fn read_wem(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a RIFF/WAVE wem's layout puts there.
+pub fn read_wem(b: &[u8]) -> Result<Tree, Error> {
     if take(b, 0, 4, "magic")? != b"RIFF" || take(b, 8, 4, "form")? != b"WAVE" {
         return Err(Error::Layout("not RIFF/WAVE".to_owned()));
     }
@@ -95,6 +96,7 @@ pub(crate) fn read_wem(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         root: wem,
         slots,
         unread: unread + b.len().saturating_sub(at),
+        blobs: Vec::new(),
     })
 }
 
@@ -200,7 +202,7 @@ mod tests {
 
     #[test]
     fn reads_fmt_and_the_data_buffer() {
-        let tree = read_wem(&vorbis(), &ByteStore::new("unused")).unwrap();
+        let tree = read_wem(&vorbis()).unwrap();
         let mut slots = Slots::new("wem");
         let got: Vec<(u64, Option<i64>)> = tree
             .root
@@ -233,13 +235,13 @@ mod tests {
         let mut b = vorbis();
         let last = b.len() - 5;
         b[last] = 5;
-        assert!(read_wem(&b, &ByteStore::new("unused")).is_err());
+        assert!(read_wem(&b).is_err());
     }
 
     #[test]
     fn a_prefetch_head_reads_as_far_as_it_goes() {
         let b = vorbis();
-        let tree = read_wem(&b[..b.len() - 6], &ByteStore::new("unused")).unwrap();
+        let tree = read_wem(&b[..b.len() - 6]).unwrap();
         let size = tree.root.values().last().unwrap().1.int;
         assert_eq!(size, Some(10));
     }
@@ -251,7 +253,7 @@ mod tests {
         let mut chunks = Vec::new();
         chunk(&mut chunks, *b"fmt ", &fmt);
         chunk(&mut chunks, *b"data", b"pcm");
-        let tree = read_wem(&riff(&chunks), &ByteStore::new("unused")).unwrap();
+        let tree = read_wem(&riff(&chunks)).unwrap();
         assert_eq!(tree.root.values()[0].1.int, Some(2));
         assert_eq!(tree.unread, 24 - 8);
     }
@@ -260,7 +262,7 @@ mod tests {
     fn a_unit_longer_than_its_riff_size_or_not_riff_is_refused() {
         let mut b = vorbis();
         b.extend_from_slice(b"xx");
-        assert!(read_wem(&b, &ByteStore::new("unused")).is_err());
-        assert!(read_wem(b"RIFF\0\0\0\0WAVX", &ByteStore::new("unused")).is_err());
+        assert!(read_wem(&b).is_err());
+        assert!(read_wem(b"RIFF\0\0\0\0WAVX").is_err());
     }
 }
