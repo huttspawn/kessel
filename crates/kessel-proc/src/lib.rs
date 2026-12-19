@@ -13,7 +13,7 @@ mod lookup3;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kessel_decode::{Error, Tree};
+use kessel_decode::Tree;
 use kessel_spice::ByteStore;
 use rannoch_processor::{Action, Sig};
 use serde_json::{Map, Value};
@@ -68,16 +68,24 @@ pub fn actions(store: &ByteStore, spice: &Path) -> Vec<Arc<dyn Action>> {
 }
 
 /// A reader or `decode_stream`: the unit's bytes and the action's input in, its output fields out.
-type Rows = fn(&[u8], &Map<String, Value>) -> Result<Map<String, Value>, Error>;
+type Rows = fn(&[u8], &Map<String, Value>) -> Result<Map<String, Value>, kessel_decode::Error>;
 
 /// How an action reads a unit's bytes.
 #[derive(Clone, Copy)]
 enum Read {
     /// A reader or `decode_stream`.
     Rows(Rows),
-    /// A rev 7 processor: the unit's bytes in, its tree out, with the bytes of the bytes values it
-    /// holds.
-    Tree(fn(&[u8]) -> Result<Tree, Error>),
+    /// A rev 7 processor: the unit's bytes in, its tree out, with each bytes value it read and its
+    /// sha256.
+    Tree(fn(&[u8]) -> Result<Tree, kessel_decode::Error>),
+}
+
+/// Why an action failed with its unit not at fault.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Error {
+    /// The byte store could not keep a bytes value.
+    #[error("byte store: {0}")]
+    Store(#[from] kessel_spice::Error),
 }
 
 /// A reader as a rannoch action over the byte store.
@@ -103,8 +111,8 @@ impl Action for Reader {
                 let decoded = decode(&bytes);
                 if let Ok(tree) = &decoded {
                     // A store that cannot write fails the action; the unit is not at fault.
-                    for blob in tree.blobs() {
-                        self.store.put(blob).map_err(|e| failed(&e))?;
+                    for (_, blob) in tree.blobs() {
+                        self.store.put(blob).map_err(|e| failed(&Error::Store(e)))?;
                     }
                 }
                 Ok(kessel_decode::gives_tree(

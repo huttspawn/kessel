@@ -21,7 +21,7 @@ const HEADER: usize = 32;
 /// A property of type t is tagged `PROPERTY` + t (FR-KESSEL-047).
 const PROPERTY: u16 = 0x200;
 
-/// A room .dat's tree, with the bytes of each blob property it holds.
+/// A room .dat's tree, with each blob property's sha256 and bytes in read order ([`Tree::blobs`]).
 ///
 /// # Errors
 /// [`Error`] when the bytes end before, or differ from, what a room .dat's layout puts there.
@@ -87,12 +87,13 @@ fn byte(b: &[u8], at: usize) -> Result<i64, Error> {
 
 /// A property value of `kind` at `at`, tagged 0x200 + `kind`, and the offset after it: 0 a bool
 /// (one byte); 1 to 3 a u32; 4 an f32; 5 a u64; 6 a vec3; 7 a vec4; 8 UTF-16 text after its u32
-/// byte length; 9 a blob after its u32 byte length, held as its sha256, its bytes added to `blobs`.
+/// byte length; 9 a blob after its u32 byte length, held as its sha256, which goes into `blobs`
+/// with its bytes.
 fn property(
     b: &[u8],
     at: usize,
     kind: u8,
-    blobs: &mut Vec<Vec<u8>>,
+    blobs: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(Scalar, usize), Error> {
     let tag = PROPERTY + u16::from(kind);
     let floats = |n: usize| -> Result<Vec<f64>, Error> {
@@ -155,8 +156,10 @@ fn property(
         9 => {
             let blob = sized("blob")?;
             let next = at + 4 + blob.len();
-            blobs.push(blob.to_vec());
-            (Scalar::text(tag, hex(&Sha256::digest(blob))), next)
+            // The text `ByteStore::put` gives these bytes: their sha256 in lowercase hex.
+            let hash = hex(&Sha256::digest(blob));
+            blobs.push((hash.clone(), blob.to_vec()));
+            (Scalar::text(tag, hash), next)
         }
         other => {
             return Err(Error::Layout(format!("property type {other} at {at}")));
@@ -264,7 +267,7 @@ mod tests {
         assert_eq!(all[13].1.text.as_deref(), Some("hyd.a"));
         let blob = all[14].1.text.as_deref().unwrap();
         assert_eq!(blob, hex(&Sha256::digest([0xaa, 0xbb])));
-        assert_eq!(tree.blobs(), [vec![0xaa, 0xbb]]);
+        assert_eq!(tree.blobs(), [(blob.to_owned(), vec![0xaa, 0xbb])]);
     }
 
     #[test]

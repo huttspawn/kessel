@@ -14,8 +14,9 @@
 //! `read_amx`, `read_clo` and `read_facefx`) decodes a unit to one [`Tree`] in the tables a GOM
 //! object's tree uses, and [`gives_tree`] gives it with the labels of the slots it fills and a
 //! `spice_decode` row that counts the bytes no proven layout covered. A bytes value (a room's
-//! blob) is held by its sha256, and the tree gives its bytes back ([`Tree::blobs`]) for whoever
-//! keeps them. A register (`read_sdef` among them) gives its rows and no tree.
+//! blob) is held as its sha256 in lowercase hex, and the tree gives each one it read, in read
+//! order, with its bytes ([`Tree::blobs`]) for whoever keeps them. A register (`read_sdef` among
+//! them) gives its rows and no tree.
 
 mod acb;
 mod amx;

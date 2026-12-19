@@ -13,6 +13,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 # float_roundtrip: a real passes through rannoch's event JSON and must come back as the bits
 # its spice_value key hashed.
 serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
 
 [dev-dependencies]
 migratr = "0.3"

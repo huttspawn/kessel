@@ -687,20 +687,20 @@ impl Slots {
 }
 
 /// A unit outside the GOM decoded: its tree's root, the slots it fills, the bytes no proven
-/// layout covered, and the bytes of each bytes value it holds by their sha256.
+/// layout covered, and each bytes value it read with its sha256.
 #[derive(Debug)]
 pub struct Tree {
     pub(crate) root: Node,
     pub(crate) slots: Slots,
     pub(crate) unread: usize,
-    pub(crate) blobs: Vec<Vec<u8>>,
+    pub(crate) blobs: Vec<(String, Vec<u8>)>,
 }
 
 impl Tree {
-    /// The bytes of each bytes value the tree holds as its sha256 (a room's blobs), for whoever
-    /// keeps them.
+    /// Every bytes value the reader read, in read order, as its sha256 in lowercase hex and its
+    /// bytes. Only the room reader reads any (a room's blobs); every other tree's is empty.
     #[must_use]
-    pub fn blobs(&self) -> &[Vec<u8>] {
+    pub fn blobs(&self) -> &[(String, Vec<u8>)] {
         &self.blobs
     }
 }
