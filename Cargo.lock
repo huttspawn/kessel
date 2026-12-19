@@ -840,12 +840,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "kessel-decode"
+version = "0.0.0"
+dependencies = [
+ "quick-xml",
+ "rstest",
+ "rstest-bdd",
+ "rstest-bdd-macros",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "zstd",
+]
+
+[[package]]
 name = "kessel-proc"
 version = "0.0.0"
 dependencies = [
+ "kessel-decode",
  "kessel-spice",
  "migratr",
- "quick-xml",
  "rannoch-core",
  "rannoch-events",
  "rannoch-processor",

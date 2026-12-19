@@ -6,17 +6,14 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+kessel-decode = { path = "../kessel-decode" }
 kessel-spice = { path = "../kessel-spice" }
-# The XML reader the oracle's xml_parser.rs used, at its version.
-quick-xml = "0.31"
 rannoch-processor = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 # float_roundtrip: a real passes through rannoch's event JSON and must come back as the bits
 # its spice_value key hashed.
 serde_json = { version = "1", features = ["float_roundtrip"] }
-sha2 = "0.10"
 thiserror = "2"
-zstd = "0.13"
 
 [dev-dependencies]
 migratr = "0.3"
@@ -26,8 +23,10 @@ rannoch-queue = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" 
 rstest = "0.26"
 rstest-bdd = "0.6"
 rstest-bdd-macros = "0.6"
+sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt", "test-util", "time"] }
 uuid = "1"
+zstd = "0.13"
 
 [lints]
 workspace = true

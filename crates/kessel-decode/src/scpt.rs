@@ -12,8 +12,6 @@
 //! 1,196 scripts' ids read so are their file names and scriptdef.list's ids, and none read
 //! big-endian is.
 
-use kessel_spice::ByteStore;
-
 use crate::decode::{Held, Scalar, Slots, Tree, UNSIGNED};
 use crate::{Error, take, u64_at};
 
@@ -21,7 +19,10 @@ use crate::{Error, take, u64_at};
 const BODY: u8 = 37;
 
 /// A compiled script's tree.
-pub(crate) fn read_scpt(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a compiled script's layout puts there.
+pub fn read_scpt(b: &[u8]) -> Result<Tree, Error> {
     let magic = take(b, 0, 4, "magic")?;
     if magic != b"SCPT" {
         return Err(Error::Layout(format!("not a script: {magic:02x?}")));
@@ -51,6 +52,7 @@ pub(crate) fn read_scpt(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         root: scpt,
         slots,
         unread: 0,
+        blobs: Vec::new(),
     })
 }
 
@@ -74,10 +76,7 @@ mod tests {
 
     #[test]
     fn reads_the_file_id_and_the_body_as_offset_and_size() {
-        let tree = read_scpt(
-            &scpt(0xD000_0005_E213_8015, b"abcde"),
-            &ByteStore::new("unused"),
-        );
+        let tree = read_scpt(&scpt(0xD000_0005_E213_8015, b"abcde"));
         let tree = tree.unwrap();
         let mut slots = Slots::new("scpt");
         let ints: Vec<(u64, Option<i64>)> = tree
@@ -105,14 +104,14 @@ mod tests {
     fn a_body_the_header_does_not_size_is_refused() {
         let mut b = scpt(7, b"abcd");
         b.push(0);
-        assert!(read_scpt(&b, &ByteStore::new("unused")).is_err());
-        assert!(read_scpt(&b[..20], &ByteStore::new("unused")).is_err());
+        assert!(read_scpt(&b).is_err());
+        assert!(read_scpt(&b[..20]).is_err());
     }
 
     #[test]
     fn a_unit_without_the_magic_is_refused() {
         let mut b = scpt(7, b"x");
         b[0] = b'X';
-        assert!(read_scpt(&b, &ByteStore::new("unused")).is_err());
+        assert!(read_scpt(&b).is_err());
     }
 }

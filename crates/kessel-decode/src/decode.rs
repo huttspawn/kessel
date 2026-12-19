@@ -506,7 +506,7 @@ fn decode(b: &[u8], kind: &str) -> Result<Node, Error> {
 }
 
 /// `bytes` as lowercase hex.
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::with_capacity(64), |mut s, b| {
         let _ = write!(s, "{b:02x}");
         s
@@ -573,11 +573,11 @@ impl Rows {
 /// A unit's tree, as its `tree` key, its `spice_node`, `spice_fact` and `spice_value` rows and its
 /// `spice_decode` row. A stream that does not decode gives a failed `spice_decode` row, no rows of
 /// a tree, and an empty `tree`. It returns a `Result` to share the readers' signature.
+///
+/// # Errors
+/// None: a stream that does not decode gives a failed `spice_decode` row.
 #[allow(clippy::unnecessary_wraps)]
-pub(crate) fn decode_stream(
-    b: &[u8],
-    input: &Map<String, Value>,
-) -> Result<Map<String, Value>, Error> {
+pub fn decode_stream(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
     let content = &input["content"];
     let kind = input
         .get("kind")
@@ -686,20 +686,31 @@ impl Slots {
     }
 }
 
-/// A unit outside the GOM decoded: its tree's root, the slots it fills, and the bytes no proven
-/// layout covered.
+/// A unit outside the GOM decoded: its tree's root, the slots it fills, the bytes no proven
+/// layout covered, and each bytes value it read with its sha256.
 #[derive(Debug)]
-pub(crate) struct Tree {
+pub struct Tree {
     pub(crate) root: Node,
     pub(crate) slots: Slots,
     pub(crate) unread: usize,
+    pub(crate) blobs: Vec<(String, Vec<u8>)>,
+}
+
+impl Tree {
+    /// Every bytes value the reader read, in read order, as its sha256 in lowercase hex and its
+    /// bytes. Only the room reader reads any (a room's blobs); every other tree's is empty.
+    #[must_use]
+    pub fn blobs(&self) -> &[(String, Vec<u8>)] {
+        &self.blobs
+    }
 }
 
 /// A rev 7 processor's output: its tree's `tree` key and its `spice_node`, `spice_fact`,
 /// `spice_value` and `spice_label` rows, and its `spice_decode` row under `decoder`, with the
 /// bytes unread. A unit that does not decode gives a failed `spice_decode` row, no other rows,
 /// and an empty `tree`.
-pub(crate) fn gives_tree(
+#[must_use]
+pub fn gives_tree(
     decoder: &str,
     content: &Value,
     result: Result<Tree, Error>,
@@ -719,6 +730,7 @@ pub(crate) fn gives_tree(
             root,
             slots,
             unread,
+            ..
         }) => {
             let tree = hex(&root.tree());
             let mut rows = Rows::default();

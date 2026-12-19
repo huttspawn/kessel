@@ -13,8 +13,6 @@
 //! What the layout does not give is unread: BKHD after the bank id, each HIRC object after the
 //! fields above (all of an object of another type), and every other section's body.
 
-use kessel_spice::ByteStore;
-
 use crate::decode::{Held, Node, Scalar, Slots, TEXT, Tree, UNSIGNED};
 use crate::{Error, take, u16_at, u32_at};
 
@@ -37,7 +35,10 @@ fn length(n: u32, what: &'static str) -> Result<usize, Error> {
 }
 
 /// A bank's tree.
-pub(crate) fn read_bnk(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a Wwise bank's layout puts there.
+pub fn read_bnk(b: &[u8]) -> Result<Tree, Error> {
     if !b.starts_with(b"BKHD") {
         let magic = &b[..b.len().min(4)];
         return Err(Error::Layout(format!("not a bank: {magic:02x?}")));
@@ -85,6 +86,7 @@ pub(crate) fn read_bnk(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         root: bank,
         slots,
         unread,
+        blobs: Vec::new(),
     })
 }
 
@@ -245,7 +247,7 @@ mod tests {
 
     #[test]
     fn reads_every_section_the_layout_gives() {
-        let tree = read_bnk(&bank(), &ByteStore::new("unused")).unwrap();
+        let tree = read_bnk(&bank()).unwrap();
         let mut slots = Slots::new("bnk");
         let got: Vec<(u64, Option<i64>, Option<&str>)> = tree
             .root
@@ -289,9 +291,9 @@ mod tests {
     fn sections_that_do_not_tile_the_file_are_refused() {
         let mut b = bank();
         b.push(0);
-        assert!(read_bnk(&b, &ByteStore::new("unused")).is_err());
+        assert!(read_bnk(&b).is_err());
         let b = bank();
-        assert!(read_bnk(&b[..b.len() - 1], &ByteStore::new("unused")).is_err());
+        assert!(read_bnk(&b[..b.len() - 1]).is_err());
     }
 
     #[test]
@@ -302,14 +304,14 @@ mod tests {
         object(&mut hirc, 7, 40, b"mixer");
         hirc.push(0);
         section(&mut b, *b"HIRC", &hirc);
-        assert!(read_bnk(&b, &ByteStore::new("unused")).is_err());
+        assert!(read_bnk(&b).is_err());
     }
 
     #[test]
     fn a_unit_without_bkhd_is_refused() {
         let mut b = bank();
         b[0] = b'X';
-        assert!(read_bnk(&b, &ByteStore::new("unused")).is_err());
-        assert!(read_bnk(b"BK", &ByteStore::new("unused")).is_err());
+        assert!(read_bnk(&b).is_err());
+        assert!(read_bnk(b"BK").is_err());
     }
 }

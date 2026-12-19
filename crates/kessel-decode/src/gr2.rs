@@ -28,8 +28,6 @@
 //! is unread. A model whose tail offset is not followed by a tail and its footer (one live file) is
 //! refused.
 
-use kessel_spice::ByteStore;
-
 use crate::decode::{Held, Node, SIGNED, Scalar, Slots, TEXT, Tree, UNSIGNED};
 use crate::{Error, Spans, f32_at, len_text, size, take, text_at, u16_at, u32_at, u64_at};
 
@@ -54,7 +52,10 @@ struct Model<'b> {
 }
 
 /// A model's tree.
-pub(crate) fn read_gr2(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what a model's layout puts there.
+pub fn read_gr2(b: &[u8]) -> Result<Tree, Error> {
     let magic = take(b, 0, 4, "magic")?;
     if magic != b"GAWB" {
         return Err(Error::Layout(format!("not a GAWB model: {magic:02x?}")));
@@ -88,6 +89,7 @@ pub(crate) fn read_gr2(b: &[u8], _: &ByteStore) -> Result<Tree, Error> {
         root: gr2,
         slots: m.slots,
         unread: m.spans.unread(b.len()),
+        blobs: Vec::new(),
     })
 }
 
@@ -395,7 +397,7 @@ mod tests {
 
     #[test]
     fn reads_meshes_names_buffers_and_the_tail() {
-        let tree = read_gr2(&model(0), &ByteStore::new("unused")).unwrap();
+        let tree = read_gr2(&model(0)).unwrap();
         assert_eq!(texts(&tree), ["m", "b", "mat", "b"]);
         // Vertices then indices: their offsets and sizes.
         assert_eq!(ints(&tree, "offset"), [0xF0, 0x114]);
@@ -418,7 +420,7 @@ mod tests {
 
     #[test]
     fn a_collidable_tail_holds_its_bnry_buffer_and_names() {
-        let tree = read_gr2(&model(24), &ByteStore::new("unused")).unwrap();
+        let tree = read_gr2(&model(24)).unwrap();
         assert_eq!(texts(&tree), ["m", "b", "mat", "b", "col"]);
         assert_eq!(ints(&tree, "offset"), [0xF0, 0x114, 0x1C4]);
         assert_eq!(ints(&tree, "size"), [36, 6, 24]);
@@ -428,17 +430,20 @@ mod tests {
     fn a_vertex_size_the_flags_do_not_give_or_no_footer_is_refused() {
         let mut d = model(0);
         put(&mut d, 0x94, &16_u32.to_le_bytes());
-        assert!(read_gr2(&d, &ByteStore::new("unused")).is_err());
+        assert!(read_gr2(&d).is_err());
         let d = model(0);
-        assert!(read_gr2(&d[..0x1C0], &ByteStore::new("unused")).is_err());
+        assert!(read_gr2(&d[..0x1C0]).is_err());
     }
 
     #[test]
     fn a_collidable_model_reads_its_collision_names_and_their_lengths() {
-        // man_arch_ext_floor_16m_curve_small.gr2, cut from the live install: each collision
-        // name's u32 length is read with its name, as the census reads it.
-        let d = include_bytes!("../tests/fixtures/man_arch_ext_floor_16m_curve_small.gr2");
-        let tree = read_gr2(d, &ByteStore::new("unused")).unwrap();
+        // man_arch_ext_floor_16m_curve_small.gr2, cut from the live install and kept with
+        // kessel-proc's fixtures: each collision name's u32 length is read with its name, as the
+        // census reads it.
+        let d = include_bytes!(
+            "../../kessel-proc/tests/fixtures/man_arch_ext_floor_16m_curve_small.gr2"
+        );
+        let tree = read_gr2(d).unwrap();
         assert_eq!(tree.unread, 312);
     }
 }

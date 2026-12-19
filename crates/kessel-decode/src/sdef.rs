@@ -12,7 +12,10 @@ use crate::registers::{END, after_count};
 use crate::{Error, gives, number, row, take};
 
 /// A `spice_script_listed` row per scriptdef.list record.
-pub(crate) fn read_sdef(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
+///
+/// # Errors
+/// [`Error`] when the bytes end before, or differ from, what scriptdef.list's layout puts there.
+pub fn read_sdef(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
     let mut at = after_count(b, *b"SDEF", [2, 0, 5, 0])?;
     let mut rows = Vec::new();
     while take(b, at, 1, "D3")?[0] != END {
