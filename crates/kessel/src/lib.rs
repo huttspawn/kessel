@@ -13,9 +13,9 @@
 //! holding it as its one step. Rannoch reads them at start from the folder the settings' `[flow]
 //! dir` names. The build event runs `build`, which writes its rows; a read event runs `read`, the
 //! read step, which reads the entry from its archive and, when spice does not hold a file of its
-//! sha256, cuts, decodes and keeps it in one transaction. When two reads of `_events`, at least
-//! two heartbeats apart, find no event of the load lanes left to do, [`send_check`] sends the
-//! build's check event, which runs `check`.
+//! sha256, cuts, decodes and keeps it in one transaction. Once spice holds a `spice_file` row of
+//! the build for every read event the producer sent, [`send_check`] sends the build's check event,
+//! which runs `check`.
 
 mod build;
 mod kinds;
@@ -31,8 +31,9 @@ use rannoch_processor::Registry;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use serde_json::{Value, json};
 
-/// The load lanes, as kessel.toml names them: the build event's and the read events'.
-const LOAD_LANES: [&str; 2] = ["load", "read"];
+/// The lanes a read event and its retries wait on, as kessel.toml names them: the read events'
+/// and rannoch's scheduled lane, which holds every retry.
+const READ_LANES: [&str; 2] = ["read", "scheduled"];
 
 /// The event type numbers the producer sends.
 pub mod ty {
@@ -104,6 +105,9 @@ pub enum Error {
     /// The build event ended with a -1.
     #[error("the build event: {0}")]
     Build(String),
+    /// A read of a file of the load failed with no retry left: the entry and the reason.
+    #[error("{0}")]
+    Read(String),
     /// Rannoch refused an event.
     #[error("rannoch: {0}")]
     Send(rannoch_core::Error),
@@ -146,13 +150,14 @@ pub fn registry(
 
 /// Reads the install `load` names, sends its build event, waits for that event's 2 in the spice
 /// database's `_events`, then sends one read event per entry of a kind kessel reads, all through
-/// `sender`; gives the build's key (`branch:codeChangelist:dbVersion`).
+/// `sender`; gives the build's key (`branch:codeChangelist:dbVersion`), the id taken before the
+/// build event, and the number of read events sent.
 ///
 /// # Errors
 /// [`Error`] when an archive or `_events` cannot be read, a file of a kind kessel reads does not
 /// read as that kind where the producer reads it, the install has no version.txt, rannoch
 /// refuses an event, or the build event ends with a -1.
-pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<String, Error> {
+pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<(String, String, usize), Error> {
     let mut archives = archives(load.assets)?;
     let names: Vec<&str> = archives.iter().map(|a| a.name.as_str()).collect();
     let locales = kinds::locales(&names);
@@ -176,6 +181,7 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<String, Error> {
     let mut kinds = kinds::Kinds::new(&manifest, &locales);
     kinds.tell(&mut archives)?;
     built(&reads, &since, &build)?;
+    let mut sent = 0;
     for (a, archive) in archives.iter().enumerate() {
         for (e, entry) in archive.entries.iter().enumerate() {
             let Some(kind) = kinds.of(a, e, entry.key).filter(|k| k.read()) else {
@@ -187,9 +193,10 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<String, Error> {
                 read["path"] = kinds.path(entry.key);
             }
             send(sender, ty::READ, read)?;
+            sent += 1;
         }
     }
-    Ok(build)
+    Ok((build, since, sent))
 }
 
 /// Waits until the build event of `build`, whose id comes after `since`, has its 2:
@@ -234,62 +241,93 @@ const BUILD_DONE: &str = "SELECT EXISTS (SELECT 1 FROM spice_build WHERE build =
     EXISTS (SELECT 1 FROM _events e WHERE e.id > ?1 AND e.ty = ?2 AND e.status = 0 \
     AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status IN (2, -1)))";
 
-/// Reads `_events` until two reads, at least two of the load lanes' heartbeats apart, find no
-/// event of the load lanes left to do, then sends the check event of `build`. An event is left to
-/// do while it has no 2 and no -1, and an event of the load lanes is one whose type a load lane
-/// lists, wherever it waits: a retry waits on the scheduled lane. One read alone can miss events
-/// still on a lane's heap, which the lane hands to the append when its heartbeat passes.
+/// Waits until spice holds `reads_sent` `spice_file` rows of `build`, one for each read event
+/// the producer sent, then sends the check event of `build`. A read event of the load is one of
+/// type [`ty::READ`] whose id comes after `since`, the id [`load`] took before the build event. A
+/// read event with a -1 and no retry, no event at 0 whose source is it, is a read that failed for
+/// good once two reads of `_events`, at least two heartbeats apart, find it so: a -1 and its retry
+/// are written with their own lanes' batches, in either order. The heartbeat is the longer of the
+/// read lane's and the scheduled lane's.
 ///
 /// # Errors
-/// [`Error::Spice`] when `_events` cannot be read and [`Error::Send`] when rannoch refuses the
-/// check event.
+/// [`Error::Read`] when a read of the load failed for good, [`Error::Spice`] when spice cannot be
+/// read and [`Error::Send`] when rannoch refuses the check event.
 pub async fn send_check(
     sender: &Sender<u16, Value>,
     reads: &Connection,
     build: &str,
+    since: &str,
+    reads_sent: usize,
 ) -> Result<(), Error> {
-    let lanes: Vec<_> = rannoch_core::lane_settings()
-        .into_iter()
-        .filter(|lane| LOAD_LANES.contains(&lane.name.as_str()))
-        .collect();
-    let tys: Vec<u16> = lanes
+    let heartbeat = rannoch_core::lane_settings()
         .iter()
-        .flat_map(|lane| lane.tys.iter().copied())
-        .collect();
-    let tys = json!(tys).to_string();
-    let heartbeat = lanes
-        .iter()
+        .filter(|lane| READ_LANES.contains(&lane.name.as_str()))
         .map(|lane| lane.heartbeat_ms)
         .max()
         .unwrap_or_default();
-    let left = || reads.query_row(LEFT_TO_DO, [&tys], |r| r.get::<_, bool>(0));
-    until_quiet(Duration::from_millis(heartbeat), left).await?;
+    until_read(
+        reads,
+        build,
+        since,
+        reads_sent,
+        Duration::from_millis(heartbeat),
+    )
+    .await?;
     send(sender, ty::CHECK, json!({ "build": build }))
 }
 
-/// Returns once two calls of `left`, at least two heartbeats apart, find nothing left to do.
-async fn until_quiet(
+/// Returns once spice holds `reads_sent` `spice_file` rows of `build`; fails once a read event of
+/// the load with a -1 and no retry is found so at two reads at least two `heartbeat`s apart.
+async fn until_read(
+    reads: &Connection,
+    build: &str,
+    since: &str,
+    reads_sent: usize,
     heartbeat: Duration,
-    left: impl Fn() -> rusqlite::Result<bool>,
 ) -> Result<(), Error> {
+    let mut failing: Option<(String, tokio::time::Instant)> = None;
     loop {
-        if !left()? {
-            tokio::time::sleep(heartbeat * 2).await;
-            if !left()? {
-                return Ok(());
-            }
+        let files: i64 = reads.query_row(FILES, [build], |r| r.get(0))?;
+        if usize::try_from(files).is_ok_and(|files| files >= reads_sent) {
+            return Ok(());
         }
+        let failed: Option<(String, String)> = reads
+            .query_row(READ_FAILED, rusqlite::params![since, ty::READ], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        failing = match (failed, failing) {
+            (Some((id, why)), Some((seen, at))) if id == seen => {
+                if at.elapsed() >= heartbeat * 2 {
+                    return Err(Error::Read(why));
+                }
+                Some((seen, at))
+            }
+            (Some((id, _)), _) => Some((id, tokio::time::Instant::now())),
+            (None, _) => None,
+        };
         tokio::time::sleep(BUSY_WAIT).await;
     }
 }
 
-/// Whether `_events` holds an event whose type the JSON list `?1` holds and that has no 2 and no
-/// -1.
-const LEFT_TO_DO: &str = "SELECT EXISTS (SELECT 1 FROM _events e WHERE e.status = 0 \
-    AND e.ty IN (SELECT value FROM json_each(?1)) AND NOT EXISTS \
-    (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status IN (2, -1)))";
+/// How many `spice_file` rows spice holds of the build `?1`.
+const FILES: &str = "SELECT count(*) FROM spice_file WHERE build = ?1";
 
-/// How long [`send_check`] waits after a read that found an event of the load left to do.
+/// The first read event, of type `?2` and with an id after `?1`, that has a -1 and no retry (no
+/// event at 0 whose source is it): its id, and its entry, the archive and key its chain's first
+/// event names, with the -1's reason. A retry's data is its failed attempt's result, so the entry
+/// is read from the chain's first event, whose source is none.
+const READ_FAILED: &str = "WITH RECURSIVE failed AS (SELECT e.id, e.source, s.data AS why \
+    FROM _events e JOIN _events s ON s.source = e.id AND s.status = -1 \
+    WHERE e.id > ?1 AND e.ty = ?2 AND e.status = 0 AND NOT EXISTS \
+    (SELECT 1 FROM _events r WHERE r.source = e.id AND r.status = 0) ORDER BY e.id LIMIT 1), \
+    chain(id, source) AS (SELECT id, source FROM failed UNION ALL \
+    SELECT e.id, e.source FROM _events e JOIN chain c ON e.id = c.source AND e.status = 0) \
+    SELECT f.id, printf('read %s %016x: %s', json_extract(r.data, '$.archive'), \
+    json_extract(r.data, '$.key'), f.why ->> '$') \
+    FROM failed f, chain c JOIN _events r ON r.id = c.id AND r.status = 0 WHERE c.source IS NULL";
+
+/// How long [`send_check`] waits between its reads of spice.
 const BUSY_WAIT: Duration = Duration::from_millis(250);
 
 /// The install's .tor archives, opened, in file-name order.
@@ -341,46 +379,91 @@ fn send(sender: &Sender<u16, Value>, ty: u16, data: Value) -> Result<(), Error> 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::cell::RefCell;
     use std::time::Duration;
 
-    use tokio::time::Instant;
+    use rusqlite::Connection;
+    use tokio::time::{Instant, timeout};
 
-    use super::until_quiet;
+    use super::{Error, ty, until_read};
 
-    /// Runs `until_quiet` with a 20 ms heartbeat over reads that find work left as `answers`
-    /// says, in turn, and nothing after them; gives the time of each read.
-    async fn reads(answers: &[bool]) -> Vec<Duration> {
+    const BUILD: &str = "live:1:1";
+    const SINCE: &str = "00000000-0000-7000-8000-000000000000";
+    const HEARTBEAT: Duration = Duration::from_millis(20);
+
+    /// A spice holding `_events` and `spice_file`, with `files` rows of the build.
+    fn spice(files: i64) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE _events (id TEXT PRIMARY KEY, source TEXT, ty INTEGER NOT NULL, \
+             data TEXT NOT NULL, run_at TEXT, status INTEGER NOT NULL); \
+             CREATE TABLE spice_file (build TEXT, archive TEXT, key INTEGER, \
+             PRIMARY KEY (build, archive, key));",
+        )
+        .unwrap();
+        for key in 0..files {
+            file(&conn, key);
+        }
+        conn
+    }
+
+    fn file(conn: &Connection, key: i64) {
+        conn.execute(
+            "INSERT INTO spice_file VALUES (?1, 'main', ?2)",
+            rusqlite::params![BUILD, key],
+        )
+        .unwrap();
+    }
+
+    fn event(conn: &Connection, id: &str, source: Option<&str>, data: &str, status: i64) {
+        conn.execute(
+            "INSERT INTO _events (id, source, ty, data, status) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![id, source, ty::READ, data, status],
+        )
+        .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_check_waits_while_fewer_than_n_files_are_read() {
+        let conn = spice(2);
+        let wait = until_read(&conn, BUILD, SINCE, 3, HEARTBEAT);
+        assert!(timeout(Duration::from_secs(60), wait).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_check_is_sent_once_n_files_are_read() {
+        let conn = spice(2);
+        let wait = until_read(&conn, BUILD, SINCE, 3, HEARTBEAT);
+        assert!(timeout(Duration::from_secs(1), wait).await.is_err());
+        file(&conn, 2);
+        let wait = until_read(&conn, BUILD, SINCE, 3, HEARTBEAT);
+        timeout(Duration::from_secs(1), wait)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_failed_with_no_retry_ends_the_wait() {
+        let conn = spice(0);
+        // A read event, its first attempt's -1 and its retry, and the retry's -1 with no retry.
+        let (read, retry) = (
+            "00000000-0000-7000-8000-000000000001",
+            "00000000-0000-7000-8000-000000000003",
+        );
+        let entry = r#"{"build":"live:1:1","archive":"main","key":-2,"crc32":0,"kind":"bkt"}"#;
+        event(&conn, read, None, entry, 0);
+        let failed = "00000000-0000-7000-8000-000000000002";
+        event(&conn, failed, Some(read), r#""first""#, -1);
+        event(&conn, retry, Some(read), r#""first""#, 0);
+        let last = "00000000-0000-7000-8000-000000000004";
+        event(&conn, last, Some(retry), r#""no bytes""#, -1);
         let start = Instant::now();
-        let times = RefCell::new(Vec::new());
-        let left = || {
-            let mut times = times.borrow_mut();
-            let answer = answers.get(times.len()).copied().unwrap_or(false);
-            times.push(start.elapsed());
-            Ok(answer)
+        let ended = until_read(&conn, BUILD, SINCE, 1, HEARTBEAT).await;
+        let Err(Error::Read(why)) = ended else {
+            panic!("{ended:?}");
         };
-        until_quiet(Duration::from_millis(20), left).await.unwrap();
-        times.into_inner()
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_check_waits_for_two_quiet_reads_two_heartbeats_apart() {
-        let times = reads(&[]).await;
-        assert_eq!(times.len(), 2);
-        assert!(
-            times[1].checked_sub(times[0]).unwrap() >= Duration::from_millis(40),
-            "{times:?}"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn work_found_between_two_reads_starts_the_wait_again() {
-        // Quiet, then work on the second read: the next two reads that find nothing end it.
-        let times = reads(&[false, true, true]).await;
-        assert_eq!(times.len(), 5);
-        assert!(
-            times[4].checked_sub(times[3]).unwrap() >= Duration::from_millis(40),
-            "{times:?}"
-        );
+        assert_eq!(why, "read main fffffffffffffffe: no bytes");
+        // Seen so at two reads, at least two heartbeats apart.
+        assert!(start.elapsed() >= HEARTBEAT * 2);
     }
 }

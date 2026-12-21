@@ -217,7 +217,7 @@ async fn load_and_check(
     let sender = rannoch.sender();
     let (assets, branch, valid) = (args.assets.clone(), args.branch, args.valid.clone());
     let (path, producer) = (spice.to_owned(), rannoch.sender());
-    let build = tokio::task::spawn_blocking(move || {
+    let (build, loaded, reads_sent) = tokio::task::spawn_blocking(move || {
         let load = Load {
             assets: &assets,
             branch,
@@ -230,7 +230,7 @@ async fn load_and_check(
     .map_err(|e| Fail::Rannoch(e.to_string()))??;
     let reads = ready(spice)?;
     let since = rannoch_core::clock::new_id().to_string();
-    kessel::send_check(&sender, &reads, &build).await?;
+    kessel::send_check(&sender, &reads, &build, &loaded, reads_sent).await?;
     checked(&reads, &since, &build).await?;
     Ok(build)
 }

@@ -571,7 +571,7 @@ impl Spice {
     /// Runs rannoch over the install at `assets` with the app's processors, the read step held
     /// at `gate` when one is given, the append keeping every event so a scenario can read them.
     /// `send` runs on a thread of its own, as `kessel load` runs the producer; once it has ended,
-    /// `after` runs with a sender and a read connection. The run lasts until `after` has ended
+    /// `after` runs with what `send` gave, a sender and a read connection. The run lasts until `after` has ended
     /// and every event has its 2, and gives what `send` and `after` gave.
     fn session<S, F, A, R>(
         &self,
@@ -581,8 +581,8 @@ impl Spice {
         after: A,
     ) -> (S, R)
     where
-        S: Send,
-        A: FnOnce(Sender<u16, Value>, Connection) -> F,
+        S: Send + Clone,
+        A: FnOnce(S, Sender<u16, Value>, Connection) -> F,
         F: std::future::Future<Output = R>,
     {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -612,7 +612,7 @@ impl Spice {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 let produced = thread.join().unwrap();
-                let after_gave = after(rannoch.sender(), self.conn()).await;
+                let after_gave = after(produced.clone(), rannoch.sender(), self.conn()).await;
                 let reads = self.conn();
                 let mut quiet = 0;
                 for _ in 0..4000 {
@@ -648,8 +648,8 @@ impl Spice {
     }
 
     /// Loads the install at `assets` through the producer and the app's processors, with the
-    /// read step held at `gate` when one is given; once the producer is done, runs `after`, and
-    /// gives the build's key and what `after` gave.
+    /// read step held at `gate` when one is given; once the producer is done, runs `after` with
+    /// what `kessel::load` gave, and gives the build's key and what `after` gave.
     fn load<F, A, R>(
         &self,
         assets: &Path,
@@ -659,11 +659,11 @@ impl Spice {
         after: A,
     ) -> (String, R)
     where
-        A: FnOnce(Sender<u16, Value>, Connection) -> F,
+        A: FnOnce((String, String, usize), Sender<u16, Value>, Connection) -> F,
         F: std::future::Future<Output = R>,
     {
         let db = &self.db;
-        self.session(
+        let ((build, _, _), after_gave) = self.session(
             assets,
             gate,
             move |sender| {
@@ -676,7 +676,8 @@ impl Spice {
                 kessel::load(&load, sender).unwrap()
             },
             after,
-        )
+        );
+        (build, after_gave)
     }
 }
 
@@ -701,20 +702,13 @@ fn load(world: &mut World) {
         world.branch,
         &world.valid,
         None,
-        |sender, reads| async move {
+        |(build, since, reads_sent), sender, reads| async move {
             if !check {
                 return;
             }
-            let build: String = reads
-                .query_row(
-                    "SELECT build FROM spice_build ORDER BY rowid DESC LIMIT 1",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
             tokio::time::timeout(
                 Duration::from_secs(600),
-                kessel::send_check(&sender, &reads, &build),
+                kessel::send_check(&sender, &reads, &build, &since, reads_sent),
             )
             .await
             .unwrap()
@@ -2674,17 +2668,14 @@ fn reads_events_twice(world: &mut World) {
         Branch::Live,
         &world.valid,
         Some(&gate),
-        |sender, reads| async move {
+        |(build, since, reads_sent), sender, reads| async move {
             while !waiting.waiting.load(Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             // The 2s of the events before it are written at their lane's next heartbeats.
             tokio::time::sleep(Duration::from_millis(200)).await;
             let held = read_events_left(&reads);
-            let build: String = reads
-                .query_row("SELECT build FROM spice_build", [], |r| r.get(0))
-                .unwrap();
-            let read = kessel::send_check(&sender, &reads, &build);
+            let read = kessel::send_check(&sender, &reads, &build, &since, reads_sent);
             let sent = tokio::time::timeout(Duration::from_secs(1), read)
                 .await
                 .is_ok();
