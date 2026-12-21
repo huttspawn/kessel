@@ -4713,15 +4713,16 @@ fn sets_not_combined(world: &mut World) {
     for mission in [CHAPTER_II, DARK_TEMPTATIONS, ENEMY_FORCE] {
         let row = mission_row(world, mission);
         for branch in row["rewards"].as_array().unwrap() {
-            let keys: Vec<&Value> = branch["sets"]
+            let keys: Vec<i64> = branch["sets"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|s| &s["set"])
+                .map(|s| s["set"].as_i64().unwrap())
                 .collect();
             let mut distinct = keys.clone();
+            distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(keys, distinct, "{mission}");
+            assert_eq!(distinct.len(), keys.len(), "{mission}");
         }
     }
 }

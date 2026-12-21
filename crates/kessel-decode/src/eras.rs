@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::decode::{Held, Kind, Node, decode};
-use crate::{Decoded, Error, Fact, Undecoded, text_at};
+use crate::decode::{Held, Kind, Node, decode, integer};
+use crate::{Decoded, Error, Fact, Undecoded, guid, text_at};
 
 /// The map of era specs, keyed by each spec's key.
 const SPECS: u64 = 0x4000_0045_9584_dda3;
@@ -168,22 +168,9 @@ fn missions(held: &Held) -> Result<Vec<(u64, usize, i64)>, String> {
     Ok(out)
 }
 
-/// The integer a fact holds, if it holds one.
-fn integer(held: &Held) -> Option<i64> {
-    match held {
-        Held::Value(scalar) => scalar.int,
-        Held::Child(_) => None,
-    }
-}
-
-/// A GUID as 16 upper-case hexadecimal digits.
-fn guid(int: i64) -> Value {
-    json!(format!("{:016X}", int.cast_unsigned()))
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The singleton as cut from the live 8.0 build 27318942.
@@ -191,7 +178,7 @@ mod tests {
 
     /// A GOM number: below 0xC0 the byte itself, else 0xC7 plus its length, then its big-endian
     /// bytes.
-    fn number(v: u64) -> Vec<u8> {
+    pub(crate) fn number(v: u64) -> Vec<u8> {
         if v < 0xC0 {
             return vec![u8::try_from(v).unwrap()];
         }
@@ -206,7 +193,7 @@ mod tests {
     }
 
     /// An embedded object of class 0x0D holding `fields` (id, tag, value bytes), ascending.
-    fn object(fields: &[(u64, u8, Vec<u8>)]) -> Vec<u8> {
+    pub(crate) fn object(fields: &[(u64, u8, Vec<u8>)]) -> Vec<u8> {
         let mut out = number(0x0D);
         out.extend(number(fields.len() as u64));
         let mut last = 0;
@@ -221,7 +208,7 @@ mod tests {
 
     /// The singleton `qstErasPrototype` holding at `field` a map of `specs` (key, object bytes),
     /// as a stored (0x0E) bucket object.
-    fn singleton_at(field: u64, specs: &[(u64, Vec<u8>)]) -> Vec<u8> {
+    pub(crate) fn singleton_at(field: u64, specs: &[(u64, Vec<u8>)]) -> Vec<u8> {
         let mut map = vec![0x02, 0x09];
         map.extend(number(specs.len() as u64));
         map.extend(number(specs.len() as u64));

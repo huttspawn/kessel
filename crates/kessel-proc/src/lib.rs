@@ -33,6 +33,7 @@ mod check;
 mod eras;
 mod lookup3;
 mod missions;
+mod resolve;
 mod ryll;
 mod views;
 

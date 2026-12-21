@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use crate::decode::{Held, Kind, Node, decode};
-use crate::{Decoded, Error, Fact, Undecoded, text_at};
+use crate::decode::{Held, Kind, Node, decode, integer};
+use crate::{Decoded, Error, Fact, Undecoded, guid, text_at};
 
 /// A quest's fields, by their low 32 bits.
 const STRING_ID: u32 = 0x2c1f_e412;
@@ -412,8 +412,8 @@ fn reward_row(row: &Node) -> Value {
 /// The facts of the conversation `bytes`, a PROT node unit as `decode_stream` takes it: for each
 /// quest its nodes grant, end or progress (cnvNodeQuestGrants, Ends, Progress) or whose state an
 /// action changes (cnvActionQuest), a fact about that quest, by its GUID, named by the role,
-/// `grants`, `ends`, `progresses` or `changes`, whose value is the conversation's FQN; each
-/// quest and role once, in the order first read.
+/// `grants`, `ends`, `progresses` or `changes`, whose value is the conversation's FQN, in the order
+/// read; a quest and role the conversation names more than once gives a fact each time.
 ///
 /// # Errors
 /// [`Error`] when the bytes are not a conversation whose content decodes.
@@ -422,22 +422,18 @@ pub fn mission_conversations(bytes: &[u8]) -> Result<Decoded, Error> {
     let root = decode(bytes, "node")?;
     let mut found: Vec<(i64, &str)> = Vec::new();
     roles(&root, None, &mut found);
-    let mut decoded = Decoded::default();
-    for (quest, role) in found {
-        let thing = guid(quest).as_str().unwrap_or_default().to_owned();
-        if !decoded
-            .facts
-            .iter()
-            .any(|f| f.thing == thing && f.name == role)
-        {
-            decoded.facts.push(Fact {
-                thing,
-                name: role.to_owned(),
-                value: json!(fqn),
-            });
-        }
-    }
-    Ok(decoded)
+    let facts = found
+        .into_iter()
+        .map(|(quest, role)| Fact {
+            thing: guid(quest).as_str().unwrap_or_default().to_owned(),
+            name: role.to_owned(),
+            value: json!(fqn),
+        })
+        .collect();
+    Ok(Decoded {
+        facts,
+        ..Decoded::default()
+    })
 }
 
 /// Every GUID under `node` that a role's field holds, its key or its value, with the role.
@@ -659,23 +655,11 @@ fn child(held: &Held) -> Option<&Node> {
     }
 }
 
-fn integer(held: &Held) -> Option<i64> {
-    match held {
-        Held::Value(scalar) => scalar.int,
-        Held::Child(_) => None,
-    }
-}
-
 fn text(held: &Held) -> Option<String> {
     match held {
         Held::Value(scalar) => scalar.text.clone(),
         Held::Child(_) => None,
     }
-}
-
-/// A GUID as 16 upper-case hexadecimal digits.
-fn guid(int: i64) -> Value {
-    json!(format!("{:016X}", int.cast_unsigned()))
 }
 
 #[cfg(test)]
@@ -765,6 +749,14 @@ mod tests {
         ] {
             assert_eq!(kind(fqn), expected, "{fqn}");
         }
+    }
+
+    #[test]
+    fn a_reward_singleton_without_live_8_0_s_reward_map_is_refused() {
+        // Its sets at qstRewardsSetMap, but no reward map at 400003d443ff41e0, as 7.x keeps it.
+        let singleton = crate::eras::tests::singleton_at(0x4000_0046_4990_53b2, &[]);
+        let refused = mission_rewards(&singleton).unwrap_err().to_string();
+        assert!(refused.contains("43ff41e0"), "{refused}");
     }
 
     #[test]

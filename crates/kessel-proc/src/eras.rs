@@ -18,16 +18,11 @@ use kessel_spice::ByteStore;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Map, Value, json};
 
+use crate::resolve::{Strings, UNITS, check, decode_errors, fqns, guid_bits, not_in_build};
 use crate::{gives, row};
-
-/// The units a build's files hold, for `IN` against a content column; `?1` is the build.
-const UNITS: &str = "(SELECT u.unit FROM spice_file f JOIN spice_unit_in u ON u.file = f.content WHERE f.build = ?1)";
 
 /// The kind the load's record counts era specs under.
 const KIND: &str = "era specs";
-
-/// The en-us text of a str.gui.quest string id is the table's entry of this kind (0x41, text).
-const TEXT: i64 = 0x41;
 
 /// The `spice_named_fact` and `spice_check` rows of `build`'s era specs, read from the spice
 /// database at `spice` and the byte store `store`.
@@ -76,22 +71,17 @@ pub(crate) fn eras(
             ])
         })
         .collect();
-    let check = |check: &str, subject: String, counts: [Option<usize>; 3]| {
-        row([
-            ("build", json!(build)),
-            ("check", json!(check)),
-            ("subject", json!(subject)),
-            ("expected", json!(counts[0])),
-            ("found", json!(counts[1])),
-            ("missing", json!(counts[2])),
-        ])
-    };
     let mut checks: Vec<Value> = decoded
         .undecoded
         .iter()
         .map(|u| {
             let subject = format!("{} {:016x}", u.kind, u.field);
-            check("undecoded_field", subject, [None, Some(u.objects), None])
+            check(
+                build,
+                "undecoded_field",
+                &subject,
+                [None, Some(u.objects), None],
+            )
         })
         .collect();
     let with_facts = decoded
@@ -100,12 +90,7 @@ pub(crate) fn eras(
         .map(|f| f.thing.as_str())
         .collect::<BTreeSet<_>>()
         .len();
-    let gone = decoded.failed.len();
-    checks.push(check(
-        "decode_errors",
-        KIND.to_owned(),
-        [Some(with_facts + gone), Some(with_facts), Some(gone)],
-    ));
+    checks.push(decode_errors(build, KIND, with_facts, decoded.failed.len()));
     Ok(gives([
         ("spice_named_fact", Value::Array(facts)),
         ("spice_check", Value::Array(checks)),
@@ -120,7 +105,8 @@ struct Resolve {
 }
 
 impl Resolve {
-    /// Reads, in `build`, the objects of the GUIDs `facts` give and the texts of their names.
+    /// Reads, in `build`, the objects of the GUIDs `facts` give and the texts of their names, the
+    /// en-us str.gui.quest entries.
     fn new(
         conn: &Connection,
         build: &str,
@@ -129,45 +115,18 @@ impl Resolve {
         let guids: BTreeSet<i64> = facts
             .iter()
             .filter_map(|f| f.value.as_str())
-            .filter_map(|g| u64::from_str_radix(g, 16).ok())
-            .map(u64::cast_signed)
+            .filter_map(guid_bits)
             .collect();
-        let mut fqns = HashMap::new();
-        {
-            let mut objects = conn.prepare(&format!(
-                "SELECT o.guid, o.fqn FROM spice_object o JOIN json_each(?2) j ON o.guid = j.value \
-                 WHERE o.content IN {UNITS} AND o.fqn IS NOT NULL"
-            ))?;
-            let mut rows = objects.query(rusqlite::params![build, json!(guids).to_string()])?;
-            while let Some(r) = rows.next()? {
-                fqns.entry(r.get(0)?).or_insert(r.get(1)?);
-            }
-        }
-        let tables: Vec<String> = conn
-            .prepare(&format!(
-                "SELECT content FROM spice_stb WHERE table_name = 'str.gui.quest' \
-                 AND locale = 'en-us' AND content IN {UNITS} ORDER BY content"
-            ))?
-            .query_map([build], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+        let fqns = fqns(conn, build, &guids)?;
+        let quest = Strings::new(conn, build, "str.gui.quest")?;
         let mut texts = HashMap::new();
-        let mut text = conn.prepare(
-            "SELECT text FROM spice_string WHERE content = ?1 AND id1 = ?2 AND id2 = ?3 AND kind = ?4",
-        )?;
         for id in facts
             .iter()
             .filter(|f| f.name == "name")
             .filter_map(|f| f.value.as_i64())
         {
-            let (id1, id2) = (id & 0xFFFF_FFFF, (id >> 32) & 0xFFFF_FFFF);
-            for table in &tables {
-                let found: Option<String> = text
-                    .query_row(rusqlite::params![table, id1, id2, TEXT], |r| r.get(0))
-                    .optional()?;
-                if let Some(found) = found {
-                    texts.insert(id, found);
-                    break;
-                }
+            if let Some(found) = quest.text(id)? {
+                texts.insert(id, found);
             }
         }
         Ok(Self { fqns, texts })
@@ -183,12 +142,11 @@ impl Resolve {
                 .map(|text| json!(text)),
             other => return other.clone(),
         };
-        resolved.unwrap_or_else(|| json!({ "not_in_build": raw }))
+        resolved.unwrap_or_else(|| not_in_build(raw))
     }
 
     /// The FQN of the build's object whose GUID is the 16 hexadecimal digits `guid`.
     fn fqn(&self, guid: &str) -> Option<&String> {
-        let guid = u64::from_str_radix(guid, 16).ok()?;
-        self.fqns.get(&guid.cast_signed())
+        self.fqns.get(&guid_bits(guid)?)
     }
 }

@@ -12,33 +12,35 @@
 //! name the en-us str.itm text of the item's own name string (id1 0, FR-KESSEL-033), and an
 //! integer stays as it is; an id the build cannot resolve is recorded as `{"not_in_build": <raw
 //! value>}`. A mission no conversation names has empty roles, and one the reward map does not key
-//! no reward branch. It gives a `spice_named_fact` row per fact, its value as JSON text, and the
-//! load's record of the missions: a `spice_check` row `undecoded_field` per field no fact gives,
-//! under `missions` and `mission reward rows`, with the objects that carry it as found, and a
-//! `decode_errors` row for `missions`. A build without a quest object gives no row.
+//! no reward branch; a reward map not in live 8.0's layout gives no mission a reward branch and
+//! is one failure of the singleton, never a failed step. It gives a `spice_named_fact` row per
+//! fact, its value as JSON text, and the load's record of the missions: a `spice_check` row
+//! `undecoded_field` per field no fact gives, under `missions` and `mission reward rows`, with the
+//! objects that carry it as found, a `decode_errors` row for `missions`, and, when the build holds
+//! qstRewardsInfoPrototype, one for `mission rewards`, its reward map's entries with facts against
+//! those that failed. A build without a quest object gives no row.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use kessel_decode::{Decoded, Fact, Undecoded};
 use kessel_spice::ByteStore;
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value, json};
 
+use crate::resolve::{Strings, UNITS, check, decode_errors, fqns, guid_bits, not_in_build};
 use crate::{gives, row};
-
-/// The units a build's files hold, for `IN` against a content column; `?1` is the build.
-const UNITS: &str = "(SELECT u.unit FROM spice_file f JOIN spice_unit_in u ON u.file = f.content WHERE f.build = ?1)";
 
 /// The build's client.gom units that `spice_gom_type` holds records of; `?1` is the build.
 const GOMS: &str = "(SELECT DISTINCT gom FROM spice_gom_type WHERE gom IN \
     (SELECT u.unit FROM spice_file f JOIN spice_unit_in u ON u.file = f.content WHERE f.build = ?1))";
 
-/// The kind the load's record counts missions under.
+/// The kinds the load's record counts missions and their reward map's entries under.
 const KIND: &str = "missions";
+const REWARDS_KIND: &str = "mission rewards";
 
-/// An en-us text is a table's entry of this kind (0x41, text).
-const TEXT: i64 = 0x41;
+/// The singleton that holds the reward map.
+const REWARDS: &str = "qstRewardsInfoPrototype";
 
 /// qstDifficulty's field, whose enum names a mission's difficulty.
 const DIFFICULTY: i64 = 0x4000_0000_b0e9_baf2;
@@ -47,7 +49,8 @@ const DIFFICULTY: i64 = 0x4000_0000_b0e9_baf2;
 /// name is its str.itm string whose id1 is 0.
 const STRING_ID: i64 = 0x4000_0011_5ce8_7488;
 
-/// The roles a conversation takes in a mission, in the order the fact gives them.
+/// The roles a conversation takes in a mission; the column's key order comes from the views
+/// step's `KEY_ORDER`.
 const ROLES: [&str; 4] = ["grants", "ends", "progresses", "changes"];
 
 /// The `spice_named_fact` and `spice_check` rows of `build`'s missions, read from the spice
@@ -92,13 +95,19 @@ pub(crate) fn missions(
         decoded.failed.extend(one.failed);
     }
     let mut gathered: Vec<Fact> = Vec::new();
-    let rewards =
-        units("SELECT fqn, min(content) FROM spice_object WHERE fqn = 'qstRewardsInfoPrototype'")
-            .map_err(|e| failed(&e))?;
+    let rewards = units(&format!(
+        "SELECT fqn, min(content) FROM spice_object WHERE fqn = '{REWARDS}'"
+    ))
+    .map_err(|e| failed(&e))?;
+    // The reward map's entries with facts and those that failed, when the build holds the map.
+    let mut reward_record: Option<(usize, usize)> = None;
     for (_, content) in &rewards {
         let bytes = store.get(content).map_err(|e| failed(&e))?;
-        let one = kessel_decode::mission_rewards(&bytes).map_err(|e| failed(&e))?;
+        let one = rewards_of(&bytes);
         count(one.undecoded);
+        let (with, gone) = reward_record.get_or_insert((0, 0));
+        *with += one.facts.len();
+        *gone += one.failed.len();
         gathered.extend(one.facts);
     }
     let cnvs =
@@ -135,13 +144,24 @@ pub(crate) fn missions(
         fact(mission, "conversations", &conversations(named));
         fact(mission, "rewards", &resolve.rewards(named));
     }
+    let mut checks = record(build, undecoded, things.len(), decoded.failed.len());
+    if let Some((with, gone)) = reward_record {
+        checks.push(decode_errors(build, REWARDS_KIND, with, gone));
+    }
     Ok(gives([
         ("spice_named_fact", Value::Array(facts)),
-        (
-            "spice_check",
-            Value::Array(record(build, undecoded, things.len(), decoded.failed.len())),
-        ),
+        ("spice_check", Value::Array(checks)),
     ]))
+}
+
+/// What `mission_rewards` gives the singleton qstRewardsInfoPrototype's `bytes`; a map not in
+/// live 8.0's layout gives no reward branch and is one failure of the singleton, never a failed
+/// step.
+fn rewards_of(bytes: &[u8]) -> Decoded {
+    kessel_decode::mission_rewards(bytes).unwrap_or_else(|e| Decoded {
+        failed: vec![(REWARDS.to_owned(), e.to_string())],
+        ..Decoded::default()
+    })
 }
 
 /// The load's record of `build`'s missions: an `undecoded_field` row per kind and field no fact
@@ -153,28 +173,19 @@ fn record(
     with_facts: usize,
     gone: usize,
 ) -> Vec<Value> {
-    let check = |check: &str, subject: String, counts: [Option<usize>; 3]| {
-        row([
-            ("build", json!(build)),
-            ("check", json!(check)),
-            ("subject", json!(subject)),
-            ("expected", json!(counts[0])),
-            ("found", json!(counts[1])),
-            ("missing", json!(counts[2])),
-        ])
-    };
     let mut checks: Vec<Value> = undecoded
         .into_iter()
         .map(|((kind, field), objects)| {
             let subject = format!("{kind} {field:016x}");
-            check("undecoded_field", subject, [None, Some(objects), None])
+            check(
+                build,
+                "undecoded_field",
+                &subject,
+                [None, Some(objects), None],
+            )
         })
         .collect();
-    checks.push(check(
-        "decode_errors",
-        KIND.to_owned(),
-        [Some(with_facts + gone), Some(with_facts), Some(gone)],
-    ));
+    checks.push(decode_errors(build, KIND, with_facts, gone));
     checks
 }
 
@@ -219,17 +230,7 @@ impl Resolve {
             guids.extend(guid_bits(&f.thing));
             ids(&f.value, None, &mut guids, &mut items);
         }
-        let mut fqns = HashMap::new();
-        {
-            let mut objects = conn.prepare(&format!(
-                "SELECT o.guid, o.fqn FROM spice_object o JOIN json_each(?2) j ON o.guid = j.value \
-                 WHERE o.content IN {UNITS} AND o.fqn IS NOT NULL ORDER BY o.fqn"
-            ))?;
-            let mut rows = objects.query(rusqlite::params![build, json!(guids).to_string()])?;
-            while let Some(r) = rows.next()? {
-                fqns.entry(r.get(0)?).or_insert(r.get(1)?);
-            }
-        }
+        let fqns = fqns(conn, build, &guids)?;
         let mut texts = HashMap::new();
         let quest = Strings::new(conn, build, "str.qst")?;
         for f in facts {
@@ -390,42 +391,6 @@ impl Resolve {
     }
 }
 
-/// A build's en-us string tables of one name, read by string id.
-struct Strings<'c> {
-    tables: Vec<String>,
-    conn: &'c Connection,
-}
-
-impl<'c> Strings<'c> {
-    fn new(conn: &'c Connection, build: &str, name: &str) -> rusqlite::Result<Self> {
-        let tables = conn
-            .prepare(&format!(
-                "SELECT content FROM spice_stb WHERE table_name = ?2 AND locale = 'en-us' \
-                 AND content IN {UNITS} ORDER BY content"
-            ))?
-            .query_map(rusqlite::params![build, name], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(Self { tables, conn })
-    }
-
-    /// The en-us text of string id `id` (id2 its high 32 bits, id1 its low 32 bits).
-    fn text(&self, id: i64) -> rusqlite::Result<Option<String>> {
-        let (id1, id2) = (id & 0xFFFF_FFFF, (id >> 32) & 0xFFFF_FFFF);
-        let mut text = self.conn.prepare_cached(
-            "SELECT text FROM spice_string WHERE content = ?1 AND id1 = ?2 AND id2 = ?3 AND kind = ?4",
-        )?;
-        for table in &self.tables {
-            let found: Option<String> = text
-                .query_row(rusqlite::params![table, id1, id2, TEXT], |r| r.get(0))
-                .optional()?;
-            if found.is_some() {
-                return Ok(found);
-            }
-        }
-        Ok(None)
-    }
-}
-
 /// The text ids of a `branches` value's tasks.
 fn texts_of(value: &Value, out: &mut Vec<i64>) {
     match value {
@@ -460,15 +425,17 @@ fn ids(value: &Value, key: Option<&str>, guids: &mut BTreeSet<i64>, items: &mut 
     }
 }
 
-/// The bits of a GUID given as 16 upper-case hexadecimal digits.
-fn guid_bits(text: &str) -> Option<i64> {
-    (text.len() == 16)
-        .then(|| u64::from_str_radix(text, 16).ok())
-        .flatten()
-        .map(u64::cast_signed)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// The record of an id the build cannot resolve.
-fn not_in_build(raw: &Value) -> Value {
-    json!({ "not_in_build": raw })
+    #[test]
+    fn a_reward_map_not_in_live_8_0_s_layout_is_one_failure_of_the_singleton() {
+        // A live 8.0 singleton that holds no reward map at 400003d443ff41e0.
+        let singleton = include_bytes!("../../kessel-decode/tests/fixtures/qstErasPrototype.obj");
+        let decoded = rewards_of(singleton);
+        assert_eq!(decoded.facts, []);
+        assert_eq!(decoded.failed.len(), 1);
+        assert_eq!(decoded.failed[0].0, REWARDS);
+    }
 }

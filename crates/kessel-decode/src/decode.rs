@@ -132,6 +132,14 @@ impl Held {
     }
 }
 
+/// The integer a fact holds, if it holds one.
+pub(crate) fn integer(held: &Held) -> Option<i64> {
+    match held {
+        Held::Value(scalar) => scalar.int,
+        Held::Child(_) => None,
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Fact {
     pub(crate) slot: u64,

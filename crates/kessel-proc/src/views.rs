@@ -5,13 +5,13 @@
 //! It opens the file with a connection of its own, creates its tables when they are missing, and
 //! computes every row of the build from the build's `spice_named_fact` rows: `eras`, one row per
 //! era spec, `era_mission`, one row per mission at each position of an era, with its rank, and
-//! `missions`, one row per mission, its era positions arranged from the era facts. An absent fact
-//! is NULL, and an id the build could not resolve is the text `not in the build: <raw value>`. A
-//! mission's nested parts are JSON text, each object's keys in the order FR-KESSEL-072's design
-//! gives them, an absent list `[]` and an absent role list or requirement part empty. Each
-//! row carries in `changed_in` the build its content last changed in: a row whose content equals
-//! its content in the line's previous build keeps the file's `changed_in` when the file holds it
-//! with that same content, and otherwise takes the oldest of the line's builds back from this one
+//! `missions`, one row per mission (a thing keyed `qst.`), its era positions arranged from the era
+//! facts. An absent fact is NULL, and an id the build could not resolve is the text `not in the
+//! build: <raw value>`. A mission's nested parts are JSON text, each object's keys in the order
+//! FR-KESSEL-072's design gives them, an absent list `[]` and an absent role list or requirement
+//! part empty. Each row carries in `changed_in` the build its content last changed in: a row
+//! whose content equals its content in the line's previous build keeps the file's `changed_in`
+//! when the file holds it with that same content, and otherwise takes the oldest of the line's builds back from this one
 //! that all give it that content; a new or changed row takes this build. A fact whose value is not
 //! JSON fails the step, naming the build, the thing and the fact. In one transaction the step inserts the rows
 //! the file lacks, updates those whose columns differ and deletes those the build no longer
@@ -396,7 +396,7 @@ fn rows(conn: &Connection, build: &str) -> Result<[Rows; 3], String> {
     }
     let mut mission_rows = Rows::new();
     for (mission, facts) in &missions {
-        if !facts.contains_key("kind") {
+        if !mission.starts_with("qst.") {
             continue;
         }
         let mut row = vec![Cell::Null; MISSIONS.columns.len()];

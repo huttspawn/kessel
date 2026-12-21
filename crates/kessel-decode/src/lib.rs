@@ -292,6 +292,11 @@ fn number(b: &[u8], at: usize, what: &'static str) -> Result<(i64, usize), Error
     Ok((value.cast_signed(), at + 1 + usize::from(len)))
 }
 
+/// A GUID as 16 upper-case hexadecimal digits, as the domain decoders give one.
+fn guid(int: i64) -> Value {
+    serde_json::json!(format!("{:016X}", int.cast_unsigned()))
+}
+
 /// A row: its columns and their values.
 fn row<const N: usize>(columns: [(&str, Value); N]) -> Value {
     Value::Object(
