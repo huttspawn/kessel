@@ -1,0 +1,192 @@
+source_kind	target_kind	field_id	name	citation
+spn	npc	4000000a731cd8ba	the GUID of the template the spawner entry's FQN field (b78d6eec) names	oracle docs/fields/registry.jsonl:965
+spn	npc	40000049b78d6eec	a spawner entry	RESEARCH 01a1c429-4668 claim 80
+abl	abl	4000000a1d6b4918	ablEffectIDs	RESEARCH 01a1c424-76e3 claim 4
+abl	abl	4000000a1d6b491c	effAbilitySpec	RESEARCH 01a1c27b-2797 claim 2
+itm	itmEnhancementInfoPrototype	400000164512e6c1	itmEnhancementSlots	FR-KESSEL-074: "its modification slots, each with its enhancement type's name and the modification it holds by default, a position holding 0 being no slot (D claim 52; findings-items 400000164512e6c1)"
+enc	spn	40000003d9a52ab9	spnEncounterSpawnerIdsToFqns	RESEARCH 01a1c429-4668 claim 79
+cnv	npc	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+lgcAchievementEventsPrototype	ach	4000004055f64de0	lgcAchievementEventsPrototype map	RESEARCH 01a1c424-0a57 claim 17
+npc	achRewardsTable_Prototype	400000098a308cf7	NPC creature-type tag set	oracle docs/fields/registry.jsonl:849
+ach	npc	4000004c8ce6ac37	achEvents	RESEARCH 01a1c424-0a57 claim 10
+area	spn	2e067ff975317beb	map:thing	RESEARCH 01a1c429-4668 claim 111
+cnv	npc	4000000bada8873c	cnvSpeaker	RESEARCH 01a1c41f-a441 claim 14
+spn	plc	4000000a731cd8ba	the GUID of the template the spawner entry's FQN field (b78d6eec) names	oracle docs/fields/registry.jsonl:965
+spn	plc	40000049b78d6eec	a spawner entry	RESEARCH 01a1c429-4668 claim 80
+apn	abl	40000009f4787f5b	ablPackageAbilitiesList	RESEARCH 01a1c424-76e3 claim 61
+apn	abl	40000009f4787f5f	ablAbilityDataSpec	RESEARCH 01a1c424-76e3 claim 61
+cnv	npc	4000000bada8873f	cnvListener	RESEARCH 01a1c41f-a441 claim 14
+cnv	stg	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+notes	mpn	a6968698c82cda6d	map:mpnTemplateFQN	RESEARCH 01a1c429-4668 claim 48
+abl	tagTablePrototype	40000004e251d1d7	effFunctionTags	RESEARCH 01a1c424-76e3 claim 29
+qst	spn	4000000a731cd8be	a quest step's spawner switches	RESEARCH 01a1c384-0c5b claim 2 (its entries 5b20eaaa and 3aef5105; oracle docs/fields/registry.jsonl:966 and the 5b20eaaa and 3aef5105 rows place them in this map)
+qst	npc	400000423de42f90	qstTaskInteractionObjects	FR-KESSEL-073: "task_targets: one row per target of each mission task, keyed by the mission's FQN, the positions of the task's branch, step and task, and the target's FQN, where a task's targets are its qstTaskInteractionObjects (field 3de42f90; RESEARCH 01a1c425-64ee-7092-b5d2-a3ce7e3867ae claim 14), as the oracle decoder reads them"
+qst	npc	400000496ef4d6a0	qstTaskObjects	RESEARCH 01a1c425-64ee claim 14 (and claim 41)
+achCategoriesTable_Prototype	ach	4000004110ac85a0	achAchievementId	FR-KESSEL-076: "and its members, the achievements its member list holds (4000004110ac85a3, each member by achAchievementId), in the order listed (C)"
+cnv	qst	40000034b21f4106	cnvActionQuest	RESEARCH 01a1c41f-a441 claim 44
+lgcAchievementEventsPrototype	npc	4000004055f64de0	lgcAchievementEventsPrototype map	RESEARCH 01a1c424-0a57 claim 17
+cnv	qst	400000416428709a	cnvNodeQuestHookIds	RESEARCH 01a1c425-64ee claim 60
+npc	apn	4000004ec802b2a8	npcAbilityPackages	RESEARCH 01a1c422-30e6 claim 5
+qst	spn	400000423de42f90	qstTaskInteractionObjects	FR-KESSEL-073: "task_targets: one row per target of each mission task, keyed by the mission's FQN, the positions of the task's branch, step and task, and the target's FQN, where a task's targets are its qstTaskInteractionObjects (field 3de42f90; RESEARCH 01a1c425-64ee-7092-b5d2-a3ce7e3867ae claim 14), as the oracle decoder reads them"
+area	enc	2e067ff975317beb	map:thing	RESEARCH 01a1c429-4668 claim 111
+qst	mpn	40000004bce1f1c6	qstTaskMapNoteList	RESEARCH 01a1c429-46bd claim 85
+qst	plc	400000423de42f90	qstTaskInteractionObjects	FR-KESSEL-073: "task_targets: one row per target of each mission task, keyed by the mission's FQN, the positions of the task's branch, step and task, and the target's FQN, where a task's targets are its qstTaskInteractionObjects (field 3de42f90; RESEARCH 01a1c425-64ee-7092-b5d2-a3ce7e3867ae claim 14), as the oracle decoder reads them"
+cnv	npc	40000001e5346faf	hydValue	RESEARCH 01a1c429-4668 claim 89
+hyd	cnv	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+qst	qst	40000034bc126755	qstReqExpression	RESEARCH 01a1c425-64ee claim 19
+ach	achRewardsTable_Prototype	4000004bdeaaa365	achRewards	RESEARCH 01a1c424-0a57 claim 22
+npc	cnv	4000000024c97989	cnvConversationName	RESEARCH 01a1c422-30e6 claim 53
+npc	cnv	400003d2f6bc02c2	cnvConversationId	RESEARCH 01a1c422-30e6 claim 5
+qst	gldFlagshipPrototype	4000001ce4557d03	mapLinkAreaId	RESEARCH 01a1c429-46bd claim 80
+hyd	cnv	40000001e5346faf	hydValue	RESEARCH 01a1c429-4668 claim 89
+qst	lgcAchievementEventsPrototype	40000044372ac59e	qstCategoryTagFQNs	RESEARCH 01a1c425-64ee claim 22
+cnqConquestInfoPrototype	ach	400000438f33cf59	cnqConquestInfoAchievementMap	RESEARCH 01a1c424-0abe claim 6
+cnv	qst	40000034c45852d2	cnvNodeQuestProgress	RESEARCH 01a1c41f-a441 claim 43
+itm	ipp	40000002c7c48e76	itmIcon	RESEARCH 01a1c425-dce7 claim 13
+cnv	qst	40000034c45852d0	cnvNodeQuestGrants	RESEARCH 01a1c41f-a441 claim 43
+hyd	qst	400000438bc81b82	hydOptionIdValues	RESEARCH 01a1c429-4668 claim 96
+plc	abl	4000000a1d6b4924	plcAbilitySpecOnUse	FR-KESSEL-073: "a placeable's use is the cast of the ability its plcAbilitySpecOnUse names (claim 94), one row per placeable, beside the ability's own row when the cast's id is also the ability's log id"
+abl	abl	40000004e251d1d5	effIntParams	RESEARCH 01a1c424-76e3 claim 29
+plc	hyd	4000000a4fa14a25	a placeable's Hydra script, holding its On Use handler	RESEARCH 01a1c429-4668 claim 67
+ach	qst	4000004c8ce6ac37	achEvents	RESEARCH 01a1c424-0a57 claim 10
+hyd	abl	40000001e5346faf	hydValue	RESEARCH 01a1c429-4668 claim 89
+cnv	qst	40000034c45852d1	cnvNodeQuestEnds	RESEARCH 01a1c41f-a441 claim 43
+abl	epp	40000004e251d1d4	effStringParams	RESEARCH 01a1c424-76e3 claim 29
+qstRewardsInfoPrototype	qst	400003d443ff41e0	live 8.0's reward map	FR-KESSEL-072: "Its rewards come from live 8.0's reward map, which moved from the field claim 37 names: qstRewardsInfoPrototype field 400003d443ff41e0 lists, under each branch of a quest, one to seven sets of qstRewardsSetMap 40000046499053b2 (toy 01a28d77-27f7-7690-bd68-22a0445ba053)."
+area	hyd	00000000d84fb395	room property d84fb395 of a trigger volume	RESEARCH 01a1c429-46bd claim 41
+itm	cbtWeaponPerLevelPrototype	4000002786306130	cbtWeaponSpec	RESEARCH 01a1c425-dce7 claim 29
+dyn	hyd	4000000a4fa14a22	a Dynamic's attached Hydra script, whose handlers its state transitions request	RESEARCH 01a1c429-4668 claim 70
+hyd	npc	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+qstErasPrototype	qst	400003d334787442	qstEraQuestOrder	FR-KESSEL-072: "era_mission: one row per mission at each position of an era, keyed by the era's row name, the position qstEraQuestOrder stores, which counts from 1, and the mission's FQN, giving the mission's rank among its position's missions, counting from 1"
+qst	plc	400000496ef4d6a0	qstTaskObjects	RESEARCH 01a1c425-64ee claim 14 (and claim 41)
+qst	hyd	4000000a4fa14a1f	a quest hook's Hydra script, fired with the event named in cdeb4375	RESEARCH 01a1c429-46bd claim 111
+apn	abl	400003d2416ac702	on an NPC ability package (apn)	RESEARCH 01a1c424-76e3 claim 66
+cnv	plc	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+hyd	plc	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+itm	itm	4000002f55809161	itmEnhancementDefaults	RESEARCH 01a1c30d-73cd claim 8
+ach	ach	4000004c8ce6ac37	achEvents	RESEARCH 01a1c424-0a57 claim 10
+hyd	spn	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+cnv	chrCompanionInfo_Prototype	4000001ced10e6a0	hydToolbox	RESEARCH 01a1c429-4668 claim 90
+lgcAchievementEventsPrototype	qst	4000004055f64de0	lgcAchievementEventsPrototype map	RESEARCH 01a1c424-0a57 claim 17
+abl	hyd	40000004e251d1d4	effStringParams	RESEARCH 01a1c424-76e3 claim 29
+hyd	abl	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+hyd	dyn	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+qst	cbtArmorPerLevel	4000000b8c27905a	qstRewardsCredits	RESEARCH 01a1c425-64ee claim 34
+class	apn	4000000a1d72ea3a	an NPC class's ability package (apn), which adds to the NPC's own packages	RESEARCH 01a1c424-76e3 claim 66
+spn	cdxCategoryTotalsPrototype	4000004d7d04f6cb	the faction a spawn chance entry applies to, hashed EMPIRE or REPUBLIC	oracle docs/fields/registry.jsonl:3382
+hyd	qst	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+qst	enc	4000000a731cd8be	a quest step's spawner switches	RESEARCH 01a1c384-0c5b claim 2 (its entries 5b20eaaa and 3aef5105; oracle docs/fields/registry.jsonl:966 and the 5b20eaaa and 3aef5105 rows place them in this map)
+cnv	cnvReactionsDataPrototype	400000426c54c422	cnvReactionType	oracle docs/fields/registry.jsonl:2335
+lgcVentures_Prototype	ach	400000455d2604c6	lgcVentureAchievementGroupAchievements	RESEARCH 01a1c424-0a57 claim 8
+cnv	plc	4000000bada8873c	cnvSpeaker	RESEARCH 01a1c41f-a441 claim 14
+hyd	enc	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+mpn	gldFlagshipPrototype	4000001ce4557d03	mapLinkAreaId	RESEARCH 01a1c429-46bd claim 80
+qst	qst	400000307860fc07	a bonus entry in a parent quest's task list (40000004dc01e9d4)	RESEARCH 01a1c425-64ee claim 41
+qst	qstrewardsconvocreditsData	4000000b8c27905a	qstRewardsCredits	RESEARCH 01a1c425-64ee claim 34
+spn	hyd	4000000a4fa14a23	a spawner entry's Hydra script, the script the spawner runs for the entity it places	RESEARCH 01a1c429-46bd claim 111
+itm	abl	4000000a2d7b8779	itmUsageAbility	RESEARCH 01a1c425-dce7 claim 7
+npc	hyd	4000000a4fa14a24	an NPC's Hydra script	RESEARCH 01a1c429-46bd claim 111
+cnv	plc	4000000bada8873f	cnvListener	RESEARCH 01a1c41f-a441 claim 14
+cnv	chrCompanionInfo_Prototype	4000001ced10e6a4	hydObject	RESEARCH 01a1c429-4668 claim 91
+lgcVentures_Prototype	ach	400000455eb2bf40	lgcVentureAchievementIdToVentureDataMap	RESEARCH 01a1c424-0abe claim 8
+cnv	qstHuntingRadiusProto	4000000b8c279053	cnvRewardForceAmount	RESEARCH 01a1c272-3c4b claim 1
+qst	enc	400000423de42f90	qstTaskInteractionObjects	FR-KESSEL-073: "task_targets: one row per target of each mission task, keyed by the mission's FQN, the positions of the task's branch, step and task, and the target's FQN, where a task's targets are its qstTaskInteractionObjects (field 3de42f90; RESEARCH 01a1c425-64ee-7092-b5d2-a3ce7e3867ae claim 14), as the oracle decoder reads them"
+qst	enc	400000496ef4d6a0	qstTaskObjects	RESEARCH 01a1c425-64ee claim 14 (and claim 41)
+cnv	cnv	400000047332dbd7	cnvAlienVOConvoFQN	RESEARCH 01a1c41f-a441 claim 17
+ach	lgcAchievementEventsPrototype	4000004c8ce6ac37	achEvents	RESEARCH 01a1c424-0a57 claim 10
+cnqConquestInfoPrototype	cnqConquestInfoPrototype	400000438fbb75c1	cnqConquestInfoId	RESEARCH 01a1c424-0abe claim 3
+cnqConquestInfoPrototype	cnqConquestInfoPrototype	4000004f295b3318	cnqConquestInfoMap	RESEARCH 01a1c424-0abe claim 3
+hyd	cdx	40000001e5346faf	hydValue	RESEARCH 01a1c429-4668 claim 89
+qst	qst	400000423de42f90	qstTaskInteractionObjects	FR-KESSEL-073: "task_targets: one row per target of each mission task, keyed by the mission's FQN, the positions of the task's branch, step and task, and the target's FQN, where a task's targets are its qstTaskInteractionObjects (field 3de42f90; RESEARCH 01a1c425-64ee-7092-b5d2-a3ce7e3867ae claim 14), as the oracle decoder reads them"
+qst	qst	400000496ef4d6a0	qstTaskObjects	RESEARCH 01a1c425-64ee claim 14 (and claim 41)
+qstRewardsInfoPrototype	itm	40000010d9f35ee6	qstRewardsInfoItemId	RESEARCH 01a1c425-64ee claim 32
+qstRewardsInfoPrototype	class	40000010d9f35ee9	qstRewardsInfoItemClassesRequired	RESEARCH 01a1c425-64ee claim 32
+abl	epp	40000000968adca4	ablAppearanceSpec	RESEARCH 01a1c424-76e3 claim 14
+cnv	nco	400000426c54c421	cnvReactionNpcId	oracle docs/fields/registry.jsonl:2334
+itm	itmSetBonusesPrototype	4000000a2d7b8780	itmEquipSetBonus	RESEARCH 01a1c425-dce7 claim 49
+hyd	chrCompanionInfo_Prototype	4000001ced10e6a0	hydToolbox	RESEARCH 01a1c429-4668 claim 90
+colCollectionItemsPrototype	itm	4000004ca2180abd	colItemAssociatedItemIds	RESEARCH 01a1c425-dce7 claim 61
+dec	itm	4000004d7671280b	decItemId	RESEARCH 01a1c425-dce7 claim 62
+qst	cdx	40000029e45961b0	qstMissionIcon	RESEARCH 01a1c425-64ee claim 23
+ach	gldFlagshipPrototype	4000004bb8dc9946	an achievement's condition references	RESEARCH 01a1c424-0a57 claim 128
+achCategoriesTable_Prototype	cdx	4000004100b5c2b1	achCategoriesTableRowBackgroundImage	FR-KESSEL-076: "its icon (4000004100b5c2b0) and background image (4000004100b5c2b1)"
+itm	dec	4000010bdc16d5e3	itmTeachesValue	RESEARCH 01a1c425-dce7 claim 64
+achCategoriesTable_Prototype	achCategoriesTable_Prototype	4000004100b5c2b5	achCategoriesTableRowMap	FR-KESSEL-076: "achievement_categories: one row per row of achCategoriesTable_Prototype (its row map, field 4000004100b5c2b5), keyed by its row name (FR-KESSEL-071)"
+achCategoriesTable_Prototype	achCategoriesTable_Prototype	4000004100b5c2b7	achCategoriesTableRowChildren	FR-KESSEL-076: "its parent, the row that lists it among its children (4000004100b5c2b7), which agrees with its parent id (4000004105e28750) wherever it holds one"
+itm	itmSourceProto	4000004d9ef1a7fa	itmSourceList	RESEARCH 01a1c425-dce7 claim 57
+tax	pth	40000003b981a0b1	a taxi route's path (a pth object)	RESEARCH 01a1c429-4668 claim 101
+tax	tax	40000003b981a0af	taxRouteDestination	RESEARCH 01a1c429-4668 claim 101
+hyd	pth	40000001e5346faf	hydValue	RESEARCH 01a1c429-4668 claim 89
+plc	cnv	40000000f0827b5d	plcConvo	RESEARCH 01a1c429-4668 claim 67
+qst	qstrewardscreditsData	4000000b8c27905a	qstRewardsCredits	RESEARCH 01a1c425-64ee claim 34
+hyd	tax	40000001e5346faf	hydValue	RESEARCH 01a1c429-4668 claim 89
+itm	abl	4000000a2d7b8786	itmEquipAbility	RESEARCH 01a1c425-dce7 claim 7
+npc	colCollectionItemsPrototype	400000098a308cf7	NPC creature-type tag set	oracle docs/fields/registry.jsonl:849
+cnv	cbtArmorPerLevel	4000000b8c279053	cnvRewardForceAmount	RESEARCH 01a1c272-3c4b claim 1
+lgcAchievementEventsPrototype	lgcAchievementEventsPrototype	4000004055f64de0	lgcAchievementEventsPrototype map	RESEARCH 01a1c424-0a57 claim 17
+mpn	mapAreasDataProto	4000001ce4557d03	mapLinkAreaId	RESEARCH 01a1c429-46bd claim 80
+wevEventInfoPrototype_client	qst	400000456f568b11	wevGalaxyMapInfoQuestId	RESEARCH 01a1c425-64ee claim 44
+ach	cdx	4000004c8ce6ac37	achEvents	RESEARCH 01a1c424-0a57 claim 10
+achRewardsTable_Prototype	achRewardsTable_Prototype	400000410f72cd27	achRewardsTableRowMap	oracle kessel/src/db/title.rs:32 (REWARD_TABLE)
+achRewardsTable_Prototype	itm	400000410f72cd22	achRewardsItemRowSpec	RESEARCH 01a1c424-0a57 claim 22
+hyd	ach	40000001e5346faf	hydValue	RESEARCH 01a1c429-4668 claim 89
+hyd	epp	40000001e5346faf	hydValue	RESEARCH 01a1c429-4668 claim 89
+hyd	qst	40000001e5346faf	hydValue	RESEARCH 01a1c429-4668 claim 89
+lgcAchievementEventsPrototype	cdx	4000004055f64de0	lgcAchievementEventsPrototype map	RESEARCH 01a1c424-0a57 claim 17
+abl	npc	40000004e251d1d4	effStringParams	RESEARCH 01a1c424-76e3 claim 29
+apc	abl	40000009f4787f5b	ablPackageAbilitiesList	RESEARCH 01a1c424-76e3 claim 61
+apc	abl	40000009f4787f5f	ablAbilityDataSpec	RESEARCH 01a1c424-76e3 claim 61
+hyd	cnd	40000001e5346faf	hydValue	RESEARCH 01a1c429-4668 claim 89
+hyd	cnd	40000002a9189c1a	hydConditionArguments	RESEARCH 01a1c429-4668 claim 89
+npc	tax	40000003de992c09	taxTerminalSpec	RESEARCH 01a1c422-30e6 claim 77
+qst	mpn	400000044b406b20	a quest step's checkpoint map note (an mpn FQN)	RESEARCH 01a1c425-64ee claim 14
+tax	cdxCategoryTotalsPrototype	400000097ab2caa6	taxFaction	RESEARCH 01a1c422-30e6 claim 77
+abl	tagTablePrototype	4000004c65bd7ee0	tag exclusions on an effect trigger	oracle docs/fields/registry.jsonl:3058
+abl	timerDatatable	40000004e251d1d5	effIntParams	RESEARCH 01a1c424-76e3 claim 29
+cnv	cnd	400000426584d6d0	cnvConditional	RESEARCH 01a1c41f-a441 claim 33
+cnv	decSubCategoriesTable	4000000b8c279053	cnvRewardForceAmount	RESEARCH 01a1c272-3c4b claim 1
+cnv	dyn	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+hyd	chrCompanionInfo_Prototype	4000001ced10e6a4	hydObject	RESEARCH 01a1c429-4668 claim 91
+itm	itmEnhancementInfoPrototype	4000000f734860f1	itmEnhancementType	RESEARCH 01a1c425-dce7 claim 52
+plc	cdx	4000000a2d7b8797	plcCodexSpec	RESEARCH 01a1c429-4668 claim 67
+qst	hyd	40000045816cd2a0	a Dynamic Encounter quest's trigger volume, a hyd trig_* script	RESEARCH 01a1c425-64ee claim 45
+tax	spnVehicleProtoData	4000001cc29b7480	a taxi route's or terminal's vehicle	RESEARCH 01a1c429-4668 claim 101
+abl	apc	40000004e251d1d5	effIntParams	RESEARCH 01a1c424-76e3 claim 29
+abl	dis	4000004ddc9f9a89	effIdLookupListParams	RESEARCH 01a1c424-76e3 claim 29
+apc	abl	400003d2416ac702	on a player ability package	RESEARCH 01a1c424-76e3 claim 61
+cnv	epp	40000001e5346faf	hydValue	RESEARCH 01a1c429-4668 claim 89
+mpn	cnd	400000439b7e5300	mpnVisibilityCondition	RESEARCH 01a1c425-64ee claim 71
+qst	qstrewardsconvocreditsData	4000000b8c279059	a quest branch's credit reward tier, a key into qstrewardscreditsData	oracle docs/fields/registry.jsonl:1046
+sysAreaInfoTablePrototype	chrFactionPackagesPrototype	4000004631d1aee0	on an open-world area (sysAreaInfo), the NPC factions present	RESEARCH 01a1c429-4668 claim 8
+cnd	ach	4000004e6364561e	cndAchievementId	RESEARCH 01a1c26d-3f4a claim 1
+cnd	qst	400003d2e9ae7d13	cndConditionalId	RESEARCH 01a1c26d-3f4a claim 1
+lgcVentures_Prototype	lgcVentures_Prototype	400000455cf70581	lgcVenturesId	RESEARCH 01a1c424-0a57 claim 8
+lgcVentures_Prototype	lgcVentures_Prototype	400000455eb2bf40	lgcVentureAchievementIdToVentureDataMap	RESEARCH 01a1c424-0abe claim 8
+phs	hyd	4000000a4e63e81d	phsConditionalHydraScript	RESEARCH 01a1c429-4668 claim 56
+qst	mapAreasDataProto	4000001ce4557d03	mapLinkAreaId	RESEARCH 01a1c429-46bd claim 80
+qstErasPrototype	qstErasPrototype	400000459584dda1	qstErasOrderMap	RESEARCH 01a1c425-64ee claim 56
+qstErasPrototype	qstErasPrototype	400000459584dda3	qstErasMap	FR-KESSEL-072: "eras: one row per era spec of qstErasMap (claim 56), keyed by its row name (FR-KESSEL-071), giving its name, its order (claims 56 and 57), its visibility condition and its requirement condition where it has them, each by FQN, and its codex recaps, overview, in progress and completed (claim 56)."
+qstRewardsInfoPrototype	qstRewardsInfoPrototype	40000046499053b2	qstRewardsSetMap	FR-KESSEL-072: "qstRewardsInfoPrototype field 400003d443ff41e0 lists, under each branch of a quest, one to seven sets of qstRewardsSetMap 40000046499053b2 (toy 01a28d77-27f7-7690-bd68-22a0445ba053)."
+abl	abl	40000004e251d1d7	effFunctionTags	RESEARCH 01a1c424-76e3 claim 29
+abl	cnd	40000004e251d1d5	effIntParams	RESEARCH 01a1c424-76e3 claim 29
+abl	cnd	40000043fc4b5c50	ablNameDescConditionalIds	RESEARCH 01a1c424-76e3 claim 106
+abl	cnd	40000043fc4b5c51	ablNameConditionalIds	RESEARCH 01a1c424-76e3 claim 106
+abl	cnd	40000043fc4b5c52	ablDescriptionConditionalIds	RESEARCH 01a1c424-76e3 claim 106
+ach	abl	4000004bb8dc9947	in a has-effect task condition, the ability (key 4) whose effect it needs	RESEARCH 01a1c424-0a57 claim 12
+ach	cnd	40000043c3d0e520	achPrerequisiteConditional	RESEARCH 01a1c424-0a57 claim 128
+ach	cnd	4000004f2af88f68	achDiscoveryConditional	RESEARCH 01a1c424-0a57 claim 21
+ach	gldFlagshipPrototype	4000004c8ce6ac37	achEvents	RESEARCH 01a1c424-0a57 claim 10
+class	apc	4000000a1d72ea3a	an NPC class's ability package (apn), which adds to the NPC's own packages	RESEARCH 01a1c424-76e3 claim 66
+colCollectionItemsPrototype	colCollectionItemsPrototype	400000410344aaf8	colMtxItemIdToCollectionItem	RESEARCH 01a1c424-0a57 claim 32
+decSubCategoriesTable	decCategoriesTable	4000004d8da19698	a decoration subcategory row's category, the key it is listed under in e56994ec	RESEARCH 01a1c424-0abe claim 10
+hyd	cbtArmorPerLevel	4000001ced10e6a0	hydToolbox	RESEARCH 01a1c429-4668 claim 90
+hyd	cbtArmorPerLevel	4000001ced10e6a4	hydObject	RESEARCH 01a1c429-4668 claim 91
+hyd	itm	40000001e5346faf	hydValue	RESEARCH 01a1c429-4668 claim 89
+hyd	mpn	40000002080ce2d2	hydFQN	RESEARCH 01a1c429-4668 claim 90
+lgcAchievementEventsPrototype	gldFlagshipPrototype	4000004055f64de0	lgcAchievementEventsPrototype map	RESEARCH 01a1c424-0a57 claim 17
+mtxStorefrontInfoPrototype	colCollectionItemsPrototype	40000040a4195b23	mtxStorefrontItems	RESEARCH 01a1c424-0abe claim 9
+phs	mapAreasDataProto	4000000424ed04cd	phsImplicitlyPhasedAreaID	RESEARCH 01a1c425-64ee claim 4
+qstRewardsInfoPrototype	qstRewardsInfoPrototype	400003d443ff41e0	live 8.0's reward map	FR-KESSEL-072: "Its rewards come from live 8.0's reward map, which moved from the field claim 37 names: qstRewardsInfoPrototype field 400003d443ff41e0 lists, under each branch of a quest, one to seven sets of qstRewardsSetMap 40000046499053b2 (toy 01a28d77-27f7-7690-bd68-22a0445ba053)."
+sysAreaInfoTablePrototype	cdxCategoryTotalsPrototype	4000004631d1aee0	on an open-world area (sysAreaInfo), the NPC factions present	RESEARCH 01a1c429-4668 claim 8
+sysAreaInfoTablePrototype	gldFlagshipPrototype	4000004d9d6eff98	the area's area id (sysAreaInfoTablePrototype)	oracle docs/fields/registry.jsonl:3397
+wevEventInfoPrototype_client	gldFlagshipPrototype	400003d31d0c0e20	a world event's area directory ids	RESEARCH 01a1c429-46bd claim 92

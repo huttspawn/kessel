@@ -16,8 +16,9 @@
 //! sha256, cuts, decodes and keeps it in one transaction. Once spice holds a `spice_file` row of
 //! the build for every read event the producer sent, [`send_check`] sends the build's check event,
 //! which runs `check`. After it, each of the build's domain events
-//! (`eras`), then `ryll` and then `views` run in the default lane, each taking `{"build"}`: the
-//! domain steps record the build's decoded facts, ryll records what changed in them, and the views
+//! (`eras`), then `graph`, `ryll` and `views` run in the default lane, each taking `{"build"}`:
+//! the domain steps record the build's decoded facts, graph records every thing's type and its
+//! references, ryll records what changed in them and the graph's nodes and edges, and the views
 //! step writes the line's views file in the folder the registry is given.
 
 mod build;
@@ -46,12 +47,14 @@ pub mod ty {
     pub const READ: u16 = 2;
     /// The build's check event, `{"build"}`, sent once the load lanes have nothing left to do.
     pub const CHECK: u16 = 5;
-    /// The build's ryll event, `{"build"}`, sent once its domain events have their 2.
+    /// The build's ryll event, `{"build"}`, sent once its graph event has its 2.
     pub const RYLL: u16 = 20;
     /// The build's views event, `{"build"}`, sent once its ryll event has its 2.
     pub const VIEWS: u16 = 21;
     /// The build's eras event, `{"build"}`, its first domain event, sent once the check has its 2.
     pub const ERAS: u16 = 30;
+    /// The build's graph event, `{"build"}`, sent once its eras event has its 2.
+    pub const GRAPH: u16 = 31;
 }
 
 /// The branch a build is loaded as.
@@ -138,13 +141,14 @@ const PROCESSORS: &[(&str, u16)] = &[
     ("read", ty::READ),
     ("check", ty::CHECK),
     ("eras", ty::ERAS),
+    ("graph", ty::GRAPH),
     ("ryll", ty::RYLL),
     ("views", ty::VIEWS),
 ];
 
 /// The app's processors, for rannoch: each kessel-proc processor registered under its name and
 /// the type of the events it runs. The read step reads the archives in `assets` and keeps units'
-/// bytes in `store`, from which the eras step reads them; each sends its rows to `rows`; every step
+/// bytes in `store`, from which the eras and graph steps read them; each sends its rows to `rows`; every step
 /// but the build event's reads the spice database at `spice`; the views step writes each line's
 /// views file in `views`.
 ///

@@ -1,5 +1,5 @@
 {
-  "version": 20261219000001,
+  "version": 20261221000001,
   "objects": [
     {
       "type": "index",
@@ -27,6 +27,16 @@
       "sql": "CREATE INDEX \"_events_wait\" ON \"_events\" (json_extract(data, '$.\"$wait\".for')) WHERE json_extract(data, '$.\"$wait\".for') IS NOT NULL"
     },
     {
+      "type": "index",
+      "name": "ryll_edge_dst",
+      "sql": "CREATE INDEX \"ryll_edge_dst\" ON \"ryll_edge\" (\"dst\")"
+    },
+    {
+      "type": "index",
+      "name": "ryll_edge_src",
+      "sql": "CREATE INDEX \"ryll_edge_src\" ON \"ryll_edge\" (\"src\")"
+    },
+    {
       "type": "table",
       "name": "_events",
       "sql": "CREATE TABLE \"_events\" (\"id\" TEXT, \"source\" TEXT, \"ty\" INTEGER NOT NULL, \"data\" TEXT NOT NULL, \"run_at\" TEXT, \"status\" INTEGER NOT NULL CHECK (status IN (-1, 0, 1, 2)), PRIMARY KEY (\"id\"))"
@@ -35,6 +45,16 @@
       "type": "table",
       "name": "ryll_change",
       "sql": "CREATE TABLE \"ryll_change\" (\"build\" TEXT NOT NULL, \"thing\" TEXT NOT NULL, \"name\" TEXT NOT NULL, \"change\" TEXT NOT NULL, \"before\" TEXT, \"after\" TEXT, \"recorded_ms\" INTEGER NOT NULL, PRIMARY KEY (\"build\", \"thing\", \"name\"))"
+    },
+    {
+      "type": "table",
+      "name": "ryll_edge",
+      "sql": "CREATE TABLE \"ryll_edge\" (\"src\" TEXT NOT NULL, \"dst\" TEXT NOT NULL, \"name\" TEXT NOT NULL, \"valid_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"src\", \"dst\", \"name\", \"valid_ms\"))"
+    },
+    {
+      "type": "table",
+      "name": "ryll_node",
+      "sql": "CREATE TABLE \"ryll_node\" (\"thing\" TEXT NOT NULL, \"type\" TEXT NOT NULL, \"valid_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"thing\", \"type\", \"valid_ms\"))"
     },
     {
       "type": "table",
