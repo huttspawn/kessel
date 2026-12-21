@@ -16,8 +16,8 @@ use crate::{gives, lookup3, row};
 const UNITS: &str = "(SELECT u.unit FROM spice_file f JOIN spice_unit_in u ON u.file = f.content WHERE f.build = ?1)";
 
 /// The units of the build that `spice_gom_type` holds records of: its client.gom; `?1` is the
-/// build. Class and enum references resolve against these, found once, so each lookup probes them
-/// and not every unit of the build.
+/// build. Enum references resolve against these, found once, so each lookup probes them and not
+/// every unit of the build.
 const GOMS: &str = "(SELECT DISTINCT gom FROM spice_gom_type WHERE gom IN \
     (SELECT u.unit FROM spice_file f JOIN spice_unit_in u ON u.file = f.content WHERE f.build = ?1))";
 
@@ -205,7 +205,7 @@ impl Check<'_> {
         Ok(())
     }
 
-    /// GUID, class and enum references in the build's trees, against what they resolve to in the
+    /// GUID, ref and enum references in the build's trees, against what they resolve to in the
     /// build. String references are not counted until a field is proven to hold one.
     fn unresolved_refs(&mut self) -> rusqlite::Result<()> {
         let trees = format!(
@@ -216,15 +216,16 @@ impl Check<'_> {
              UNION SELECT key FROM spice_fact WHERE tree IN {trees} AND key IS NOT NULL)"
         );
         // Non-correlated, so SQLite builds the build's GUIDs once: spice_object.guid has no index.
+        let guids = format!(
+            "(SELECT guid FROM spice_object WHERE content IN {UNITS} AND guid IS NOT NULL)"
+        );
         let guid = format!(
-            "SELECT count(*), coalesce(sum(v.int IN (SELECT guid FROM spice_object \
-             WHERE content IN {UNITS} AND guid IS NOT NULL)), 0) \
+            "SELECT count(*), coalesce(sum(v.int IN {guids}), 0) \
              FROM spice_value v WHERE v.value IN {held} AND v.tag = 1 \
              AND ((v.int >> 48) & 65535) = 57344"
         );
-        let class = format!(
-            "SELECT count(*), coalesce(sum(EXISTS (SELECT 1 FROM spice_gom_type t \
-             WHERE t.id = v.int AND t.gom IN {GOMS})), 0) \
+        let refs = format!(
+            "SELECT count(*), coalesce(sum(v.int IN {guids}), 0) \
              FROM spice_value v WHERE v.value IN {held} AND v.tag = 15"
         );
         let enums = format!(
@@ -235,7 +236,7 @@ impl Check<'_> {
              JOIN spice_value v ON v.value = r.value AND v.tag = 5 \
              JOIN spice_gom_type t ON t.id = r.field AND t.gom IN {GOMS} AND t.declared_tag = 5"
         );
-        for (subject, sql) in [("guid", guid), ("class", class), ("enum", enums)] {
+        for (subject, sql) in [("guid", guid), ("ref", refs), ("enum", enums)] {
             let (e, f): (i64, i64) = self
                 .conn
                 .query_row(&sql, [self.build], |r| Ok((r.get(0)?, r.get(1)?)))?;
