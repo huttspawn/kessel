@@ -15,6 +15,12 @@ use crate::{gives, lookup3, row};
 /// The units a build's files hold, for `IN` against a content column; `?1` is the build.
 const UNITS: &str = "(SELECT u.unit FROM spice_file f JOIN spice_unit_in u ON u.file = f.content WHERE f.build = ?1)";
 
+/// The units of the build that `spice_gom_type` holds records of: its client.gom; `?1` is the
+/// build. Class and enum references resolve against these, found once, so each lookup probes them
+/// and not every unit of the build.
+const GOMS: &str = "(SELECT DISTINCT gom FROM spice_gom_type WHERE gom IN \
+    (SELECT u.unit FROM spice_file f JOIN spice_unit_in u ON u.file = f.content WHERE f.build = ?1))";
+
 /// Where a listed bucket's file sits.
 const BUCKETS: &str = "/resources/systemgenerated/buckets/";
 
@@ -218,7 +224,7 @@ impl Check<'_> {
         );
         let class = format!(
             "SELECT count(*), coalesce(sum(EXISTS (SELECT 1 FROM spice_gom_type t \
-             WHERE t.id = v.int AND t.gom IN {UNITS})), 0) \
+             WHERE t.id = v.int AND t.gom IN {GOMS})), 0) \
              FROM spice_value v WHERE v.value IN {held} AND v.tag = 15"
         );
         let enums = format!(
@@ -227,7 +233,7 @@ impl Check<'_> {
              FROM (SELECT DISTINCT field, value FROM spice_fact \
                    WHERE tree IN {trees} AND value IS NOT NULL) r \
              JOIN spice_value v ON v.value = r.value AND v.tag = 5 \
-             JOIN spice_gom_type t ON t.id = r.field AND t.gom IN {UNITS} AND t.declared_tag = 5"
+             JOIN spice_gom_type t ON t.id = r.field AND t.gom IN {GOMS} AND t.declared_tag = 5"
         );
         for (subject, sql) in [("guid", guid), ("class", class), ("enum", enums)] {
             let (e, f): (i64, i64) = self

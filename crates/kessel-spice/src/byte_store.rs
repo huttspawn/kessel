@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 
 use crate::Error;
 
+/// The writes this process has begun, which number their partial files.
+static WRITES: AtomicU64 = AtomicU64::new(0);
+
 /// The byte store under one root directory, the one kessel's setting names.
 #[derive(Debug, Clone)]
 pub struct ByteStore {
@@ -56,7 +59,6 @@ impl ByteStore {
         // Written beside its final name and renamed, so a write cut short never leaves a file
         // that the store would later take for the unit's bytes. Each write has a partial file of
         // its own, so two threads putting the same bytes at once each rename a whole file.
-        static WRITES: AtomicU64 = AtomicU64::new(0);
         let n = WRITES.fetch_add(1, Ordering::Relaxed);
         let partial = path.with_extension(format!("zst.{}.{n}.partial", std::process::id()));
         fs::write(&partial, compressed).map_err(io(&partial))?;
