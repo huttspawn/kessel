@@ -56,14 +56,14 @@ type Decoder = fn(&[u8]) -> Result<Decoded, kessel_decode::Error>;
 /// The row names' prefixes: a ship's, a ship price's, a default loadout's, a slot map's, an
 /// upgrade package's, an unlock price's, an upgrade price's, a crew member's, a by-faction list's
 /// and a crew package's.
-const SHIP: &str = "scFFShipsDataPrototype#4000004cd38cb78a#";
+pub(crate) const SHIP: &str = "scFFShipsDataPrototype#4000004cd38cb78a#";
 const SHIP_PRICE: &str = "scFFShipCostPrototype#40000041953b9c75#";
 const DEFAULTS: &str = "scFFShipDefaultLoadoutsPrototype#4000004d391462d0#";
 const MASTER: &str = "MasterComponentMap#40000041a3134ff0#";
 const PACKAGE: &str = "scFFComponentUpgradePackagesPrototype#400000416c37e315#";
 const UNLOCK: &str = "scFFComponentsCostPrototype#40000041953b9c77#";
 const UPGRADE: &str = "scFFComponentUpgradesCostPrototype#40000041983fb4e0#";
-const CREW: &str = "scffCrewPrototype#4000004193325efa#";
+pub(crate) const CREW: &str = "scffCrewPrototype#4000004193325efa#";
 const BY_FACTION: &str = "scffCrewPrototype#4000004199290345#";
 const CREW_PACKAGE: &str = "scffCrewPackagesPrototype#4000004d3f98ef2a#";
 
@@ -104,7 +104,7 @@ pub(crate) fn gsf(
     read.units().map_err(|e| failed(&e))?;
     let mut resolve =
         Resolve::new(&conn, build, read.facts, &read.objects).map_err(|e| failed(&e))?;
-    let records = resolve.records();
+    let records = resolve.records().map_err(|e| failed(&e))?;
     let named: Vec<Value> = records
         .into_iter()
         .map(|(thing, name, value)| {
@@ -366,7 +366,7 @@ impl Checks {
 fn kind_of(thing: &str) -> String {
     let kind = if let Some((map, _)) = thing.rsplit_once('#') {
         map
-    } else if thing.contains("_scs.") {
+    } else if is_component(thing) {
         "components"
     } else if thing.starts_with("tal.") {
         "talents"
@@ -434,7 +434,7 @@ impl<'c> Resolve<'c> {
     }
 
     /// Every fact the step records: thing, column and value as JSON text.
-    fn records(&mut self) -> Vec<(String, String, String)> {
+    fn records(&mut self) -> rusqlite::Result<Vec<(String, String, String)>> {
         let ships = self.ships();
         let mut out = Vec::new();
         let unpublished: HashSet<u64> = ships
@@ -444,13 +444,13 @@ impl<'c> Resolve<'c> {
             .collect();
         for ship in &ships {
             if !unpublished.contains(&ship.key) {
-                out.extend(self.ship(ship));
+                out.extend(self.ship(ship)?);
             }
         }
         for thing in self.component_things() {
             let ship = self.facts.get(&thing, "ship").and_then(key);
             if ship.is_none_or(|s| !unpublished.contains(&s)) {
-                out.extend(self.component(&thing));
+                out.extend(self.component(&thing)?);
             }
         }
         let served = self.packages_served(&ships, &unpublished);
@@ -463,7 +463,7 @@ impl<'c> Resolve<'c> {
         {
             out.extend(self.crew(&thing, &ships, &served));
         }
-        out
+        Ok(out)
     }
 
     /// The components: things whose FQN holds `_scs.` (R claim 2).
@@ -471,7 +471,7 @@ impl<'c> Resolve<'c> {
         self.facts
             .things
             .iter()
-            .filter(|t| !t.contains('#') && t.contains("_scs."))
+            .filter(|t| is_component(t))
             .cloned()
             .collect()
     }
@@ -532,12 +532,12 @@ impl<'c> Resolve<'c> {
     }
 
     /// A ship's facts.
-    fn ship(&mut self, ship: &Ship) -> Vec<(String, String, String)> {
+    fn ship(&mut self, ship: &Ship) -> rusqlite::Result<Vec<(String, String, String)>> {
         let thing = &ship.thing;
         let mut out = Records::new(thing);
         for column in ["name", "description"] {
             if let Some(id) = self.facts.get(thing, column).cloned() {
-                let text = self.text(SHIP_STRINGS, &id);
+                let text = self.text(SHIP_STRINGS, &id)?;
                 out.push(column, text);
             }
         }
@@ -571,7 +571,7 @@ impl<'c> Resolve<'c> {
         out.push("cartel_market", u8::from(mtx).to_string());
         out.push("default_loadout", self.default_loadout(key));
         out.push("slots", self.slots(key));
-        out.0
+        Ok(out.0)
     }
 
     /// A class package's chassis stats, `{member: value}` in ascending member order.
@@ -649,14 +649,14 @@ impl<'c> Resolve<'c> {
     }
 
     /// A component's facts.
-    fn component(&mut self, thing: &str) -> Vec<(String, String, String)> {
+    fn component(&mut self, thing: &str) -> rusqlite::Result<Vec<(String, String, String)>> {
         let mut out = Records::new(thing);
         if let Some(ship) = self.facts.get(thing, "ship").and_then(key) {
             out.push("ship", json!(format!("{SHIP}{ship}")).to_string());
         }
         for column in ["name", "description"] {
             if let Some(id) = self.facts.get(thing, column).cloned() {
-                let text = self.text(COMPONENT_STRINGS, &id);
+                let text = self.text(COMPONENT_STRINGS, &id)?;
                 out.push(column, text);
             }
         }
@@ -691,17 +691,17 @@ impl<'c> Resolve<'c> {
         let tiers = package
             .map(|p| self.tiers(&format!("{PACKAGE}{p}")))
             .unwrap_or_default();
-        let upgrades = self.upgrades(&tiers, id);
+        let upgrades = self.upgrades(&tiers, id)?;
         out.push("upgrades", upgrades);
         if let Some(ability) = tiers
             .get(&0)
             .and_then(|choices| choices.iter().find_map(|c| c.1.ability.clone()))
         {
-            let ability = self.ability(&ability);
+            let ability = self.ability(&ability)?;
             out.push("ability", ability);
         }
         out.push("not_in_client", NOT_IN_CLIENT.to_owned());
-        out.0
+        Ok(out.0)
     }
 
     /// An upgrade package's tiers, ascending, each with its choices, ascending.
@@ -735,7 +735,7 @@ impl<'c> Resolve<'c> {
         &mut self,
         tiers: &BTreeMap<i64, BTreeMap<i64, Choice>>,
         id: Option<u64>,
-    ) -> String {
+    ) -> rusqlite::Result<String> {
         let mut out = Vec::new();
         for (&tier, choices) in tiers {
             let cost = id
@@ -750,8 +750,8 @@ impl<'c> Resolve<'c> {
             let mut written = Vec::new();
             for (&n, choice) in choices {
                 let (name, stats) = match (&choice.talent, &choice.ability) {
-                    (Some(talent), _) => (self.name_of(talent), self.talent_stats(talent)),
-                    (None, Some(ability)) => (self.name_of(ability), "{}".to_owned()),
+                    (Some(talent), _) => (self.name_of(talent)?, self.talent_stats(talent)),
+                    (None, Some(ability)) => (self.name_of(ability)?, "{}".to_owned()),
                     (None, None) => ("null".to_owned(), "{}".to_owned()),
                 };
                 written.push(ordered(&[
@@ -780,13 +780,13 @@ impl<'c> Resolve<'c> {
                 ("choices", array(written)),
             ]));
         }
-        array(out)
+        Ok(array(out))
     }
 
     /// An ability's column: `{"ability", "name", "stats": [{"stat", "value", "unlabelled"}]}`, a
     /// stat given by its label where the dictionary verified one, else by its id, unlabelled.
-    fn ability(&mut self, raw: &Value) -> String {
-        let name = self.name_of(raw);
+    fn ability(&mut self, raw: &Value) -> rusqlite::Result<String> {
+        let name = self.name_of(raw)?;
         let fqn = guid_of(raw).and_then(|g| self.fqns.get(&g).cloned());
         let mut stats = Vec::new();
         if let Some(fqn) = &fqn {
@@ -813,11 +813,11 @@ impl<'c> Resolve<'c> {
                 ]));
             }
         }
-        ordered(&[
+        Ok(ordered(&[
             ("ability", self.fqn(raw)),
             ("name", name),
             ("stats", array(stats)),
-        ])
+        ]))
     }
 
     /// A talent's stat deltas, `{member: value}` in its records' order.
@@ -934,9 +934,9 @@ impl<'c> Resolve<'c> {
 
     /// The name of the talent or ability whose GUID is `raw`, as JSON text: the en-us text of its
     /// NAME retriever, null when it has none.
-    fn name_of(&mut self, raw: &Value) -> String {
+    fn name_of(&mut self, raw: &Value) -> rusqlite::Result<String> {
         let Some(fqn) = guid_of(raw).and_then(|g| self.fqns.get(&g).cloned()) else {
-            return "null".to_owned();
+            return Ok("null".to_owned());
         };
         let (Some(id), Some(table)) = (
             self.facts.get(&fqn, "name").cloned(),
@@ -945,26 +945,26 @@ impl<'c> Resolve<'c> {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         ) else {
-            return "null".to_owned();
+            return Ok("null".to_owned());
         };
         self.text(&table, &id)
     }
 
     /// The en-us text of the string id `raw` in the table `table`, as JSON text, or not in the
-    /// build.
-    fn text(&mut self, table: &str, raw: &Value) -> String {
+    /// build when the build holds no such id; a read that fails gives its error.
+    fn text(&mut self, table: &str, raw: &Value) -> rusqlite::Result<String> {
         let Some(id) = raw.as_i64() else {
-            return not_in_build(raw);
+            return Ok(not_in_build(raw));
         };
         let cache = (table.to_owned(), id);
         if !self.texts.contains_key(&cache) {
-            let found = self.lookup(table, id).ok().flatten();
+            let found = self.lookup(table, id)?;
             self.texts.insert(cache.clone(), found);
         }
-        match &self.texts[&cache] {
+        Ok(match &self.texts[&cache] {
             Some(text) => json!(text).to_string(),
             None => not_in_build(raw),
-        }
+        })
     }
 
     /// The en-us text of the string id `id` in the build's tables named `table`, those tables
@@ -1043,6 +1043,12 @@ impl Records {
     }
 }
 
+/// Whether `thing` is a component: an object, no singleton row, whose FQN holds `_scs.` (R
+/// claim 2).
+pub(crate) fn is_component(thing: &str) -> bool {
+    !thing.contains('#') && thing.contains("_scs.")
+}
+
 /// The faction a component's FQN names: `imp` or `rep` after `_scs.` and an optional `premium.`
 /// (R claim 2).
 fn faction_of(fqn: &str) -> Option<&str> {
@@ -1094,8 +1100,26 @@ fn array(items: impl IntoIterator<Item = String>) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_string_table_that_does_not_read_fails_the_lookup() {
+        // A spice with no string tables at all: the read fails, and is no id the build lacks.
+        let conn = Connection::open_in_memory().unwrap();
+        let mut resolve = Resolve {
+            conn: &conn,
+            build: "live:1:1",
+            facts: Facts::default(),
+            fqns: HashMap::new(),
+            members: HashMap::new(),
+            texts: HashMap::new(),
+            tables: HashMap::new(),
+        };
+        assert!(resolve.text(COMPONENT_STRINGS, &json!(5)).is_err());
+        assert!(resolve.texts.is_empty());
+    }
 
     #[test]
     fn a_stat_is_the_shortest_decimal_of_its_f32() {

@@ -69,7 +69,7 @@ const RETRIEVERS: u64 = 0x4000_0013_a787_ee87;
 const STRING_ID: u64 = 0x4000_0011_5ce8_7488;
 const STRING_TABLE: u64 = 0x4000_0011_5ce8_7489;
 /// The retriever key of a name: fnv1a64("NAME").
-const NAME: u64 = fnv1a64(b"NAME");
+const NAME: u64 = 0xd9ad_aec5_f275_d846;
 /// scffCrewPrototype's map of crew members and its by-faction lists of them.
 const CREW: u64 = 0x4000_0041_9332_5efa;
 const BY_FACTION: u64 = 0x4000_0041_9929_0345;
@@ -114,18 +114,6 @@ const COMPONENT_FIELDS: [(u64, &str, Raw); 7] = [
     (0x4000_004c_dbcf_e3eb, "component_id", Raw::Guid),
     (0x4000_0041_69cd_7276, "upgrade_package", Raw::Number),
 ];
-
-/// fnv1a64 of `bytes`.
-const fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    let mut i = 0;
-    while i < bytes.len() {
-        hash ^= bytes[i] as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-        i += 1;
-    }
-    hash
-}
 
 /// The ships of the singleton scFFShipsDataPrototype. Each ship row gives `name` and
 /// `description` (string ids), `permission_bit`, `stats_save_index`, `faction` (its

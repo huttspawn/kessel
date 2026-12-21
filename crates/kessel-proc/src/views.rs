@@ -24,12 +24,10 @@ use rusqlite::types::{ToSqlOutput, Value as Sql};
 use rusqlite::{Connection, OpenFlags, ToSql, Transaction};
 use serde_json::{Map, Value, json};
 
+use crate::gsf;
+
 /// An era spec's row name begins so: the singleton's FQN and its map's field id.
 const ERA: &str = "qstErasPrototype#400000459584dda3#";
-/// A ship's and a crew member's row names begin so; a component's FQN holds `_scs.`.
-const SHIP: &str = "scFFShipsDataPrototype#4000004cd38cb78a#";
-const CREW: &str = "scffCrewPrototype#4000004193325efa#";
-const COMPONENT: &str = "_scs.";
 
 /// A table of the views file: its definition, its columns but `changed_in`, the first `key` of
 /// them its key.
@@ -134,14 +132,15 @@ const GSF_CREW: Table = Table {
 /// The views file's tables, in the order the step writes and reports them.
 const TABLES: [&Table; 5] = [&ERAS, &ERA_MISSION, &GSF_SHIPS, &GSF_COMPONENTS, &GSF_CREW];
 
-/// The table of `TABLES` whose rows a GSF thing keys, if it keys one.
-fn gsf_table(thing: &str) -> Option<usize> {
-    if thing.starts_with(SHIP) {
-        Some(2)
-    } else if thing.starts_with(CREW) {
-        Some(4)
-    } else if !thing.contains('#') && thing.contains(COMPONENT) {
-        Some(3)
+/// The GSF table whose rows `thing` keys, if it keys one: a ship's row name, a crew member's, or
+/// a component's FQN, as the gsf step records them.
+fn gsf_table(thing: &str) -> Option<&'static Table> {
+    if thing.starts_with(gsf::SHIP) {
+        Some(&GSF_SHIPS)
+    } else if thing.starts_with(gsf::CREW) {
+        Some(&GSF_CREW)
+    } else if gsf::is_component(thing) {
+        Some(&GSF_COMPONENTS)
     } else {
         None
     }
@@ -331,7 +330,7 @@ impl Builds<'_> {
 fn rows(conn: &Connection, build: &str) -> Result<[Rows; 5], String> {
     let mut eras = Rows::new();
     let mut missions = Rows::new();
-    let mut gsf = [Rows::new(), Rows::new(), Rows::new()];
+    let mut by_table: HashMap<&'static str, Rows> = HashMap::new();
     let sql = |e: rusqlite::Error| e.to_string();
     let mut statement = conn
         .prepare("SELECT thing, name, value FROM spice_named_fact WHERE build = ?1")
@@ -350,8 +349,8 @@ fn rows(conn: &Connection, build: &str) -> Result<[Rows; 5], String> {
         let parsed: Value = serde_json::from_str(&value).map_err(|e| {
             format!("the fact {name} of {thing} in {build} is not JSON ({value:?}): {e}")
         })?;
-        if let Some(n) = table {
-            let columns = TABLES[n].columns;
+        if let Some(table) = table {
+            let columns = table.columns;
             let Some(at) = columns.iter().skip(1).position(|c| *c == name) else {
                 continue;
             };
@@ -361,7 +360,8 @@ fn rows(conn: &Connection, build: &str) -> Result<[Rows; 5], String> {
                 other => Cell::of(other),
             };
             let key = Cell::Text(thing);
-            let row = gsf[n - 2].entry(vec![key.clone()]).or_insert_with(|| {
+            let rows = by_table.entry(table.name).or_default();
+            let row = rows.entry(vec![key.clone()]).or_insert_with(|| {
                 let mut row = vec![Cell::Null; columns.len()];
                 row[0] = key;
                 row
@@ -389,8 +389,14 @@ fn rows(conn: &Connection, build: &str) -> Result<[Rows; 5], String> {
             missions.insert(key, row);
         }
     }
-    let [ships, components, crew] = gsf;
-    Ok([eras, missions, ships, components, crew])
+    let mut gsf = |table: &Table| by_table.remove(table.name).unwrap_or_default();
+    Ok([
+        eras,
+        missions,
+        gsf(&GSF_SHIPS),
+        gsf(&GSF_COMPONENTS),
+        gsf(&GSF_CREW),
+    ])
 }
 
 /// Every row the file's `table` holds, by key, with its `changed_in`.

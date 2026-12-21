@@ -4090,6 +4090,21 @@ fn raw_column(world: &World, table: &str, column: &str, key: &str) -> String {
     .unwrap()
 }
 
+/// The FQN of the build's object whose GUID is the 16 hexadecimal digits `guid`.
+fn gsf_fqn(world: &World, guid: &str) -> String {
+    let guid = u64::from_str_radix(guid, 16).unwrap().cast_signed();
+    let fqn = rows(
+        world,
+        &format!(
+            "SELECT o.fqn FROM spice_object o WHERE o.guid = {guid} AND o.content IN \
+             (SELECT i.unit FROM spice_file f JOIN spice_unit_in i ON i.file = f.content \
+             WHERE f.build = '{}')",
+            LIVE_80.2
+        ),
+    );
+    fqn[0][0].as_str().unwrap().to_owned()
+}
+
 /// The bytes of the build's unit whose FQN is `fqn`, from the scenario's byte store.
 fn gsf_unit(world: &World, fqn: &str) -> Vec<u8> {
     let content = rows(
@@ -4646,6 +4661,28 @@ fn no_infiltrator_package(world: &mut World) {
             assert_ne!(entry["package"], json!(package));
         }
     }
+    // Only the infiltrator ships name it: every ship naming it has stat package
+    // pkg.spvp.infiltrator.
+    let ships = kessel_decode::gsf::ships(&gsf_unit(world, "scFFShipsDataPrototype")).unwrap();
+    let naming: Vec<&str> = ships
+        .facts
+        .iter()
+        .filter(|f| f.name == "crew_package" && f.value == json!(INFILTRATOR_PACKAGE))
+        .map(|f| f.thing.as_str())
+        .collect();
+    assert_eq!(naming.len(), 6, "{naming:?}");
+    for ship in naming {
+        let package = ships
+            .facts
+            .iter()
+            .find(|f| f.thing == ship && f.name == "stat_package")
+            .unwrap();
+        assert_eq!(
+            gsf_fqn(world, package.value.as_str().unwrap()),
+            "pkg.spvp.infiltrator",
+            "{ship}"
+        );
+    }
     // The package does list Ashy among the Republic's defaults, as the singleton holds it.
     let packages = kessel_decode::gsf::crew(&gsf_unit(world, "scffCrewPackagesPrototype")).unwrap();
     let ashy_key = json!(2_794_945_964_843_051_730_i64);
@@ -4665,14 +4702,31 @@ fn the_ashy_row(world: &mut World) {
     let row = gsf_row(world, "gsf_crew", ASHY);
     assert_eq!(row["companion"], json!("npc.companion.spvp.republic.ashy"));
     assert_eq!(row["faction"], json!("rep"));
-    // The 20 ships of that scFFShipFaction, as the singleton holds them.
+    // The by-faction row keyed 1086966210362573345 lists Ashy.
+    let crew = kessel_decode::gsf::crew(&gsf_unit(world, "scffCrewPrototype")).unwrap();
+    let list = "scffCrewPrototype#4000004199290345#1086966210362573345";
+    assert!(crew.facts.iter().any(|f| f.thing == list
+        && f.name.starts_with("member.")
+        && f.value == json!(2_794_945_964_843_051_730_i64)));
+    // The 20 ships with that scFFShipFaction give rep: those published, in their rows.
     let ships = kessel_decode::gsf::ships(&gsf_unit(world, "scFFShipsDataPrototype")).unwrap();
-    let of_faction = ships
+    let of_faction: Vec<&str> = ships
         .facts
         .iter()
         .filter(|f| f.name == "faction" && f.value == json!(1_086_966_210_362_573_345_i64))
-        .count();
-    assert_eq!(of_faction, 20);
+        .map(|f| f.thing.as_str())
+        .collect();
+    assert_eq!(of_faction.len(), 20);
+    let published = gsf_rows(world, "gsf_ships");
+    let rows: Vec<&Map<String, Value>> = of_faction
+        .iter()
+        .filter_map(|ship| published.get(*ship))
+        .collect();
+    assert!(!rows.is_empty());
+    assert!(
+        rows.iter().all(|row| row["faction"] == json!("rep")),
+        "{rows:?}"
+    );
 }
 
 #[then(
