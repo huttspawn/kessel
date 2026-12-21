@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::decode::{Held, Kind, Node, decode};
-use crate::{Decoded, Error, Fact, Undecoded, text_at};
+use crate::{Decoded, Error, Fact, Undecoded, row_name, text_at};
 
 /// The map of era specs, keyed by each spec's key.
 const SPECS: u64 = 0x4000_0045_9584_dda3;
@@ -75,12 +75,12 @@ pub fn eras(bytes: &[u8]) -> Result<Decoded, Error> {
     let mut decoded = Decoded::default();
     let mut carried: BTreeMap<u64, usize> = BTreeMap::new();
     for entry in &specs.facts {
-        let key = entry
+        let thing = entry
             .key
             .as_ref()
-            .and_then(|k| k.int)
+            .filter(|k| k.int.is_some())
+            .and_then(|k| row_name(&fqn, SPECS, k))
             .ok_or_else(|| Error::Layout(format!("an era spec of {fqn} has no integer key")))?;
-        let thing = format!("{fqn}#{SPECS:016x}#{}", key.cast_unsigned());
         let spec = match &entry.held {
             Held::Child(spec) if spec.kind == Kind::Object => spec,
             _ => {

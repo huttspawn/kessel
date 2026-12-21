@@ -104,28 +104,49 @@ pub(crate) fn ryll(
             |r| r.get(0),
         )
         .map_err(failed)?;
-    let nodes = by_change(&nodes(&before), &nodes(&now), |(thing, ty), weight| {
-        row([
-            ("thing", json!(thing)),
-            ("type", json!(ty)),
-            ("valid_ms", json!(valid_ms)),
-            ("weight", json!(weight)),
-        ])
-    });
-    let edges = by_change(&edges(&before), &edges(&now), |(src, dst, name), weight| {
-        row([
-            ("src", json!(src)),
-            ("dst", json!(dst)),
-            ("name", json!(name)),
-            ("valid_ms", json!(valid_ms)),
-            ("weight", json!(weight)),
-        ])
-    });
+    let was = previous.as_deref().unwrap_or(build);
+    let (nodes, edges) = graph((&before, was), (&now, build), valid_ms)?;
     Ok(gives([
         ("ryll_change", Value::Array(rows)),
         ("ryll_node", Value::Array(nodes)),
         ("ryll_edge", Value::Array(edges)),
     ]))
+}
+
+/// The `ryll_node` and `ryll_edge` rows, at `valid_ms`, of what the facts `now` of one build hold
+/// and the facts `before` of the build before it did not, and of what `before` held and `now`
+/// does not; each set of facts is given with its build.
+fn graph(
+    before: (&Facts, &str),
+    now: (&Facts, &str),
+    valid_ms: i64,
+) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let nodes = by_change(
+        &nodes(before.0, before.1)?,
+        &nodes(now.0, now.1)?,
+        |(thing, ty), weight| {
+            row([
+                ("thing", json!(thing)),
+                ("type", json!(ty)),
+                ("valid_ms", json!(valid_ms)),
+                ("weight", json!(weight)),
+            ])
+        },
+    );
+    let edges = by_change(
+        &edges(before.0, before.1)?,
+        &edges(now.0, now.1)?,
+        |(src, dst, name), weight| {
+            row([
+                ("src", json!(src)),
+                ("dst", json!(dst)),
+                ("name", json!(name)),
+                ("valid_ms", json!(valid_ms)),
+                ("weight", json!(weight)),
+            ])
+        },
+    );
+    Ok((nodes, edges))
 }
 
 /// A row of weight 1 for each of `now` that `before` lacks, and of weight -1 for each of
@@ -141,35 +162,51 @@ fn by_change<T: Ord>(
         .collect()
 }
 
-/// Each thing with a `type` fact, and that type.
-fn nodes(facts: &Facts) -> BTreeSet<(&str, String)> {
-    facts
-        .iter()
-        .filter_map(|(thing, names)| {
-            let ty = serde_json::from_str::<Value>(names.get("type")?).ok()?;
-            Some((thing.as_str(), ty.as_str()?.to_owned()))
-        })
-        .collect()
+/// Each thing with a `type` fact, and that type. Fails, naming `build`, the thing and the fact,
+/// on a `type` fact whose value is not a JSON string.
+fn nodes<'f>(facts: &'f Facts, build: &str) -> Result<BTreeSet<(&'f str, String)>, String> {
+    let mut out = BTreeSet::new();
+    for (thing, names) in facts {
+        let Some(value) = names.get("type") else {
+            continue;
+        };
+        let Ok(Value::String(ty)) = serde_json::from_str::<Value>(value) else {
+            return Err(malformed(build, thing, "type", value, "a JSON string"));
+        };
+        out.insert((thing.as_str(), ty));
+    }
+    Ok(out)
 }
 
 /// Each reference of a fact named on the edge list: the thing, the thing it names, and the
-/// fact's name.
-fn edges(facts: &Facts) -> BTreeSet<(&str, String, &str)> {
+/// fact's name. Fails, naming `build`, the thing and the fact, on such a fact whose value is not
+/// an array of `{"ref": <thing>}`.
+fn edges<'f>(
+    facts: &'f Facts,
+    build: &str,
+) -> Result<BTreeSet<(&'f str, String, &'f str)>, String> {
     let mut out = BTreeSet::new();
     for (thing, names) in facts {
         for (name, value) in names {
             if !kessel_decode::on_edge_list(name) {
                 continue;
             }
+            let not_refs = || malformed(build, thing, name, value, "an array of references");
             let Ok(Value::Array(refs)) = serde_json::from_str::<Value>(value) else {
-                continue;
+                return Err(not_refs());
             };
-            for target in refs.iter().filter_map(|r| r.get("ref")?.as_str()) {
+            for r in &refs {
+                let target = r.get("ref").and_then(Value::as_str).ok_or_else(not_refs)?;
                 out.insert((thing.as_str(), target.to_owned(), name.as_str()));
             }
         }
     }
-    out
+    Ok(out)
+}
+
+/// Why the fact `name` of `thing` in `build`, whose value is `value`, cannot be read.
+fn malformed(build: &str, thing: &str, name: &str, value: &str, wanted: &str) -> String {
+    format!("ryll {build}: the fact {name} of {thing} is not {wanted} ({value:?})")
 }
 
 /// Every decoded fact of `build`, by thing and name.
@@ -227,16 +264,35 @@ mod tests {
             ("qst.y", "name", r#""no type""#),
         ]);
         assert_eq!(
-            nodes(&built).into_iter().collect::<Vec<_>>(),
+            nodes(&built, "b").unwrap().into_iter().collect::<Vec<_>>(),
             [("qst.x", "qstQuestDefinition".to_owned())]
         );
         assert_eq!(
-            edges(&built).into_iter().collect::<Vec<_>>(),
+            edges(&built, "b").unwrap().into_iter().collect::<Vec<_>>(),
             [
                 ("qst.x", "mpn.a".to_owned(), "qstTaskMapNoteList"),
                 ("qst.x", "mpn.b".to_owned(), "qstTaskMapNoteList"),
             ]
         );
+    }
+
+    #[test]
+    fn a_malformed_type_or_reference_fact_fails_naming_it() {
+        let ty = nodes(&facts(&[("qst.x", "type", "7")]), "b").unwrap_err();
+        assert_eq!(
+            ty,
+            r#"ryll b: the fact type of qst.x is not a JSON string ("7")"#
+        );
+        for value in [
+            r#"{"ref":"mpn.a"}"#,
+            r#"["mpn.a"]"#,
+            "[{\"to\":\"mpn.a\"}]",
+            "not json",
+        ] {
+            let built = facts(&[("qst.x", "qstTaskMapNoteList", value)]);
+            let why = edges(&built, "b").unwrap_err();
+            assert!(why.contains("qstTaskMapNoteList of qst.x"), "{why}");
+        }
     }
 
     #[test]

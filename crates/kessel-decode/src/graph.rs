@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use serde_json::{Value, json};
 
 use crate::decode::{Held, Kind, Node, Scalar, decode};
-use crate::{Decoded, Error, Fact, text_at, u64_at};
+use crate::{Decoded, Error, Fact, is_singleton, row_name, text_at, u64_at};
 
 /// The classes the graph toy named, by class id: 16 lowercase hexadecimal digits, a tab, a name.
 const CLASSES: &str = include_str!("../data/classes.tsv");
@@ -108,7 +108,7 @@ pub fn types(bytes: &[u8], kind: &str) -> Result<Decoded, Error> {
         .get(&class)
         .map_or_else(|| format!("{class:016x}"), |&name| name.to_owned());
     decoded.facts.push(fact(&fqn, name));
-    if fqn.contains('.') {
+    if !is_singleton(&fqn) {
         return Ok(decoded);
     }
     let root = match decode(bytes, "object") {
@@ -120,11 +120,8 @@ pub fn types(bytes: &[u8], kind: &str) -> Result<Decoded, Error> {
     };
     for (field, map) in maps(&root) {
         for entry in &map.facts {
-            match entry.key.as_ref().and_then(key) {
-                Some(key) => {
-                    let row = format!("{fqn}#{field:016x}#{key}");
-                    decoded.facts.push(fact(&row, format!("row of {fqn}")));
-                }
+            match entry.key.as_ref().and_then(|k| row_name(&fqn, field, k)) {
+                Some(row) => decoded.facts.push(fact(&row, format!("row of {fqn}"))),
                 None => decoded.failed.push((
                     format!("{fqn}#{field:016x}"),
                     format!("a row at slot {} has no integer or text key", entry.slot),
@@ -172,9 +169,7 @@ pub fn references<S: std::hash::BuildHasher>(
         (None, None) => None,
     };
     let kind = thing_kind(&fqn);
-    if fqn.contains('.') {
-        found.walk(&root, &fqn, kind, &resolve);
-    } else {
+    if is_singleton(&fqn) {
         // A singleton's own fields are its own; what sits inside the rows of a map it holds at
         // one of them is the row's.
         for held in &root.facts {
@@ -182,10 +177,10 @@ pub fn references<S: std::hash::BuildHasher>(
             match (&held.held, held.field) {
                 (Held::Child(map), Some(field)) if map.kind == Kind::Map => {
                     for entry in &map.facts {
-                        if let (Some(key), Held::Child(row)) =
-                            (entry.key.as_ref().and_then(key), &entry.held)
-                        {
-                            let thing = format!("{fqn}#{field:016x}#{key}");
+                        if let (Some(thing), Held::Child(row)) = (
+                            entry.key.as_ref().and_then(|k| row_name(&fqn, field, k)),
+                            &entry.held,
+                        ) {
                             found.walk(row, &thing, kind, &resolve);
                         }
                     }
@@ -194,6 +189,8 @@ pub fn references<S: std::hash::BuildHasher>(
                 (Held::Value(_), _) => {}
             }
         }
+    } else {
+        found.walk(&root, &fqn, kind, &resolve);
     }
     Ok(Decoded {
         facts: found.facts(),
@@ -207,15 +204,6 @@ fn maps(root: &Node) -> impl Iterator<Item = (u64, &Node)> {
         (Held::Child(map), Some(field)) if map.kind == Kind::Map => Some((field, map)),
         _ => None,
     })
-}
-
-/// A row's key in its row name: an integer as an unsigned decimal, a text as it is.
-fn key(key: &Scalar) -> Option<String> {
-    match (key.int, &key.text) {
-        (Some(int), _) => Some(int.cast_unsigned().to_string()),
-        (None, Some(text)) => Some(text.clone()),
-        (None, None) => None,
-    }
 }
 
 /// A thing's kind: the part of its name before '#', or else its FQN's first segment.

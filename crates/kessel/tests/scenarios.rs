@@ -601,6 +601,7 @@ impl Spice {
             ("read", ty::READ),
             ("check", ty::CHECK),
             ("eras", ty::ERAS),
+            ("graph", ty::GRAPH),
             ("ryll", ty::RYLL),
             ("views", ty::VIEWS),
         ];
@@ -4317,7 +4318,8 @@ fn walks(world: &mut World) {
     assert!(walk(world, REWARD, then).contains(HOOK));
     assert!(!walk(world, REWARD, at).contains(HOOK));
     // The target is still in 8.0: what ends is the reference, not the thing.
-    assert_eq!(node_rows(world, HOOK).len(), 1);
+    let ty = typed(world, LIVE_79.2)[HOOK].as_str().unwrap().to_owned();
+    assert_eq!(node_rows(world, HOOK), [(ty, then, 1)]);
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

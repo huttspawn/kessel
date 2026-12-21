@@ -292,6 +292,23 @@ fn number(b: &[u8], at: usize, what: &'static str) -> Result<(i64, usize), Error
     Ok((value.cast_signed(), at + 1 + usize::from(len)))
 }
 
+/// Whether the object named `fqn` is a singleton: its name has no dot (FR-KESSEL-031).
+fn is_singleton(fqn: &str) -> bool {
+    !fqn.contains('.')
+}
+
+/// The row name (FR-KESSEL-071) of the entry keyed `key` of the map the singleton `fqn` holds at
+/// `field`: the singleton's FQN, the field id in 16 hexadecimal digits and the key, an integer as
+/// an unsigned decimal or a text as it is, joined by '#'. None for a key that is neither.
+fn row_name(fqn: &str, field: u64, key: &decode::Scalar) -> Option<String> {
+    let key = match (key.int, &key.text) {
+        (Some(int), _) => int.cast_unsigned().to_string(),
+        (None, Some(text)) => text.clone(),
+        (None, None) => return None,
+    };
+    Some(format!("{fqn}#{field:016x}#{key}"))
+}
+
 /// A row: its columns and their values.
 fn row<const N: usize>(columns: [(&str, Value); N]) -> Value {
     Value::Object(
