@@ -232,7 +232,7 @@ async fn load_and_check(
     let sender = rannoch.sender();
     let (assets, branch, valid) = (args.assets.clone(), args.branch, args.valid.clone());
     let (path, producer) = (spice.to_owned(), rannoch.sender());
-    let build = tokio::task::spawn_blocking(move || {
+    let (build, loaded, reads_sent) = tokio::task::spawn_blocking(move || {
         let load = Load {
             assets: &assets,
             branch,
@@ -244,8 +244,8 @@ async fn load_and_check(
     .await
     .map_err(|e| Fail::Rannoch(e.to_string()))??;
     let reads = ready(spice)?;
-    let since = clock::new_id().to_string();
-    kessel::send_check(&sender, &reads, &build).await?;
+    let since = before_send().await;
+    kessel::send_check(&sender, &reads, &build, &loaded, reads_sent).await?;
     wait(&reads, &since, "the check", ty::CHECK, &build).await?;
     for (name, ty) in STEPS {
         step(rannoch, &reads, name, ty, &build).await?;
@@ -267,7 +267,7 @@ async fn step(
     ty: u16,
     build: &str,
 ) -> Result<Value, Fail> {
-    let since = clock::new_id().to_string();
+    let since = before_send().await;
     rannoch
         .sender()
         .send(Event {
@@ -280,6 +280,15 @@ async fn step(
         })
         .map_err(|e| Fail::Rannoch(e.to_string()))?;
     wait(reads, &since, name, ty, build).await
+}
+
+/// An id for [`kessel::ended`] to wait after, taken a millisecond before the send that follows
+/// it: rannoch stamps the event it takes with a `UUIDv7` of its own context, which orders after
+/// this one only from a later millisecond.
+async fn before_send() -> String {
+    let since = clock::new_id().to_string();
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    since
 }
 
 /// Waits, through [`kessel::ended`], for the event of type `ty` about `build` sent after the id
