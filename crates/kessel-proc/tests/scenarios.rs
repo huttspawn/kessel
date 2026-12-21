@@ -301,7 +301,7 @@ impl Spice {
 /// Runs each event: `build` and `check` through kessel-proc's processors, the check reading
 /// `spice`, and a unit
 /// through its reader `name`, over the byte store `store`; their rows go through kessel-spice to
-/// the database `writes` is open on.
+/// the database `writes` is open on. Neither reads archives or writes a views file.
 fn run_in(
     store: &ByteStore,
     writes: &Connection,
@@ -312,7 +312,8 @@ fn run_in(
     let rows = Arc::new(kessel_spice::Spice::new(conn));
     for (name, mut data) in events {
         if name == "build" || name == "check" {
-            let processor = Processor::new(name, Path::new(""), store, &rows, spice).unwrap();
+            let (assets, views) = (Path::new(""), Path::new(""));
+            let processor = Processor::new(name, assets, store, &rows, spice, views).unwrap();
             processor
                 .up(data, Uuid::nil())
                 .unwrap_or_else(|e| panic!("{name}: {e}"));

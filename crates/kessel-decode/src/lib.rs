@@ -20,6 +20,11 @@
 //!
 //! [`Archive`] reads an MYP archive's file tables and its entries' bytes, and [`objects`] cuts a
 //! bucket file into its objects; the app's producer and kessel-proc's read step both call them.
+//!
+//! A domain decoder turns a unit's bytes into the domain's named facts, each a [`Fact`] about a
+//! thing (an object's FQN or a singleton row's row name) with its raw value, and says in its
+//! [`Decoded`] which fields it left undecoded and which things it could not decode: [`eras`] reads
+//! the era specs of the singleton qstErasPrototype.
 
 mod acb;
 mod amx;
@@ -30,6 +35,7 @@ mod client_gom;
 mod clo;
 mod dds;
 mod decode;
+mod eras;
 mod facefx;
 mod gr2;
 mod jba;
@@ -57,6 +63,7 @@ pub use client_gom::read_client_gom;
 pub use clo::read_clo;
 pub use dds::read_dds;
 pub use decode::{Tree, decode_stream, gives_tree};
+pub use eras::eras;
 pub use facefx::read_facefx;
 pub use gr2::read_gr2;
 pub use jba::read_jba;
@@ -70,6 +77,42 @@ pub use sdef::read_sdef;
 pub use stb::read_stb;
 pub use wem::read_wem;
 pub use xml::read_xml;
+
+/// A decoded fact: the thing it is about, an object's FQN or a singleton row's row name, the name
+/// of what it decodes, and its raw value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fact {
+    /// The object's FQN, or the singleton row's row name.
+    pub thing: String,
+    /// The name of what the fact decodes.
+    pub name: String,
+    /// Its raw value: a string id or an integer as a JSON number, a GUID as 16 upper-case
+    /// hexadecimal digits.
+    pub value: Value,
+}
+
+/// What a domain decoder gives: its facts, the fields it left undecoded, and the things it could
+/// not decode, each with why.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Decoded {
+    /// The facts, in the order read.
+    pub facts: Vec<Fact>,
+    /// Per kind, each field its objects carry that no fact gives.
+    pub undecoded: Vec<Undecoded>,
+    /// Each thing that gives no fact because its fields did not read, and why: (thing, reason).
+    pub failed: Vec<(String, String)>,
+}
+
+/// A field objects of a kind carry that no fact gives, and how many objects carry it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Undecoded {
+    /// The kind of the objects, as the load's record names it.
+    pub kind: String,
+    /// The field's id.
+    pub field: u64,
+    /// The number of objects that carry it.
+    pub objects: usize,
+}
 
 /// Why a unit could not be read.
 #[derive(Debug, thiserror::Error)]

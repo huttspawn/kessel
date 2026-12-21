@@ -1,14 +1,18 @@
 //! `kessel load <assets dir> --branch live|pts --valid <YYYY-MM-DD>`: loads the build in the
 //! assets directory into spice as the branch given, sends its check once the load lanes have
-//! nothing left to do, and prints the check's summary when the check has finished.
+//! nothing left to do, and once the check has its 2 sends the build's domain events (`eras`),
+//! then `ryll`, then `views`, each when the one before has its 2. It then prints the check's
+//! summary and, after it, one tab-separated line per table the views step wrote: `views`, the
+//! branch, the table, its rows, and the rows the step added, rewrote and removed.
 //!
 //! The settings are one rannoch settings file: `./kessel.toml`, or the file `KESSEL_SETTINGS`
-//! names. Its `[kessel]` section names the byte store's root (`byte_store_root`) and the spice
-//! database (`spice_path`); its `[flow]` section the folder of the flow documents; its
-//! `[lane.load]` and `[lane.read]` sections are the load lanes, the build event's and the read
-//! events'. The command exits 0 when the load and its check have
-//! finished, whatever the check found, and non-zero with a one-line reason on stderr when the
-//! load cannot finish, as when the settings lack one of those keys or the load lane.
+//! names. Its `[kessel]` section names the byte store's root (`byte_store_root`), the spice
+//! database (`spice_path`) and the folder of the views files (`views_dir`); its `[flow]` section
+//! the folder of the flow documents; its `[lane.load]` and `[lane.read]` sections are the load
+//! lanes, the build event's and the read events'. The command exits 0 when the load, its check
+//! and those steps have finished, whatever the check found, and non-zero with a one-line reason on
+//! stderr when the load cannot finish, as when the settings lack one of those keys or the load
+//! lane, or a step ends with a -1.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -19,14 +23,14 @@ use std::time::Duration;
 
 use kessel::{Branch, Load, ty};
 use kessel_spice::{ByteStore, Spice};
-use rannoch_core::{Config, Rannoch, Storage as _};
+use rannoch_core::{Config, Event, Rannoch, Status, Storage as _, clock};
 use rannoch_events::Events;
 use rannoch_events_trim::Trimmed;
 use rannoch_flow::Wired;
 use rannoch_queue::{Queue, Settings};
 use rannoch_store::{Opened, Store};
-use rusqlite::{Connection, OptionalExtension as _, params};
-use serde_json::Value;
+use rusqlite::Connection;
+use serde_json::{Value, json};
 
 const USAGE: &str = "usage: kessel load <assets dir> --branch live|pts --valid <YYYY-MM-DD>";
 
@@ -48,9 +52,9 @@ enum Fail {
     /// The producer could not finish.
     #[error(transparent)]
     Load(#[from] kessel::Error),
-    /// The check failed.
-    #[error("the check: {0}")]
-    Check(String),
+    /// A build step after the check failed.
+    #[error("{0}: {1}")]
+    Step(&'static str, String),
 }
 
 impl From<rusqlite::Error> for Fail {
@@ -115,9 +119,9 @@ fn ready(path: &Path) -> Result<Connection, Fail> {
     }
 }
 
-/// Loads the settings file and gives the byte store's root and the spice database's path. The
-/// file must give both and the load lane: there are no defaults.
-fn settings() -> Result<(PathBuf, PathBuf), Fail> {
+/// Loads the settings file and gives the byte store's root, the spice database's path and the
+/// views files' folder. The file must give all three and the load lane: there are no defaults.
+fn settings() -> Result<(PathBuf, PathBuf, PathBuf), Fail> {
     let path =
         std::env::var_os("KESSEL_SETTINGS").map_or_else(|| "kessel.toml".into(), PathBuf::from);
     rannoch_settings::load(&path)
@@ -129,7 +133,11 @@ fn settings() -> Result<(PathBuf, PathBuf), Fail> {
             .map(PathBuf::from)
             .ok_or_else(|| Fail::Settings(format!("{}: [kessel] has no {name}", path.display())))
     };
-    let keys = (key("byte_store_root")?, key("spice_path")?);
+    let keys = (
+        key("byte_store_root")?,
+        key("spice_path")?,
+        key("views_dir")?,
+    );
     if !rannoch_core::lane_settings()
         .iter()
         .any(|lane| lane.name == LOAD_LANE)
@@ -162,13 +170,16 @@ fn one_line(reason: &str) -> String {
     reason.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Runs the load and its check, giving the check's summary.
+/// Runs the load, its check and the build's steps after it, giving the check's summary and the
+/// views lines.
 async fn run() -> Result<String, Fail> {
     let args = args()?;
-    let (root, spice) = settings()?;
+    let (root, spice, views) = settings()?;
     if let Some(dir) = spice.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| Fail::Store(format!("{}: {e}", dir.display())))?;
     }
+    std::fs::create_dir_all(&views)
+        .map_err(|e| Fail::Store(format!("{}: {e}", views.display())))?;
     let store = Arc::new(Store::new(spice.clone(), migrator()));
     let pending = store.pending().map_err(|e| Fail::Store(e.to_string()))?;
     if pending {
@@ -176,7 +187,7 @@ async fn run() -> Result<String, Fail> {
     }
     let bytes = ByteStore::new(root);
     let rows = Arc::new(Spice::new(ready(&spice)?));
-    let registry = kessel::registry(&args.assets, &bytes, &rows, &spice)?;
+    let registry = kessel::registry(&args.assets, &bytes, &rows, &spice, &views)?;
     let wired = Wired::<u16, Value>::read(registry).map_err(|e| Fail::Rannoch(e.to_string()))?;
     let (signal, wake) = tokio::sync::mpsc::unbounded_channel();
     let events = Events::new(ready(&spice)?, signal);
@@ -203,17 +214,21 @@ async fn run() -> Result<String, Fail> {
         .await
         .map_err(|e| Fail::Rannoch(e.to_string()))?
         .map_err(|e| Fail::Rannoch(e.to_string()))?;
-    let build = done?;
-    summary(&ready(&spice)?, &build)
+    let (build, written) = done?;
+    let mut out = summary(&ready(&spice)?, &build)?;
+    out.push_str(&views_lines(args.branch, &written)?);
+    Ok(out)
 }
 
 /// Runs the producer, which sends the build event, waits for its 2 and sends the read events;
-/// sends the check when the load lanes are done, and waits for the check; gives the build's key.
+/// sends the check when the load lanes are done, waits for the check, then runs the build's steps
+/// after it, each once the one before has its 2; gives the build's key and what the views step
+/// wrote.
 async fn load_and_check(
     args: &Args,
     spice: &Path,
     rannoch: &Rannoch<u16, Value>,
-) -> Result<String, Fail> {
+) -> Result<(String, Value), Fail> {
     let sender = rannoch.sender();
     let (assets, branch, valid) = (args.assets.clone(), args.branch, args.valid.clone());
     let (path, producer) = (spice.to_owned(), rannoch.sender());
@@ -229,35 +244,95 @@ async fn load_and_check(
     .await
     .map_err(|e| Fail::Rannoch(e.to_string()))??;
     let reads = ready(spice)?;
-    let since = rannoch_core::clock::new_id().to_string();
+    let since = kessel::since();
     kessel::send_check(&sender, &reads, &build, &loaded, reads_sent).await?;
-    checked(&reads, &since, &build).await?;
-    Ok(build)
+    wait(&reads, &since, "the check", ty::CHECK, &build).await?;
+    for (name, ty) in STEPS {
+        step(rannoch, &reads, name, ty, &build).await?;
+    }
+    let written = step(rannoch, &reads, "views", ty::VIEWS, &build).await?;
+    Ok((build, written))
 }
 
-/// Waits until the build's check event whose id comes after `since` has its 2, by which its rows
-/// are written; fails on a -1 about it. An earlier run's check event of the same build is not
-/// this one. Ids are `UUIDv7`, so they order by time; rowids do not, since a trimmed lane deletes
-/// rows and SQLite gives a later row a rowid freed below the highest one seen.
-async fn checked(reads: &Connection, since: &str, build: &str) -> Result<(), Fail> {
-    loop {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let ended: Option<(i64, String)> = reads
-            .query_row(
-                "SELECT s.status, s.data FROM _events e JOIN _events s ON s.source = e.id \
-                 WHERE e.id > ?3 AND e.ty = ?1 AND e.status = 0 AND e.source IS NULL \
-                 AND json_extract(e.data, '$.build') = ?2 AND s.status IN (2, -1) \
-                 ORDER BY s.status LIMIT 1",
-                params![ty::CHECK, build, since],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        match ended {
-            Some((2, _)) => return Ok(()),
-            Some((_, reason)) => return Err(Fail::Check(reason)),
-            None => {}
+/// The build's steps after the check and before the views, in the order they run: its domain
+/// events, then ryll.
+const STEPS: [(&str, u16); 2] = [("eras", ty::ERAS), ("ryll", ty::RYLL)];
+
+/// Sends the build's event of type `ty`, `{"build"}`, and waits for its 2, giving the result it
+/// carries; fails, naming the step `name`, on a -1 about it.
+async fn step(
+    rannoch: &Rannoch<u16, Value>,
+    reads: &Connection,
+    name: &'static str,
+    ty: u16,
+    build: &str,
+) -> Result<Value, Fail> {
+    let since = kessel::since();
+    rannoch
+        .sender()
+        .send(Event {
+            id: clock::new_id(),
+            source: None,
+            ty,
+            data: json!({ "build": build }),
+            run_at: None,
+            status: Status::Added,
+        })
+        .map_err(|e| Fail::Rannoch(e.to_string()))?;
+    wait(reads, &since, name, ty, build).await
+}
+
+/// Waits, through [`kessel::ended`], for the event of type `ty` about `build` sent after the id
+/// `since` to have its 2, giving the result it carries; fails, naming the step `name`, on a -1
+/// about it or a result that is not JSON.
+async fn wait(
+    reads: &Connection,
+    since: &str,
+    name: &'static str,
+    ty: u16,
+    build: &str,
+) -> Result<Value, Fail> {
+    kessel::ended(reads, since, ty, build)
+        .await
+        .map_err(|e| match e {
+            kessel::Error::Ended(reason) => Fail::Step(name, reason),
+            kessel::Error::Result(_) => Fail::Step(name, e.to_string()),
+            other => Fail::Load(other),
+        })
+}
+
+/// The tables the views step writes, in the order `kessel load` prints them.
+const VIEW_TABLES: [&str; 2] = ["eras", "era_mission"];
+
+/// The counts each views line gives, in order.
+const VIEW_COUNTS: [&str; 4] = ["rows", "added", "rewritten", "removed"];
+
+/// One tab-separated line per table the views step wrote (`views`, branch, table, rows, added,
+/// rewritten, removed); none when it wrote nothing. Fails when the result names a table without
+/// one of its counts.
+fn views_lines(branch: Branch, written: &Value) -> Result<String, Fail> {
+    let branch = match branch {
+        Branch::Live => "live",
+        Branch::Pts => "pts",
+    };
+    let mut out = String::new();
+    for table in VIEW_TABLES {
+        let Some(counts) = written.get(table) else {
+            continue;
+        };
+        let _ = write!(out, "views\t{branch}\t{table}");
+        for count in VIEW_COUNTS {
+            let n = counts.get(count).and_then(Value::as_u64).ok_or_else(|| {
+                Fail::Step(
+                    "views",
+                    format!("its 2 gives no {count} for {table}: {written}"),
+                )
+            })?;
+            let _ = write!(out, "\t{n}");
         }
+        out.push('\n');
     }
+    Ok(out)
 }
 
 /// The checks whose rows name one item each beyond their `all` row.

@@ -600,8 +600,9 @@ fn list_tables(world: &mut World) {
         })
         .collect();
     println!("{} spice tables: {:?}", world.tables.len(), world.tables);
-    // The 20 of the rev 6 ontology and spice_script_listed, rev 7's (FR-KESSEL-044).
-    assert_eq!(world.tables.len(), 21);
+    // The 20 of the rev 6 ontology, spice_script_listed, rev 7's (FR-KESSEL-044), and
+    // spice_named_fact, the decoded facts (FR-KESSEL-070).
+    assert_eq!(world.tables.len(), 22);
 }
 
 /// Whether a column's name says it holds a time.
@@ -1058,7 +1059,8 @@ fn rev6_unchanged(world: &World) {
         );
     }
     assert!(world.before.iter().map(|t| t.2.len()).sum::<usize>() > 0);
-    assert_eq!(after.len(), 21);
+    // Rev 7's spice_script_listed, and spice_named_fact, which a later migration adds.
+    assert_eq!(after.len(), 22);
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

@@ -1,6 +1,9 @@
 //! Runs kessel-decode's scenarios from `tests/features/`: FR-KESSEL-070's tool that takes
 //! kessel-decode alone. The tool is this test binary, built from kessel-decode and its
-//! dev-dependencies; its unit's bytes are cut from the live 8.0 build 27318942.
+//! dev-dependencies; its units' bytes are cut from the live 8.0 build 27318942: the codex entry
+//! `cdx.locations.tython.jedi_temple` (321 bytes) and the singleton `qstErasPrototype` (6,974
+//! bytes, sha256 9642985ce772d7efa4d0e5aa54d1370032efbdfffd1adddd176f155975be7e69, in bucket
+//! 333dd18ef6196076 of `swtor_main_global_1.tor`), each from its header to its payload's end.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::{BTreeMap, HashMap};
@@ -13,6 +16,10 @@ use sha2::{Digest, Sha256};
 
 /// The codex entry's name, which its header holds at byte 42.
 const ENTRY: &str = "cdx.locations.tython.jedi_temple";
+/// The singleton's name, which its header holds at byte 42.
+const SINGLETON: &str = "qstErasPrototype";
+/// The Jedi Knight's era spec's row name.
+const JEDI_KNIGHT: &str = "qstErasPrototype#400000459584dda3#16458619158024900853";
 
 /// What a scenario holds between its steps.
 #[derive(Default)]
@@ -23,6 +30,8 @@ struct World {
     unit: Vec<u8>,
     /// What `decode_stream` gave.
     decoded: Option<Map<String, Value>>,
+    /// What the eras decoder gave.
+    facts: Option<kessel_decode::Decoded>,
 }
 
 #[rstest::fixture]
@@ -90,10 +99,9 @@ impl<'a> Rows<'a> {
 
 // FR-KESSEL-070: a tool that takes kessel-decode alone.
 
-#[given(
-    "a tool whose only kessel dependency is kessel-decode, and the bytes of the codex entry cdx.locations.tython.jedi_temple cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets)"
-)]
-fn a_tool_and_the_codex_entry(world: &mut World) {
+/// The tool's crates, which must hold no kessel crate but kessel-decode, and the unit `bytes`,
+/// whose header names `name`.
+fn a_tool_and(world: &mut World, bytes: &[u8], name: &str) {
     world.crates = tool_crates();
     let kessel: Vec<&String> = world
         .crates
@@ -101,9 +109,89 @@ fn a_tool_and_the_codex_entry(world: &mut World) {
         .filter(|c| c.starts_with("kessel"))
         .collect();
     assert_eq!(kessel, ["kessel-decode"]);
-    world.unit = include_bytes!("fixtures/cdx.locations.tython.jedi_temple.obj").to_vec();
-    assert_eq!(&world.unit[42..42 + ENTRY.len()], ENTRY.as_bytes());
-    assert_eq!(world.unit[42 + ENTRY.len()], 0);
+    world.unit = bytes.to_vec();
+    assert_eq!(&world.unit[42..42 + name.len()], name.as_bytes());
+    assert_eq!(world.unit[42 + name.len()], 0);
+}
+
+#[given(
+    "a tool whose only kessel dependency is kessel-decode, and the bytes of the codex entry cdx.locations.tython.jedi_temple cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets)"
+)]
+fn a_tool_and_the_codex_entry(world: &mut World) {
+    let bytes = include_bytes!("fixtures/cdx.locations.tython.jedi_temple.obj");
+    a_tool_and(world, bytes, ENTRY);
+}
+
+#[given(
+    "a tool whose only kessel dependency is kessel-decode, and the bytes of the singleton qstErasPrototype cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets)"
+)]
+fn a_tool_and_the_singleton(world: &mut World) {
+    let bytes = include_bytes!("fixtures/qstErasPrototype.obj");
+    assert_eq!(bytes.len(), 6_974);
+    a_tool_and(world, bytes, SINGLETON);
+}
+
+#[when("the tool decodes them into the eras domain's named facts")]
+fn the_tool_decodes_the_eras(world: &mut World) {
+    world.facts = Some(kessel_decode::eras(&world.unit).unwrap());
+}
+
+/// The value of the fact `name` about the Jedi Knight's era spec.
+fn jedi_knight<'w>(world: &'w World, name: &str) -> Option<&'w Value> {
+    world
+        .facts
+        .as_ref()
+        .unwrap()
+        .facts
+        .iter()
+        .find(|f| f.thing == JEDI_KNIGHT && f.name == name)
+        .map(|f| &f.value)
+}
+
+#[then(
+    "the facts give the era spec qstErasPrototype#400000459584dda3#16458619158024900853 its name string 836109873447202, its order 1 and its visibility condition E00089FA11E082A9"
+)]
+fn the_jedi_knights_name_order_and_visibility(world: &World) {
+    let failed = &world.facts.as_ref().unwrap().failed;
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(
+        jedi_knight(world, "name"),
+        Some(&json!(836_109_873_447_202_i64))
+    );
+    assert_eq!(jedi_knight(world, "order"), Some(&json!(1)));
+    assert_eq!(
+        jedi_knight(world, "visibility"),
+        Some(&json!("E00089FA11E082A9"))
+    );
+}
+
+#[then(
+    "they give its 65 positions in order, position 3 listing the mission E000F7755A02B770 and position 17 listing two missions"
+)]
+fn the_jedi_knights_positions(world: &World) {
+    // Each position's missions as the facts give them, by position and rank, in the order given.
+    let mut positions: Vec<(u64, Vec<(u64, String)>)> = Vec::new();
+    for fact in &world.facts.as_ref().unwrap().facts {
+        let Some(rest) = fact
+            .name
+            .strip_prefix("position.")
+            .filter(|_| fact.thing == JEDI_KNIGHT)
+        else {
+            continue;
+        };
+        let (position, rank) = rest.split_once('.').unwrap();
+        let (position, rank): (u64, u64) = (position.parse().unwrap(), rank.parse().unwrap());
+        let mission = fact.value.as_str().unwrap().to_owned();
+        match positions.last_mut() {
+            Some(last) if last.0 == position => last.1.push((rank, mission)),
+            _ => positions.push((position, vec![(rank, mission)])),
+        }
+    }
+    let numbers: Vec<u64> = positions.iter().map(|p| p.0).collect();
+    assert_eq!(numbers, (1..=65).collect::<Vec<u64>>());
+    assert_eq!(positions[2].1, [(1, "E000F7755A02B770".to_owned())]);
+    let ranks: Vec<u64> = positions[16].1.iter().map(|m| m.0).collect();
+    assert_eq!(ranks, [1, 2]);
 }
 
 #[when("the tool decodes the bytes into the entry's tree")]
@@ -181,7 +269,7 @@ fn the_tool_opened_no_database(world: &World) {
         .filter(|c| c.contains("sqlite"))
         .collect();
     assert!(sqlite.is_empty(), "the tool is built with {sqlite:?}");
-    assert!(world.decoded.is_some());
+    assert!(world.decoded.is_some() || world.facts.is_some());
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

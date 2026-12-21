@@ -15,7 +15,10 @@
 //! read step, which reads the entry from its archive and, when spice does not hold a file of its
 //! sha256, cuts, decodes and keeps it in one transaction. Once spice holds a `spice_file` row of
 //! the build for every read event the producer sent, [`send_check`] sends the build's check event,
-//! which runs `check`.
+//! which runs `check`. After it, each of the build's domain events
+//! (`eras`), then `ryll` and then `views` run in the default lane, each taking `{"build"}`: the
+//! domain steps record the build's decoded facts, ryll records what changed in them, and the views
+//! step writes the line's views file in the folder the registry is given.
 
 mod build;
 mod kinds;
@@ -43,6 +46,12 @@ pub mod ty {
     pub const READ: u16 = 2;
     /// The build's check event, `{"build"}`, sent once the load lanes have nothing left to do.
     pub const CHECK: u16 = 5;
+    /// The build's ryll event, `{"build"}`, sent once its domain events have their 2.
+    pub const RYLL: u16 = 20;
+    /// The build's views event, `{"build"}`, sent once its ryll event has its 2.
+    pub const VIEWS: u16 = 21;
+    /// The build's eras event, `{"build"}`, its first domain event, sent once the check has its 2.
+    pub const ERAS: u16 = 30;
 }
 
 /// The branch a build is loaded as.
@@ -108,6 +117,12 @@ pub enum Error {
     /// A read of a file of the load failed with no retry left: the entry and the reason.
     #[error("{0}")]
     Read(String),
+    /// An event [`ended`] waits for ended with a -1, for the reason it gives.
+    #[error("{0}")]
+    Ended(String),
+    /// An event [`ended`] waits for ended with a 2 whose result is not JSON.
+    #[error("its 2 carries {0:?}, which is not JSON")]
+    Result(String),
     /// Rannoch refused an event.
     #[error("rannoch: {0}")]
     Send(rannoch_core::Error),
@@ -122,12 +137,16 @@ const PROCESSORS: &[(&str, u16)] = &[
     ("build", ty::BUILD),
     ("read", ty::READ),
     ("check", ty::CHECK),
+    ("eras", ty::ERAS),
+    ("ryll", ty::RYLL),
+    ("views", ty::VIEWS),
 ];
 
 /// The app's processors, for rannoch: each kessel-proc processor registered under its name and
 /// the type of the events it runs. The read step reads the archives in `assets` and keeps units'
-/// bytes in `store`; each sends its rows to `rows`; the read step and the check read the spice
-/// database at `spice`.
+/// bytes in `store`, from which the eras step reads them; each sends its rows to `rows`; every step
+/// but the build event's reads the spice database at `spice`; the views step writes each line's
+/// views file in `views`.
 ///
 /// # Errors
 /// [`Error::Registry`] when kessel-proc has no processor of a name, or rannoch refuses one.
@@ -136,10 +155,11 @@ pub fn registry(
     store: &ByteStore,
     rows: &Arc<kessel_spice::Spice>,
     spice: &Path,
+    views: &Path,
 ) -> Result<Registry<u16>, Error> {
     let mut registry = Registry::default();
     for &(name, ty) in PROCESSORS {
-        let processor = kessel_proc::Processor::new(name, assets, store, rows, spice)
+        let processor = kessel_proc::Processor::new(name, assets, store, rows, spice, views)
             .ok_or_else(|| Error::Registry(format!("kessel-proc has no processor {name}")))?;
         registry
             .register(name, ty, processor)
@@ -171,7 +191,7 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<(String, String,
         })
         .collect();
     let reads = Connection::open_with_flags(load.spice, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let since = rannoch_core::clock::new_id().to_string();
+    let since = since();
     send(
         sender,
         ty::BUILD,
@@ -276,6 +296,39 @@ pub async fn send_check(
     send(sender, ty::CHECK, json!({ "build": build }))
 }
 
+/// Waits until the event of type `ty` about `build` whose id comes after `since`, an id taken
+/// at least a millisecond before that event was sent (rannoch stamps the event with a `UUIDv7` of
+/// its own context, which orders after `since` only from a later millisecond), has its 2 or its
+/// -1, and gives the result its 2 carries. An event
+/// of the same type and build sent before `since` is not this one. Ids are `UUIDv7`, so they order
+/// by time; rowids do not, since a trimmed lane deletes rows and SQLite gives a later row a rowid
+/// freed below the highest one seen. [`since`] gives such an id.
+///
+/// # Errors
+/// [`Error::Ended`] with the -1's reason when the event ends with a -1, [`Error::Result`] when
+/// its 2 carries a result that is not JSON, and [`Error::Spice`] when `_events` cannot be read.
+pub async fn ended(reads: &Connection, since: &str, ty: u16, build: &str) -> Result<Value, Error> {
+    loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let ended: Option<(i64, String)> = reads
+            .query_row(ENDED, rusqlite::params![since, ty, build], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        match ended {
+            Some((2, data)) => return serde_json::from_str(&data).map_err(|_| Error::Result(data)),
+            Some((_, reason)) => return Err(Error::Ended(reason)),
+            None => {}
+        }
+    }
+}
+
+/// The status and data of the 2 or -1 of an event of type `?2` about the build `?3` whose id
+/// comes after `?1`, a -1 first.
+const ENDED: &str = "SELECT s.status, s.data FROM _events e JOIN _events s ON s.source = e.id \
+    WHERE e.id > ?1 AND e.ty = ?2 AND e.status = 0 AND e.source IS NULL \
+    AND json_extract(e.data, '$.build') = ?3 AND s.status IN (2, -1) ORDER BY s.status LIMIT 1";
+
 /// Returns once spice holds `reads_sent` `spice_file` rows of `build`; fails once a read event of
 /// the load with a -1 and no retry is found so at two reads at least two `heartbeat`s apart.
 async fn until_read(
@@ -359,6 +412,24 @@ fn find(archives: &mut [Archive], path: &str) -> Result<Option<Vec<u8>>, Error> 
         }
     }
     Ok(None)
+}
+
+/// An id 2 ms in the past, as text, for a wait on an event sent after it ([`ended`], and the
+/// build and read events [`load`] waits for). Rannoch stamps each event it takes with a `UUIDv7`
+/// of its own context, and within one millisecond two `UUIDv7`s order at random, so only an id
+/// from an earlier millisecond is sure to come before the stamp of an event sent next. Its first
+/// 48 bits, the Unix milliseconds, are set back by 2.
+#[must_use]
+pub fn since() -> String {
+    let id = clock::new_id().as_u128().saturating_sub(2 << 80);
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        id >> 96,
+        (id >> 80) & 0xFFFF,
+        (id >> 64) & 0xFFFF,
+        (id >> 48) & 0xFFFF,
+        id & 0xFFFF_FFFF_FFFF
+    )
 }
 
 /// Sends one event of type `ty` holding `data`.

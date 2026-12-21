@@ -29,8 +29,8 @@ pub(crate) const SIGNED: u16 = 0x102;
 pub(crate) const REAL: u16 = 0x103;
 
 /// A container's kind, and its code in the canonical bytes.
-#[derive(Debug, Clone, Copy)]
-enum Kind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
     Object = 1,
     List = 2,
     Map = 3,
@@ -133,18 +133,18 @@ impl Held {
 }
 
 #[derive(Debug)]
-struct Fact {
-    slot: u64,
-    field: Option<u64>,
-    key: Option<Scalar>,
-    held: Held,
+pub(crate) struct Fact {
+    pub(crate) slot: u64,
+    pub(crate) field: Option<u64>,
+    pub(crate) key: Option<Scalar>,
+    pub(crate) held: Held,
 }
 
 #[derive(Debug)]
 pub(crate) struct Node {
-    kind: Kind,
+    pub(crate) kind: Kind,
     class_id: Option<u64>,
-    facts: Vec<Fact>,
+    pub(crate) facts: Vec<Fact>,
 }
 
 impl Node {
@@ -494,7 +494,7 @@ fn read_root(b: &[u8], at: usize) -> Result<Node, Error> {
 }
 
 /// The tree a unit of `kind` decodes to.
-fn decode(b: &[u8], kind: &str) -> Result<Node, Error> {
+pub(crate) fn decode(b: &[u8], kind: &str) -> Result<Node, Error> {
     match kind {
         "object" => match stream(b)? {
             (_, None) => Ok(Node::new(Kind::Object, None, 0)),
