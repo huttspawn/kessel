@@ -166,9 +166,7 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<String, Error> {
         })
         .collect();
     let reads = Connection::open_with_flags(load.spice, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let since: i64 = reads.query_row("SELECT coalesce(max(rowid), 0) FROM _events", [], |r| {
-        r.get(0)
-    })?;
+    let since = rannoch_core::clock::new_id().to_string();
     send(
         sender,
         ty::BUILD,
@@ -177,7 +175,7 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<String, Error> {
     let manifest = find(&mut archives, kinds::STB_MANIFEST)?.unwrap_or_default();
     let mut kinds = kinds::Kinds::new(&manifest, &locales);
     kinds.tell(&mut archives)?;
-    built(&reads, since, &build)?;
+    built(&reads, &since, &build)?;
     for (a, archive) in archives.iter().enumerate() {
         for (e, entry) in archive.entries.iter().enumerate() {
             let Some(kind) = kinds.of(a, e, entry.key).filter(|k| k.read()) else {
@@ -194,14 +192,16 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<String, Error> {
     Ok(build)
 }
 
-/// Waits until the build event of `build`, sent after the `_events` rowid `since`, has its 2:
+/// Waits until the build event of `build`, whose id comes after `since`, has its 2:
 /// its rows are in spice and it is not left to do. A trimmed lane deletes an event with its 2
 /// once both are durable, so a done build event is one with a 2 or one no longer there; the
 /// queue takes an event from `_events`, so once its step has written the rows it has been there.
+/// Ids are `UUIDv7`, so they order by time; rowids do not, since a trimmed lane deletes rows and
+/// SQLite gives a later row a rowid freed below the highest one seen.
 ///
 /// # Errors
 /// [`Error::Build`] when the build event, or a retry of it, ends with a -1.
-fn built(reads: &Connection, since: i64, build: &str) -> Result<(), Error> {
+fn built(reads: &Connection, since: &str, build: &str) -> Result<(), Error> {
     loop {
         let failed: Option<String> = reads
             .query_row(BUILD_FAILED, rusqlite::params![since, ty::BUILD], |r| {
@@ -223,15 +223,15 @@ fn built(reads: &Connection, since: i64, build: &str) -> Result<(), Error> {
     }
 }
 
-/// The reason of a -1 that ended a build event, or a retry of one, sent after the rowid `?1`;
+/// The reason of a -1 that ended a build event, or a retry of one, whose id comes after `?1`;
 /// `?2` is the build event's type.
 const BUILD_FAILED: &str = "SELECT s.data FROM _events e JOIN _events s ON s.source = e.id \
-    WHERE e.rowid > ?1 AND e.ty = ?2 AND e.status = 0 AND s.status = -1 LIMIT 1";
+    WHERE e.id > ?1 AND e.ty = ?2 AND e.status = 0 AND s.status = -1 LIMIT 1";
 
 /// Whether spice holds the `spice_build` row of the build `?3`, and whether a build event sent
-/// after the rowid `?1` is left to do; `?2` is the build event's type.
+/// with an id after `?1` is left to do; `?2` is the build event's type.
 const BUILD_DONE: &str = "SELECT EXISTS (SELECT 1 FROM spice_build WHERE build = ?3), \
-    EXISTS (SELECT 1 FROM _events e WHERE e.rowid > ?1 AND e.ty = ?2 AND e.status = 0 \
+    EXISTS (SELECT 1 FROM _events e WHERE e.id > ?1 AND e.ty = ?2 AND e.status = 0 \
     AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status IN (2, -1)))";
 
 /// Reads `_events` until two reads, at least two of the load lanes' heartbeats apart, find no
