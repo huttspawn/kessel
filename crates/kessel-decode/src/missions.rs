@@ -2,18 +2,18 @@
 //! qstRewardsInfoPrototype, and the quests a conversation grants, ends, progresses or changes, as
 //! named facts with raw values.
 //!
-//! Ported from the oracle branch: the kind, faction and planet a quest's FQN gives (kessel/src/
-//! quest.rs, its `detect_faction` and `extract_planet` as written; the kinds of RESEARCH 01a1c425
-//! claim 46, by claim 1's FQN shapes), and its branches, steps and tasks, each numbered by its
-//! place in its list, with each task's text slot, map notes and hook (kessel/src/db/quest.rs,
-//! `quest_tasks_from_fields`). The rest is read as the quest research proved it: the name (claim
-//! 10's slot 88 of the quest's string id), icon (claim 23), minimum level, difficulty and Command
-//! XP (claims 20 and 34), each task's count (claim 71), its hook's name (claim 15: the signed
-//! FNV-1a 64 of the upper-cased name) and the name of the hook-list entry it refers to (claim 16),
-//! the requirement expression and condition (claims 17 to 19 and 27), the bonus missions (claim
-//! 41), live 8.0's reward map (toy 01a28d77-27f7; claims 32 and 39, the condition at 1a7c1f02),
-//! and a conversation's quest roles (claim 60). Fields are matched by their low 32 bits, as the
-//! oracle decoder matches them.
+//! Ported from the oracle branch: the faction and planet a quest's FQN gives (kessel/src/quest.rs,
+//! its `detect_faction` and `extract_planet` as written), and its branches, steps and tasks, each
+//! numbered by its place in its list, with each task's text slot, map notes and hook
+//! (kessel/src/db/quest.rs, `quest_tasks_from_fields`). The kind is claim 46's, by the design's
+//! rule for #465. The rest is read as the quest research proved it: the name (claim 10's slot 88
+//! of the quest's string id), icon (claim 23), minimum level, difficulty and Command XP (claims 20
+//! and 34), each task's count (claim 71), its hook's name (claim 15: the signed FNV-1a 64 of the
+//! upper-cased name) and the name of the hook-list entry it refers to (claim 16), the requirement
+//! expression and condition (claims 17 to 19 and 27), the bonus missions (claim 41), live 8.0's
+//! reward map (toy 01a28d77-27f7; claims 32 and 39, the condition at 1a7c1f02), and a
+//! conversation's quest roles (claim 60). Fields are matched by their low 32 bits, as the oracle
+//! decoder matches them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -468,22 +468,39 @@ fn roles<'r>(node: &Node, role: Option<&'r str>, found: &mut Vec<(i64, &'r str)>
     }
 }
 
-/// A mission's kind from its FQN alone: claim 46's kinds by claim 1's FQN shapes (class story
-/// `qst.location.<planet>.class.*`, planet missions `qst.location.<planet>.world.*`, bonus
-/// `qst.location.<planet>.bonus.*`, `qst.daily_area.*`, `qst.flashpoint.*`, `qst.operation.*`,
-/// `qst.heroic.*`, `qst.event.*`), and `unknown` for every other.
+/// A mission's kind from its FQN alone, one of claim 46's, by the design's rule for #465
+/// (2026-12-21): the FQN's segments after `qst.` are tested in this order, the first match giving
+/// the kind: a segment containing `weekly`; segments starting `location.pvp.starfighter` (gsf); a
+/// segment `class`; a first segment `flashpoint` or a segment `flashpoint` or `flashpoints`; the
+/// same for `operation`; a segment containing `heroic`; a segment `bonus`; a first segment
+/// `daily_area` or a segment containing `daily`; a first segment `event` or `dynamic_events`; a
+/// segment `world` or `world_arc` (planet); and `unknown` for every other.
 fn kind(fqn: &str) -> &'static str {
-    let segments: Vec<&str> = fqn.split('.').collect();
-    match segments.as_slice() {
-        ["qst", "location", _, "class", _, ..] => "class",
-        ["qst", "location", _, "world", _, ..] => "planet",
-        ["qst", "location", _, "bonus", _, ..] => "bonus",
-        ["qst", "daily_area", _, ..] => "daily",
-        ["qst", "flashpoint", _, ..] => "flashpoint",
-        ["qst", "operation", _, ..] => "operation",
-        ["qst", "heroic", _, ..] => "heroic",
-        ["qst", "event", _, ..] => "event",
-        _ => "unknown",
+    let segments: Vec<&str> = fqn.strip_prefix("qst.").unwrap_or(fqn).split('.').collect();
+    let first = segments.first().copied().unwrap_or_default();
+    let any = |test: &dyn Fn(&str) -> bool| segments.iter().any(|s| test(s));
+    if any(&|s| s.contains("weekly")) {
+        "weekly"
+    } else if segments.starts_with(&["location", "pvp", "starfighter"]) {
+        "gsf"
+    } else if any(&|s| s == "class") {
+        "class"
+    } else if first == "flashpoint" || any(&|s| s == "flashpoint" || s == "flashpoints") {
+        "flashpoint"
+    } else if first == "operation" || any(&|s| s == "operation" || s == "operations") {
+        "operation"
+    } else if any(&|s| s.contains("heroic")) {
+        "heroic"
+    } else if any(&|s| s == "bonus") {
+        "bonus"
+    } else if first == "daily_area" || any(&|s| s.contains("daily")) {
+        "daily"
+    } else if first == "event" || first == "dynamic_events" {
+        "event"
+    } else if any(&|s| s == "world" || s == "world_arc") {
+        "planet"
+    } else {
+        "unknown"
     }
 }
 
@@ -730,26 +747,24 @@ mod tests {
     }
 
     #[test]
-    fn the_kind_is_read_from_the_fqn_alone() {
-        assert_eq!(
-            kind("qst.location.tython.class.jedi_knight.enemy_force"),
-            "class"
-        );
-        assert_eq!(
-            kind("qst.location.tython.world.hero_worship_no_reward"),
-            "planet"
-        );
-        assert_eq!(
-            kind("qst.location.tython.bonus.solo.guardsoftheleader"),
-            "bonus"
-        );
-        assert_eq!(kind("qst.daily_area.yavin_4.patrol"), "daily");
-        assert_eq!(kind("qst.flashpoint.hammer_station.main"), "flashpoint");
-        assert_eq!(kind("qst.operation.eternity_vault.main"), "operation");
-        assert_eq!(kind("qst.heroic.tatooine.one"), "heroic");
-        assert_eq!(kind("qst.event.rakghoul.one"), "event");
-        assert_eq!(kind("qst.exp.seasons.01.ep_02"), "unknown");
-        assert_eq!(kind("qst.location.tython"), "unknown");
+    fn the_kind_is_the_first_rule_the_fqn_matches() {
+        for (fqn, expected) in [
+            ("qst.qtr.conquest.weekly", "weekly"),
+            ("qst.location.pvp.starfighter.daily", "gsf"),
+            ("qst.location.tython.class.jedi_knight.enemy_force", "class"),
+            ("qst.flashpoint.hammer_station.main", "flashpoint"),
+            ("qst.operation.eternity_vault.main", "operation"),
+            ("qst.location.tatooine.world.heroic_2_the_jawa", "heroic"),
+            ("qst.location.tython.bonus.solo.guardsoftheleader", "bonus"),
+            ("qst.daily_area.yavin_4.patrol", "daily"),
+            ("qst.event.rakghoul.one", "event"),
+            ("qst.location.tython.world.hero_worship_no_reward", "planet"),
+            ("qst.exp.seasons.01.ep_02", "unknown"),
+            // Two rules match; the first, weekly, wins over daily.
+            ("qst.daily_area.ossus.weekly_world_boss", "weekly"),
+        ] {
+            assert_eq!(kind(fqn), expected, "{fqn}");
+        }
     }
 
     #[test]
