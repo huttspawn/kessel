@@ -1,4 +1,4 @@
-# Generated from FR-KESSEL-029 (revision 11). Do not hand-edit.
+# Generated from FR-KESSEL-029 (revision 12). Do not hand-edit.
 # Fixtures: tests/fixtures/, cut from the live install (~/swtor/Assets) and the 8.0 PTS install (~/swtor-pts/Assets) on 2026-12-04;
 # live version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121;
 # PTS version.txt: apesVersion=2676.25.0, codeChangelist=1079511, dbVersion=20250326000554.
@@ -28,10 +28,10 @@ Feature: Each changed or new file is cut into units, each recorded with where it
 
   @criterion-01a24289-b642-7012-b8ea-2170c6ca6e7a
   # crate: the kessel app
-  Scenario: A unit no flow decodes has no tree
-    Given a unit event of a kind no flow decodes
-    When the load runs
-    Then its spice_unit row holds its size and no tree
+  Scenario: A unit no decoder gives a tree to has no tree
+    Given a fixture assets directory cut from the live install holding buckets.info
+    When kessel's agent loads it
+    Then buckets.info's spice_unit row holds its size and no tree
 
   @criterion-01a24289-b642-7012-b8ea-21805177ed9f
   # crate: the kessel app

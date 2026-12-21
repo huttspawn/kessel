@@ -1,7 +1,7 @@
-# Generated from FR-KESSEL-039 (revision 12). Do not hand-edit.
+# Generated from FR-KESSEL-039 (revision 13). Do not hand-edit.
 # Fixtures: tests/fixtures/, cut from the live install (~/swtor/Assets) on 2026-12-04;
 # its version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121.
-Feature: Each unit kind is decoded by its flow, whose processors read the unit's bytes from the byte store
+Feature: Each file kessel reads is read from its archive, cut and decoded by its read step
 
   @criterion-01a24321-f2f5-7901-87a5-ee20960432e2
   # crate: kessel-proc

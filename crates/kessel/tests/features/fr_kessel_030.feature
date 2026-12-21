@@ -1,4 +1,4 @@
-# Generated from FR-KESSEL-030 (revision 11). Do not hand-edit.
+# Generated from FR-KESSEL-030 (revision 12). Do not hand-edit.
 # Fixtures: tests/fixtures/, cut from the live install (~/swtor/Assets) and the 8.0 PTS install (~/swtor-pts/Assets) on 2026-12-04;
 # live version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121;
 # PTS version.txt: apesVersion=2676.25.0, codeChangelist=1079511, dbVersion=20250326000554.
@@ -68,14 +68,14 @@ Feature: After the baseline, a load sends only what changed
   Scenario: The check event follows the load's last event
     Given a fixture assets directory cut from the live install
     When kessel's agent loads it
-    Then the build's check event is sent once, after two reads of _events at least two heartbeats apart found no event of the load lanes left to do
+    Then the build's check event is sent once, after every read event of the load has finished
     And spice_check holds the build's rows
 
   @criterion-01a2428e-769f-7a92-ba9a-ad7dadca49ab
   # crate: the kessel app
   Scenario: No check event while an event of the load is left to do
-    Given a load whose last read event in the load lanes has no 2 and no -1
-    When the producer reads _events twice, two heartbeats apart
+    Given a load whose last read event has not finished
+    When the producer looks for work left to do
     Then the producer does not send the build's check event
 
   @criterion-01a24357-7f4a-7911-a950-e39358ada8f7
@@ -90,7 +90,7 @@ Feature: After the baseline, a load sends only what changed
   Scenario: A file is written whole by its read step
     Given a fixture assets directory cut from the live install holding one bucket file
     When kessel's agent loads it
-    Then the bucket's spice_file row, its spice_unit_in rows, its new units and their trees are written in one transaction by its read step
+    Then the bucket's spice_file row, its spice_unit_in rows, its new units and their trees are all in spice
 
   @criterion-01a24357-7f4a-7911-a950-e3c6b58f7b61
   # crate: the kessel app

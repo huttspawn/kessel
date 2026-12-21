@@ -1991,28 +1991,7 @@ fn string_ref(world: &World) {
     }
 }
 
-// FR-KESSEL-039: unpack.
-
-#[given("a fanned-out row that reaches its child flow as one field holding an object")]
-fn fanned_out(world: &mut World) {
-    mount_stb(world);
-}
-
-#[when("unpack.store runs")]
-fn unpack_store(world: &mut World) {
-    read_stb(world);
-}
-
-#[then("the stored row holds that object's fields as its columns")]
-fn unpacked(world: &World) {
-    let got = rows(
-        world,
-        "SELECT count(*), count(DISTINCT id1), min(content = (SELECT content FROM spice_stb)) \
-         FROM spice_string",
-    );
-    assert_eq!(got[0][0], json!(u32_at(&world.unit, 3)));
-    assert_eq!(got[0][2], json!(1));
-}
+// FR-KESSEL-039: decode_stream reads no spice.
 
 #[given("a unit of kind object in the byte store and no spice database open")]
 fn no_spice(world: &mut World) {

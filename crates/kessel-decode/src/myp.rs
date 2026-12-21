@@ -200,3 +200,40 @@ fn decompress(entry: &Entry, packed: &[u8]) -> Result<Vec<u8>, String> {
         (flag, _) => Err(format!("compression flag {flag}")),
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::Archive;
+
+    /// An archive whose header gives `file_count` at byte 24 and `file_tables` at byte 28, and
+    /// whose chain is two tables of one stored entry each.
+    fn archive(file_count: u32, file_tables: u32) -> Vec<u8> {
+        let mut b = b"MYP\0".to_vec();
+        b.resize(40, 0);
+        b[12..20].copy_from_slice(&40_u64.to_le_bytes());
+        b[24..28].copy_from_slice(&file_count.to_le_bytes());
+        b[28..32].copy_from_slice(&file_tables.to_le_bytes());
+        let second: u64 = 40 + 12 + 34;
+        for (key, next) in [(1_u64, second), (2, 0)] {
+            b.extend_from_slice(&1_u32.to_le_bytes());
+            b.extend_from_slice(&next.to_le_bytes());
+            let mut entry = [0_u8; 34];
+            entry[0..8].copy_from_slice(&1_u64.to_le_bytes());
+            entry[20..28].copy_from_slice(&key.to_le_bytes());
+            b.extend_from_slice(&entry);
+        }
+        b
+    }
+
+    #[test]
+    fn the_header_gives_file_tables_at_28_and_the_file_count_at_24_and_the_chain_is_followed() {
+        let path = std::env::temp_dir().join(format!("kessel-myp-{}.tor", std::process::id()));
+        std::fs::write(&path, archive(7, 1)).unwrap();
+        let read = Archive::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((read.file_tables, read.file_count), (1, 7));
+        let keys: Vec<u64> = read.entries.iter().map(|e| e.key).collect();
+        assert_eq!(keys, [1, 2]);
+    }
+}

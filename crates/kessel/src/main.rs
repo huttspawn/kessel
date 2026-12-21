@@ -229,23 +229,26 @@ async fn load_and_check(
     .await
     .map_err(|e| Fail::Rannoch(e.to_string()))??;
     let reads = ready(spice)?;
+    let since = rannoch_core::clock::new_id().to_string();
     kessel::send_check(&sender, &reads, &build).await?;
-    checked(&reads, &build).await?;
+    checked(&reads, &since, &build).await?;
     Ok(build)
 }
 
-/// Waits until the build's check event has its 2, by which its rows are written; fails on a -1
-/// about it.
-async fn checked(reads: &Connection, build: &str) -> Result<(), Fail> {
+/// Waits until the build's check event whose id comes after `since` has its 2, by which its rows
+/// are written; fails on a -1 about it. An earlier run's check event of the same build is not
+/// this one. Ids are `UUIDv7`, so they order by time; rowids do not, since a trimmed lane deletes
+/// rows and SQLite gives a later row a rowid freed below the highest one seen.
+async fn checked(reads: &Connection, since: &str, build: &str) -> Result<(), Fail> {
     loop {
         tokio::time::sleep(Duration::from_millis(100)).await;
         let ended: Option<(i64, String)> = reads
             .query_row(
                 "SELECT s.status, s.data FROM _events e JOIN _events s ON s.source = e.id \
-                 WHERE e.ty = ?1 AND e.status = 0 AND e.source IS NULL \
+                 WHERE e.id > ?3 AND e.ty = ?1 AND e.status = 0 AND e.source IS NULL \
                  AND json_extract(e.data, '$.build') = ?2 AND s.status IN (2, -1) \
                  ORDER BY s.status LIMIT 1",
-                params![ty::CHECK, build],
+                params![ty::CHECK, build, since],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;

@@ -263,11 +263,20 @@ pub async fn send_check(
         .max()
         .unwrap_or_default();
     let left = || reads.query_row(LEFT_TO_DO, [&tys], |r| r.get::<_, bool>(0));
+    until_quiet(Duration::from_millis(heartbeat), left).await?;
+    send(sender, ty::CHECK, json!({ "build": build }))
+}
+
+/// Returns once two calls of `left`, at least two heartbeats apart, find nothing left to do.
+async fn until_quiet(
+    heartbeat: Duration,
+    left: impl Fn() -> rusqlite::Result<bool>,
+) -> Result<(), Error> {
     loop {
         if !left()? {
-            tokio::time::sleep(Duration::from_millis(heartbeat) * 2).await;
+            tokio::time::sleep(heartbeat * 2).await;
             if !left()? {
-                return send(sender, ty::CHECK, json!({ "build": build }));
+                return Ok(());
             }
         }
         tokio::time::sleep(BUSY_WAIT).await;
@@ -327,4 +336,51 @@ fn send(sender: &Sender<u16, Value>, ty: u16, data: Value) -> Result<(), Error> 
         })
         .map(drop)
         .map_err(Error::Send)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    use tokio::time::Instant;
+
+    use super::until_quiet;
+
+    /// Runs `until_quiet` with a 20 ms heartbeat over reads that find work left as `answers`
+    /// says, in turn, and nothing after them; gives the time of each read.
+    async fn reads(answers: &[bool]) -> Vec<Duration> {
+        let start = Instant::now();
+        let times = RefCell::new(Vec::new());
+        let left = || {
+            let mut times = times.borrow_mut();
+            let answer = answers.get(times.len()).copied().unwrap_or(false);
+            times.push(start.elapsed());
+            Ok(answer)
+        };
+        until_quiet(Duration::from_millis(20), left).await.unwrap();
+        times.into_inner()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_check_waits_for_two_quiet_reads_two_heartbeats_apart() {
+        let times = reads(&[]).await;
+        assert_eq!(times.len(), 2);
+        assert!(
+            times[1].checked_sub(times[0]).unwrap() >= Duration::from_millis(40),
+            "{times:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn work_found_between_two_reads_starts_the_wait_again() {
+        // Quiet, then work on the second read: the next two reads that find nothing end it.
+        let times = reads(&[false, true, true]).await;
+        assert_eq!(times.len(), 5);
+        assert!(
+            times[4].checked_sub(times[3]).unwrap() >= Duration::from_millis(40),
+            "{times:?}"
+        );
+    }
 }
