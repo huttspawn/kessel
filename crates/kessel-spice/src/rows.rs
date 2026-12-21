@@ -31,12 +31,14 @@ impl Spice {
     /// value one row, an object whose fields are the row's columns, or a list of rows. A row
     /// whose key spice already holds is ignored. A string is written as text, an integer as an
     /// integer, a real as a real, a bool as 0 or 1, a null as NULL, and a list or an object as
-    /// its JSON text.
+    /// its JSON text. After the commit, a write-ahead log larger than 1 GiB is checkpointed and
+    /// truncated.
     ///
     /// # Errors
     /// [`Error::Row`] when a table or column name is not a plain name, a row is not an object, or
     /// an integer is above `i64::MAX`; [`Error::Sql`] when SQLite refuses a row or the
-    /// transaction. Nothing is written then.
+    /// transaction, and nothing is written then, or refuses the checkpoint for a reason other
+    /// than a busy log, after the rows are written.
     pub fn write(&self, rows: &Map<String, Value>) -> Result<(), Error> {
         let mut conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -51,7 +53,27 @@ impl Spice {
             }
         }
         tx.commit()?;
-        Ok(())
+        truncate_log(&conn)
+    }
+}
+
+/// The size of the store's write-ahead log above which a send that commits starts it over.
+const LOG_LIMIT: u64 = 1 << 30;
+
+/// When the `-wal` file of the database `conn` writes is larger than [`LOG_LIMIT`], copies the
+/// log back into the database, starts it over and truncates it to zero. A checkpoint that finds
+/// the log busy leaves it for the next commit; a log whose size cannot be read is not over.
+fn truncate_log(conn: &Connection) -> Result<(), Error> {
+    let Some(db) = conn.path().filter(|p| !p.is_empty()) else {
+        return Ok(());
+    };
+    let size = std::fs::metadata(format!("{db}-wal")).map_or(0, |m| m.len());
+    if size <= LOG_LIMIT {
+        return Ok(());
+    }
+    match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
+        Err(e) if e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) => Err(e.into()),
+        _ => Ok(()),
     }
 }
 
@@ -168,6 +190,34 @@ mod tests {
             all(&spice),
             [("a".to_owned(), None, None, "first".to_owned())]
         );
+    }
+
+    #[test]
+    fn a_log_past_the_limit_is_truncated_after_the_next_send() {
+        let dir = std::env::temp_dir().join(format!("kessel-spice-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("spice.sqlite");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+             CREATE TABLE t (k TEXT PRIMARY KEY, j TEXT NOT NULL);",
+        )
+        .unwrap();
+        let spice = Spice::new(conn);
+        let wal = dir.join("spice.sqlite-wal");
+        // The log past the limit: its frames, then a sparse tail SQLite does not read.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&wal)
+            .unwrap()
+            .set_len(LOG_LIMIT + 1)
+            .unwrap();
+        spice
+            .write(&rows(json!({ "t": { "k": "a", "j": "one" } })))
+            .unwrap();
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+        drop(spice);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
