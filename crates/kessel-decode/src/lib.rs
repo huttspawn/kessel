@@ -24,7 +24,8 @@
 //! A domain decoder turns a unit's bytes into the domain's named facts, each a [`Fact`] about a
 //! thing (an object's FQN or a singleton row's row name) with its raw value, and says in its
 //! [`Decoded`] which fields it left undecoded and which things it could not decode: [`eras`] reads
-//! the era specs of the singleton qstErasPrototype.
+//! the era specs of the singleton qstErasPrototype, and [`gsf`]'s functions Galactic Starfighter's
+//! ships, components, upgrades and crew, one function per source unit.
 
 mod acb;
 mod amx;
@@ -38,6 +39,7 @@ mod decode;
 mod eras;
 mod facefx;
 mod gr2;
+pub mod gsf;
 mod jba;
 mod mph;
 mod myp;

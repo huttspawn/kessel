@@ -15,9 +15,11 @@
 //! - `check` reads spice through a read-only connection of its own and sends the build's
 //!   `spice_check` rows.
 //!
-//! After the check, three steps take a build (`{"build": <spice build key>}`):
+//! After the check, four steps take a build (`{"build": <spice build key>}`):
 //! - `eras` decodes the build's era specs into `spice_named_fact` rows, with its `spice_check`
 //!   record of the fields it left and the specs it could not decode.
+//! - `gsf` decodes the build's Galactic Starfighter ships, components and crew into
+//!   `spice_named_fact` rows, one per column of their views rows, with its `spice_check` record.
 //! - `ryll` compares the build's decoded facts with those of the line's build before it and sends
 //!   what changed as `ryll_change` rows.
 //! - `views` writes the line's views file from the latest build's decoded facts, through a
@@ -29,6 +31,7 @@
 
 mod check;
 mod eras;
+mod gsf;
 mod lookup3;
 mod ryll;
 mod views;
@@ -58,6 +61,8 @@ enum Run {
     Check,
     /// Sends the build's era specs' decoded facts and their record.
     Eras,
+    /// Sends the build's GSF ships', components' and crew's decoded facts and their record.
+    Gsf,
     /// Sends what changed in the build's decoded facts since the line's build before it.
     Ryll,
     /// Writes the line's views file and gives what it wrote.
@@ -95,7 +100,7 @@ pub struct Processor {
 
 impl Processor {
     /// The processor registered under `name`: `read` reads the archives in `assets` and keeps
-    /// units' bytes in `store`, from which `eras` reads them; each sends its rows to `spice`;
+    /// units' bytes in `store`, from which `eras` and `gsf` read them; each sends its rows to `spice`;
     /// every one but `build` reads the spice database at `path`; `views` writes each line's views
     /// file in `views`. `None` when kessel-proc has no processor of that name.
     #[must_use]
@@ -117,6 +122,7 @@ impl Processor {
             })),
             "check" => Run::Check,
             "eras" => Run::Eras,
+            "gsf" => Run::Gsf,
             "ryll" => Run::Ryll,
             "views" => Run::Views,
             _ => return None,
@@ -145,6 +151,7 @@ impl Processor {
             Run::Read(read) => read.rows(&self.path, input),
             Run::Check => check::check(&self.path, input),
             Run::Eras => eras::eras(&self.store, &self.path, input),
+            Run::Gsf => gsf::gsf(&self.store, &self.path, input),
             Run::Ryll => ryll::ryll(&self.path, input, step),
             Run::Views => Ok(Map::new()),
         }

@@ -4,9 +4,11 @@
 //!
 //! It opens the file with a connection of its own, creates its tables when they are missing, and
 //! computes every row of the build from the build's `spice_named_fact` rows: `eras`, one row per
-//! era spec, and `era_mission`, one row per mission at each position of an era, with its rank. An
-//! absent fact is NULL, and an id the build could not resolve is the text
-//! `not in the build: <raw value>`. Each
+//! era spec, and `era_mission`, one row per mission at each position of an era, with its rank; and
+//! `gsf_ships`, `gsf_components` and `gsf_crew` (FR-KESSEL-077), one row per ship, component and
+//! crew member, each fact about it giving the column it is named as. An absent fact is NULL, an id
+//! the build could not resolve is the text `not in the build: <raw value>`, and a fact whose value
+//! is a JSON array or object is the JSON text it was recorded as. Each
 //! row carries in `changed_in` the build its content last changed in: a row whose content equals
 //! its content in the line's previous build keeps the file's `changed_in` when the file holds it
 //! with that same content, and otherwise takes the oldest of the line's builds back from this one
@@ -24,6 +26,10 @@ use serde_json::{Map, Value, json};
 
 /// An era spec's row name begins so: the singleton's FQN and its map's field id.
 const ERA: &str = "qstErasPrototype#400000459584dda3#";
+/// A ship's and a crew member's row names begin so; a component's FQN holds `_scs.`.
+const SHIP: &str = "scFFShipsDataPrototype#4000004cd38cb78a#";
+const CREW: &str = "scffCrewPrototype#4000004193325efa#";
+const COMPONENT: &str = "_scs.";
 
 /// A table of the views file: its definition, its columns but `changed_in`, the first `key` of
 /// them its key.
@@ -61,8 +67,85 @@ const ERA_MISSION: Table = Table {
     key: 3,
 };
 
+const GSF_SHIPS: Table = Table {
+    name: "gsf_ships",
+    create: "CREATE TABLE IF NOT EXISTS gsf_ships (ship TEXT PRIMARY KEY, name TEXT, \
+             description TEXT, permission_bit INTEGER, stats_save_index INTEGER, faction TEXT, \
+             class TEXT, chassis_stats TEXT NOT NULL, requisition_price INTEGER, \
+             cartel_market INTEGER NOT NULL, default_loadout TEXT NOT NULL, slots TEXT NOT NULL, \
+             changed_in TEXT NOT NULL)",
+    columns: &[
+        "ship",
+        "name",
+        "description",
+        "permission_bit",
+        "stats_save_index",
+        "faction",
+        "class",
+        "chassis_stats",
+        "requisition_price",
+        "cartel_market",
+        "default_loadout",
+        "slots",
+    ],
+    key: 1,
+};
+
+const GSF_COMPONENTS: Table = Table {
+    name: "gsf_components",
+    create: "CREATE TABLE IF NOT EXISTS gsf_components (component TEXT PRIMARY KEY, ship TEXT, \
+             name TEXT, description TEXT, type TEXT, slots TEXT NOT NULL, highest_tier INTEGER, \
+             unlock_cost INTEGER, upgrades TEXT NOT NULL, ability TEXT, \
+             not_in_client TEXT NOT NULL, changed_in TEXT NOT NULL)",
+    columns: &[
+        "component",
+        "ship",
+        "name",
+        "description",
+        "type",
+        "slots",
+        "highest_tier",
+        "unlock_cost",
+        "upgrades",
+        "ability",
+        "not_in_client",
+    ],
+    key: 1,
+};
+
+const GSF_CREW: Table = Table {
+    name: "gsf_crew",
+    create: "CREATE TABLE IF NOT EXISTS gsf_crew (crew TEXT PRIMARY KEY, companion TEXT, \
+             faction TEXT, positions TEXT NOT NULL, passives TEXT NOT NULL, active TEXT, \
+             experience_cost INTEGER, default_in TEXT NOT NULL, changed_in TEXT NOT NULL)",
+    columns: &[
+        "crew",
+        "companion",
+        "faction",
+        "positions",
+        "passives",
+        "active",
+        "experience_cost",
+        "default_in",
+    ],
+    key: 1,
+};
+
 /// The views file's tables, in the order the step writes and reports them.
-const TABLES: [&Table; 2] = [&ERAS, &ERA_MISSION];
+const TABLES: [&Table; 5] = [&ERAS, &ERA_MISSION, &GSF_SHIPS, &GSF_COMPONENTS, &GSF_CREW];
+
+/// The table of `TABLES` whose rows a GSF thing keys, if it keys one.
+fn gsf_table(thing: &str) -> Option<usize> {
+    if thing.starts_with(SHIP) {
+        Some(2)
+    } else if thing.starts_with(CREW) {
+        Some(4)
+    } else if !thing.contains('#') && thing.contains(COMPONENT) {
+        Some(3)
+    } else {
+        None
+    }
+}
 
 /// The era facts an `eras` column gives, by the column's place.
 const ERA_FACTS: [(&str, usize); 7] = [
@@ -198,7 +281,7 @@ pub(crate) fn views(spice: &Path, dir: &Path, input: &Map<String, Value>) -> Res
 /// The line's builds' rows, computed once each from their decoded facts.
 struct Builds<'c> {
     conn: &'c Connection,
-    rows: HashMap<String, [Rows; 2]>,
+    rows: HashMap<String, [Rows; 5]>,
 }
 
 impl Builds<'_> {
@@ -243,11 +326,12 @@ impl Builds<'_> {
     }
 }
 
-/// Every row of `build`, per table, from its decoded facts about era specs. Fails, naming the
-/// build, the thing and the fact, on a fact whose value is not JSON.
-fn rows(conn: &Connection, build: &str) -> Result<[Rows; 2], String> {
+/// Every row of `build`, per table, from its decoded facts about era specs, ships, components and
+/// crew. Fails, naming the build, the thing and the fact, on a fact whose value is not JSON.
+fn rows(conn: &Connection, build: &str) -> Result<[Rows; 5], String> {
     let mut eras = Rows::new();
     let mut missions = Rows::new();
+    let mut gsf = [Rows::new(), Rows::new(), Rows::new()];
     let sql = |e: rusqlite::Error| e.to_string();
     let mut statement = conn
         .prepare("SELECT thing, name, value FROM spice_named_fact WHERE build = ?1")
@@ -259,12 +343,33 @@ fn rows(conn: &Connection, build: &str) -> Result<[Rows; 2], String> {
             r.get(1).map_err(sql)?,
             r.get(2).map_err(sql)?,
         );
-        if !thing.starts_with(ERA) {
+        let table = gsf_table(&thing);
+        if !thing.starts_with(ERA) && table.is_none() {
             continue;
         }
-        let value: Value = serde_json::from_str(&value).map_err(|e| {
+        let parsed: Value = serde_json::from_str(&value).map_err(|e| {
             format!("the fact {name} of {thing} in {build} is not JSON ({value:?}): {e}")
         })?;
+        if let Some(n) = table {
+            let columns = TABLES[n].columns;
+            let Some(at) = columns.iter().skip(1).position(|c| *c == name) else {
+                continue;
+            };
+            let cell = match &parsed {
+                Value::Array(_) => Cell::Text(value),
+                Value::Object(o) if !o.contains_key("not_in_build") => Cell::Text(value),
+                other => Cell::of(other),
+            };
+            let key = Cell::Text(thing);
+            let row = gsf[n - 2].entry(vec![key.clone()]).or_insert_with(|| {
+                let mut row = vec![Cell::Null; columns.len()];
+                row[0] = key;
+                row
+            });
+            row[at + 1] = cell;
+            continue;
+        }
+        let value = parsed;
         let era = Cell::Text(thing);
         let row = eras.entry(vec![era.clone()]).or_insert_with(|| {
             let mut row = vec![Cell::Null; ERAS.columns.len()];
@@ -284,7 +389,8 @@ fn rows(conn: &Connection, build: &str) -> Result<[Rows; 2], String> {
             missions.insert(key, row);
         }
     }
-    Ok([eras, missions])
+    let [ships, components, crew] = gsf;
+    Ok([eras, missions, ships, components, crew])
 }
 
 /// Every row the file's `table` holds, by key, with its `changed_in`.

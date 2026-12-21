@@ -3,7 +3,7 @@
 //! delta and check event, FR-KESSEL-032's and FR-KESSEL-039's read step, FR-KESSEL-041's load
 //! lanes, FR-KESSEL-043's `kessel load`, FR-KESSEL-048's rev 6 kinds kept, and FR-KESSEL-070 to
 //! 072's eras: decoded in the load's flows, compared by ryll and published in the live line's
-//! views file.
+//! views file, and FR-KESSEL-077's GSF ships, components and crew, published in the same file.
 //!
 //! The settings are the repository's kessel.toml, its flow folder named by its full path, loaded
 //! once for the process, so every scenario runs in the load lanes it names and rannoch reads the
@@ -61,6 +61,14 @@
 //!   buckets for 8.0 and 828 in 563 for 7.9. The eras scenarios load them as `kessel load` does,
 //!   running the build's steps after the check, `--valid` 2026-11-19 for 7.9 and 2026-12-15 for
 //!   8.0.
+//! - `27318942-gsf/`, cut on 2026-12-21 from the same live 8.0 build: its version.txt and
+//!   stb.manifest entries as `27318942/` holds them; `swtor_main_global_1.tor`, client.gom's entry
+//!   as it is and, cut as `27318942/`'s buckets are, the 1,734 GSF objects of 809 buckets: the nine
+//!   GSF singletons, the 1,128 component objects (`*_scs.*`), the 406 tal.spvp.* and 131
+//!   abl.spvp.* objects, the five class packages pkg.spvp.scout, striker, gunship, bomber and
+//!   infiltrator, and the 55 crew members' companions; and `swtor_en-us_global_1.tor`, the en-us
+//!   string tables str.spvp.ships, str.spvp.components, str.tal and str.abl as they are. The GSF
+//!   scenarios load it as `kessel load` does, `--valid` 2026-12-15.
 //!
 //! Neither install holds a zlib entry, so the zlib scenario writes one. The live install's one
 //! scan that reads text as a name (a '.' at byte 70,663 of bucket 755) lies in a zstd payload,
@@ -581,6 +589,7 @@ impl Spice {
             ("read", ty::READ),
             ("check", ty::CHECK),
             ("eras", ty::ERAS),
+            ("gsf", ty::GSF),
             ("ryll", ty::RYLL),
             ("views", ty::VIEWS),
         ];
@@ -774,7 +783,7 @@ async fn run_steps(
 ) -> Value {
     kessel::ended(reads, since, ty::CHECK, build).await.unwrap();
     let mut written = Value::Null;
-    for ty in [ty::ERAS, ty::RYLL, ty::VIEWS] {
+    for ty in [ty::ERAS, ty::GSF, ty::RYLL, ty::VIEWS] {
         written = send_step(sender, reads, ty, build).await;
     }
     written
@@ -3044,7 +3053,16 @@ fn prints_the_summary(world: &mut World) {
         .iter()
         .map(|l| l.split('\t').nth(2).unwrap())
         .collect();
-    assert_eq!(views, ["eras", "era_mission"]);
+    assert_eq!(
+        views,
+        [
+            "eras",
+            "era_mission",
+            "gsf_ships",
+            "gsf_components",
+            "gsf_crew"
+        ]
+    );
     for line in &lines[..summary] {
         let cells: Vec<&str> = line.split('\t').collect();
         let is_row = checks.iter().any(|r| {
@@ -3540,7 +3558,9 @@ fn the_eras_tables(world: &mut World) {
         &conn,
         "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
     );
-    assert_eq!(tables, [[json!("era_mission")], [json!("eras")]]);
+    for table in ["era_mission", "eras"] {
+        assert!(tables.contains(&vec![json!(table)]), "{tables:?}");
+    }
 }
 
 /// The columns of the live line's views file's `table`, in order.
@@ -3790,11 +3810,11 @@ fn the_rest_unchanged(world: &mut World) {
     // The views step rewrote exactly those rows and added the new ones.
     let written = world.written.last().unwrap();
     assert_eq!(
-        written,
-        &json!({
-            "eras": { "rows": 23, "added": 1, "rewritten": 2, "removed": 0 },
-            "era_mission": { "rows": 795, "added": 6, "rewritten": 6, "removed": 0 },
-        })
+        [&written["eras"], &written["era_mission"]],
+        [
+            &json!({ "rows": 23, "added": 1, "rewritten": 2, "removed": 0 }),
+            &json!({ "rows": 795, "added": 6, "rewritten": 6, "removed": 0 }),
+        ]
     );
 }
 
@@ -3971,6 +3991,773 @@ fn no_era_state(world: &mut World) {
     let mut expected = ERAS_COLUMNS.to_vec();
     expected.sort_unstable();
     assert_eq!(named, expected);
+}
+
+// FR-KESSEL-077: GSF ships, components and crew, decoded by the load's gsf step and published in
+// the live line's views file.
+
+/// The GSF fixture: the live 8.0 build 27318942's GSF units, cut on 2026-12-21.
+const GSF: &str = "27318942-gsf";
+
+/// The row names and FQNs the GSF scenarios name.
+const RYCER: &str = "scFFShipsDataPrototype#4000004cd38cb78a#7092766420252289408";
+const RAPID_FIRE: &str = "pweap_imp_striker_rapid_fire_scs.imp_striker.fighter_a";
+const KOIOGRAN: &str = "eng_imp_striker_koiogran_scs.imp_striker.fighter_a";
+const ASHY: &str = "scffCrewPrototype#4000004193325efa#2794945964843051730";
+const RISHA: &str = "scffCrewPrototype#4000004193325efa#1008447627379505762";
+/// The crew package only the infiltrator ships name.
+const INFILTRATOR_PACKAGE: i64 = -1_948_357_924_299_688_865;
+
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) that holds scFFShipsDataPrototype, scFFShipCostPrototype, pkg.spvp.striker, the 30 components MasterComponentMap lists for the F-T6 Rycer, and the IL-5 Ocula"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) that holds scFFShipDefaultLoadoutsPrototype, MasterComponentMap and the F-T6 Rycer's components"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) that holds pweap_imp_striker_rapid_fire_scs.imp_striker.fighter_a and scFFComponentsCostPrototype"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding pweap_imp_striker_rapid_fire_scs.imp_striker.fighter_a, scFFComponentUpgradePackagesPrototype, its tal.spvp.laser.rapid_fire_laser.* talents and scFFComponentUpgradesCostPrototype, and their strings"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding eng_imp_striker_koiogran_scs.imp_striker.fighter_a, abl.spvp.engine.koiogran, scFFComponentUpgradePackagesPrototype, its tal.spvp.engine.koiogran_turn.* talents and both cost prototypes, and their strings"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding eng_imp_striker_koiogran_scs.imp_striker.fighter_a and abl.spvp.engine.koiogran"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) that holds the 40 ships of scFFShipDataShips, among them the six whose stat package is pkg.spvp.infiltrator (ICA-X Tormentor, ICA-2B Frostburn, ICA-3A - Sable Claw, X7-Mirage, X5-Whisper and Banshee), and all 1,128 component copies, 168 of them on those six ships, and scffCrewPrototype and scffCrewPackagesPrototype"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) that holds scffCrewPrototype, scffCrewPackagesPrototype and scFFShipsDataPrototype"
+)]
+fn the_gsf_fixture(world: &mut World) {
+    kept_fixture(world, LIVE_80);
+    world.install = fixtures(GSF);
+}
+
+/// Every row of the live line's views table `table`, by its key, its columns by name; a column
+/// holding a JSON array or object is given parsed.
+fn gsf_rows(world: &World, table: &str) -> std::collections::BTreeMap<String, Map<String, Value>> {
+    let conn = Connection::open(live_views(world)).unwrap();
+    let names = columns(world, table);
+    rows_in(&conn, &format!("SELECT * FROM {table}"))
+        .into_iter()
+        .map(|row| {
+            let row: Map<String, Value> = names
+                .iter()
+                .map(|n| n.as_str().unwrap().to_owned())
+                .zip(row)
+                .map(|(name, cell)| {
+                    let parsed = cell
+                        .as_str()
+                        .filter(|t| t.starts_with('[') || t.starts_with('{'))
+                        .map(|t| serde_json::from_str(t).unwrap());
+                    (name, parsed.unwrap_or(cell))
+                })
+                .collect();
+            let key = names[0].as_str().unwrap();
+            (row[key].as_str().unwrap().to_owned(), row)
+        })
+        .collect()
+}
+
+/// The row keyed `key` of the live line's views table `table`.
+fn gsf_row(world: &World, table: &str, key: &str) -> Map<String, Value> {
+    gsf_rows(world, table)
+        .remove(key)
+        .unwrap_or_else(|| panic!("no {table} row {key}"))
+}
+
+/// The name of each published component, by FQN.
+fn component_names(world: &World) -> std::collections::HashMap<String, String> {
+    gsf_rows(world, "gsf_components")
+        .into_iter()
+        .map(|(fqn, row)| (fqn, row["name"].as_str().unwrap().to_owned()))
+        .collect()
+}
+
+/// A recorded JSON column's text, as the views file holds it.
+fn raw_column(world: &World, table: &str, column: &str, key: &str) -> String {
+    let conn = Connection::open(live_views(world)).unwrap();
+    let key_column = columns(world, table)[0].as_str().unwrap().to_owned();
+    conn.query_row(
+        &format!("SELECT {column} FROM {table} WHERE {key_column} = ?1"),
+        [key],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// The bytes of the build's unit whose FQN is `fqn`, from the scenario's byte store.
+fn gsf_unit(world: &World, fqn: &str) -> Vec<u8> {
+    let content = rows(
+        world,
+        &format!(
+            "SELECT o.content FROM spice_object o WHERE o.fqn = '{fqn}' AND o.content IN \
+             (SELECT i.unit FROM spice_file f JOIN spice_unit_in i ON i.file = f.content \
+             WHERE f.build = '{}')",
+            LIVE_80.2
+        ),
+    );
+    store(world).get(content[0][0].as_str().unwrap()).unwrap()
+}
+
+#[then(
+    "gsf_ships holds one row keyed scFFShipsDataPrototype#4000004cd38cb78a#7092766420252289408, named \"F-T6 Rycer\", whose description begins \"The ultimate Imperial dogfighter, the F-T6 Rycer (named for an ace Imperial pilot of the last war)\""
+)]
+fn the_rycer_row(world: &mut World) {
+    let row = gsf_row(world, "gsf_ships", RYCER);
+    assert_eq!(row["name"], json!("F-T6 Rycer"));
+    let description = row["description"].as_str().unwrap();
+    assert!(
+        description.starts_with(
+            "The ultimate Imperial dogfighter, the F-T6 Rycer (named for an ace Imperial pilot of the last war)"
+        ),
+        "{description}"
+    );
+}
+
+#[then("its permission bit is 1683 and its stats save index 7")]
+fn the_rycer_indexes(world: &mut World) {
+    let row = gsf_row(world, "gsf_ships", RYCER);
+    assert_eq!(
+        (
+            row["permission_bit"].clone(),
+            row["stats_save_index"].clone()
+        ),
+        (json!(1683), json!(7))
+    );
+}
+
+#[then("its faction is imp, as its components' FQNs (..._scs.imp_striker.fighter_a) name it")]
+fn the_rycer_faction(world: &mut World) {
+    assert_eq!(gsf_row(world, "gsf_ships", RYCER)["faction"], json!("imp"));
+    // Its components, the published components of its ship, all name the Empire after _scs.
+    let components: Vec<String> = gsf_rows(world, "gsf_components")
+        .into_iter()
+        .filter(|(_, row)| row["ship"] == json!(RYCER))
+        .map(|(fqn, _)| fqn)
+        .collect();
+    assert!(!components.is_empty());
+    assert!(
+        components
+            .iter()
+            .all(|c| c.ends_with("_scs.imp_striker.fighter_a")),
+        "{components:?}"
+    );
+}
+
+#[then(
+    "its class is striker, from pkg.spvp.striker, whose 44 chassis stats include STAT_cbt_health_max 1525, stat_spc_power_shields_max 4250, STAT_spc_power_shieldsregenrate 198, stat_spc_power_shields_recentlyconsumed_delay 6, stat_spc_power_blasters_max 110 and stat_spc_power_engines_max 125"
+)]
+fn the_rycer_chassis(world: &mut World) {
+    let row = gsf_row(world, "gsf_ships", RYCER);
+    assert_eq!(row["class"], json!("striker"));
+    let stats = row["chassis_stats"].as_object().unwrap();
+    assert_eq!(stats.len(), 44);
+    for (member, value) in [
+        ("STAT_cbt_health_max", 1525),
+        ("stat_spc_power_shields_max", 4250),
+        ("STAT_spc_power_shieldsregenrate", 198),
+        ("stat_spc_power_shields_recentlyconsumed_delay", 6),
+        ("stat_spc_power_blasters_max", 110),
+        ("stat_spc_power_engines_max", 125),
+    ] {
+        assert_eq!(stats[member], json!(value), "{member}");
+    }
+    // Written in the STAT members' order, the shortest decimal of each f32.
+    let raw = raw_column(world, "gsf_ships", "chassis_stats", RYCER);
+    assert!(raw.starts_with(r#"{"STAT_cbt_health_max":1525,"#), "{raw}");
+}
+
+#[then("its price is 1,500 fleet requisition, and it is not a Cartel Market purchase")]
+fn the_rycer_price(world: &mut World) {
+    let row = gsf_row(world, "gsf_ships", RYCER);
+    assert_eq!(
+        (
+            row["requisition_price"].clone(),
+            row["cartel_market"].clone()
+        ),
+        (json!(1500), json!(0))
+    );
+}
+
+#[then("the IL-5 Ocula's row says it is a Cartel Market purchase")]
+fn the_ocula_is_mtx(world: &mut World) {
+    let ships = gsf_rows(world, "gsf_ships");
+    let ocula = ships
+        .values()
+        .find(|row| row["name"] == json!("IL-5 Ocula"))
+        .unwrap();
+    assert_eq!(ocula["cartel_market"], json!(1));
+    assert_eq!(ocula["requisition_price"], Value::Null);
+}
+
+/// A loadout step's text, `in <slot> <name> at <position>[ and <name> at <position>]; ...`, as
+/// (slot, name, position).
+fn loadout_text(text: &str) -> Vec<(String, String, i64)> {
+    let mut out = Vec::new();
+    for part in text.split("; ") {
+        let rest = part.trim().strip_prefix("in ").unwrap();
+        let (slot, rest) = rest.split_once(' ').unwrap();
+        for one in rest.split(" and ") {
+            let (name, position) = one.rsplit_once(" at ").unwrap();
+            let position = position.trim_start_matches("position ");
+            out.push((slot.to_owned(), name.to_owned(), position.parse().unwrap()));
+        }
+    }
+    out
+}
+
+/// A slot-map step's text, `in <slot> <name>, <name> and <name>; ...`, as (slot, names).
+fn taken(text: &str) -> Vec<(String, Vec<String>)> {
+    text.split("; ")
+        .map(|part| {
+            let rest = part.trim().strip_prefix("in ").unwrap();
+            let (slot, rest) = rest.split_once(' ').unwrap();
+            let names = rest
+                .split(", ")
+                .flat_map(|n| n.split(" and "))
+                .map(str::to_owned)
+                .collect();
+            (slot.to_owned(), names)
+        })
+        .collect()
+}
+
+/// The Rycer's default loadout as (slot, component name, position), in its order.
+fn rycer_loadout(world: &World) -> Vec<(String, String, i64)> {
+    let names = component_names(world);
+    let row = gsf_row(world, "gsf_ships", RYCER);
+    row["default_loadout"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let fqn = e["component"].as_str().unwrap();
+            (
+                e["slot"].as_str().unwrap().to_owned(),
+                names[fqn].clone(),
+                e["position"].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// The components the Rycer can take, as (slot, component names), in its order.
+fn rycer_slots(world: &World) -> Vec<(String, Vec<String>)> {
+    let names = component_names(world);
+    let row = gsf_row(world, "gsf_ships", RYCER);
+    row["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let components = e["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| names[c.as_str().unwrap()].clone())
+                .collect();
+            (e["slot"].as_str().unwrap().to_owned(), components)
+        })
+        .collect()
+}
+
+#[then(
+    "the F-T6 Rycer's default loadout is: in conSlotEquipSCFFPrimaryWeapon Rapid-fire Laser Cannon at position 1 and Heavy Laser Cannon at 2; in conSlotEquipSCFFSecondaryWeapon Concussion Missiles at 3; in conSlotEquipSCFFShieldProjector Quick-Charge Shield at 4; in conSlotEquipSCFFEngine Koiogran Turn at 5"
+)]
+fn the_rycer_major_loadout(world: &mut World) {
+    let expected = loadout_text(
+        "in conSlotEquipSCFFPrimaryWeapon Rapid-fire Laser Cannon at position 1 and Heavy Laser Cannon at 2; in conSlotEquipSCFFSecondaryWeapon Concussion Missiles at 3; in conSlotEquipSCFFShieldProjector Quick-Charge Shield at 4; in conSlotEquipSCFFEngine Koiogran Turn at 5",
+    );
+    assert_eq!(rycer_loadout(world)[..5], expected[..]);
+}
+
+#[then(
+    "in conSlotEquipSCFFCapacitor Range Capacitor at 1001; in conSlotEquipSCFFMagazine Regeneration Extender at 1002; in conSlotEquipSCFFReactor Turbo Reactor at 1003; in conSlotEquipSCFFThruster Power Thrusters at 1004"
+)]
+fn the_rycer_minor_loadout(world: &mut World) {
+    let expected = loadout_text(
+        "in conSlotEquipSCFFCapacitor Range Capacitor at 1001; in conSlotEquipSCFFMagazine Regeneration Extender at 1002; in conSlotEquipSCFFReactor Turbo Reactor at 1003; in conSlotEquipSCFFThruster Power Thrusters at 1004",
+    );
+    assert_eq!(rycer_loadout(world)[5..], expected[..]);
+}
+
+/// The Rycer's slot map holds each slot `text` names with those components, in that order.
+fn takes(world: &World, text: &str) {
+    let slots = rycer_slots(world);
+    for (slot, names) in taken(text) {
+        let held = slots.iter().find(|s| s.0 == slot).map(|s| &s.1);
+        assert_eq!(held, Some(&names), "{slot}");
+    }
+}
+
+#[then(
+    "it can take in conSlotEquipSCFFPrimaryWeapon Rapid-fire Laser Cannon, Ion Cannon, Quad Laser Cannon and Heavy Laser Cannon; in conSlotEquipSCFFSecondaryWeapon Proton Torpedoes, Cluster Missiles and Concussion Missiles; in conSlotEquipSCFFEngine Retro Thrusters, Koiogran Turn, Weapon Power Converter and Barrel Roll; in conSlotEquipSCFFAuxSystem Primary Weapon Swap"
+)]
+fn the_rycer_takes_major(world: &mut World) {
+    takes(
+        world,
+        "in conSlotEquipSCFFPrimaryWeapon Rapid-fire Laser Cannon, Ion Cannon, Quad Laser Cannon and Heavy Laser Cannon; in conSlotEquipSCFFSecondaryWeapon Proton Torpedoes, Cluster Missiles and Concussion Missiles; in conSlotEquipSCFFEngine Retro Thrusters, Koiogran Turn, Weapon Power Converter and Barrel Roll; in conSlotEquipSCFFAuxSystem Primary Weapon Swap",
+    );
+    // Slots come in conSlot member order: the primary weapon's first.
+    assert_eq!(rycer_slots(world)[0].0, "conSlotEquipSCFFPrimaryWeapon");
+}
+
+#[then(
+    "in conSlotEquipSCFFShieldProjector Charged Plating, Quick-Charge Shield, Directional Shield and Feedback Shield; in conSlotEquipSCFFReactor Turbo Reactor, Large Reactor and Regeneration Reactor; in conSlotEquipSCFFThruster Power Thrusters, Turning Thrusters, Speed Thrusters and Regeneration Thrusters"
+)]
+fn the_rycer_takes_defence(world: &mut World) {
+    takes(
+        world,
+        "in conSlotEquipSCFFShieldProjector Charged Plating, Quick-Charge Shield, Directional Shield and Feedback Shield; in conSlotEquipSCFFReactor Turbo Reactor, Large Reactor and Regeneration Reactor; in conSlotEquipSCFFThruster Power Thrusters, Turning Thrusters, Speed Thrusters and Regeneration Thrusters",
+    );
+}
+
+#[then(
+    "in conSlotEquipSCFFCapacitor Damage Capacitor, Frequency Capacitor and Range Capacitor; in conSlotEquipSCFFMagazine Power Pool Extender, Munitions Capacity Extender, Efficient Targeting and Regeneration Extender"
+)]
+fn the_rycer_takes_minor(world: &mut World) {
+    takes(
+        world,
+        "in conSlotEquipSCFFCapacitor Damage Capacitor, Frequency Capacitor and Range Capacitor; in conSlotEquipSCFFMagazine Power Pool Extender, Munitions Capacity Extender, Efficient Targeting and Regeneration Extender",
+    );
+}
+
+#[then(
+    "gsf_components holds one row keyed pweap_imp_striker_rapid_fire_scs.imp_striker.fighter_a, for the F-T6 Rycer, named \"Rapid-fire Laser Cannon\", whose description begins \"BlasTech's Spitfire rapid-fire laser cannon\""
+)]
+fn the_rapid_fire_row(world: &mut World) {
+    let row = gsf_row(world, "gsf_components", RAPID_FIRE);
+    assert_eq!(row["ship"], json!(RYCER));
+    assert_eq!(row["name"], json!("Rapid-fire Laser Cannon"));
+    let description = row["description"].as_str().unwrap();
+    assert!(
+        description.starts_with("BlasTech's Spitfire rapid-fire laser cannon"),
+        "{description}"
+    );
+}
+
+#[then("its type is scFFComponentPrimaryWeapon and its slot conSlotEquipSCFFPrimaryWeapon")]
+fn the_rapid_fire_type(world: &mut World) {
+    let row = gsf_row(world, "gsf_components", RAPID_FIRE);
+    assert_eq!(row["type"], json!("scFFComponentPrimaryWeapon"));
+    assert_eq!(row["slots"], json!(["conSlotEquipSCFFPrimaryWeapon"]));
+}
+
+#[then("its highest tier is 5 and it unlocks for 1,000 ship requisition")]
+fn the_rapid_fire_tier_and_unlock(world: &mut World) {
+    let row = gsf_row(world, "gsf_components", RAPID_FIRE);
+    assert_eq!(
+        (row["highest_tier"].clone(), row["unlock_cost"].clone()),
+        (json!(5), json!(1000))
+    );
+}
+
+#[then(
+    "its base damage, firing arc and accuracy are each given as not in the client, citing P2 claim 64"
+)]
+fn the_rapid_fire_not_in_client(world: &mut World) {
+    let raw = raw_column(world, "gsf_components", "not_in_client", RAPID_FIRE);
+    assert_eq!(
+        raw,
+        r#"{"base_damage":"P2 claim 64","firing_arc":"P2 claim 64","accuracy":"P2 claim 64"}"#
+    );
+}
+
+/// The tier `tier` of the component `fqn`'s upgrade tree.
+fn tier(world: &World, fqn: &str, tier: i64) -> Value {
+    let row = gsf_row(world, "gsf_components", fqn);
+    row["upgrades"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["tier"] == json!(tier))
+        .unwrap_or_else(|| panic!("{fqn} has no tier {tier}"))
+        .clone()
+}
+
+/// The tier's cost and its choices as (choice, talent, name, stats).
+fn choices(tier: &Value) -> (Value, Vec<(i64, Value, Value, Value)>) {
+    let choices = tier["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["choice"].as_i64().unwrap(),
+                c["talent"].clone(),
+                c["name"].clone(),
+                c["stats"].clone(),
+            )
+        })
+        .collect();
+    (tier["cost"].clone(), choices)
+}
+
+const RAPID_TALENTS: &str = "tal.spvp.laser.rapid_fire_laser.";
+
+#[then(
+    "its tier 1 is tal.spvp.laser.rapid_fire_laser.tier_1, \"Increased Damage\", with stat_spc_damage 0.05, for 500 ship requisition"
+)]
+fn rapid_fire_tier_1(world: &mut World) {
+    let talent = |end: &str| json!(format!("{RAPID_TALENTS}{end}"));
+    assert_eq!(
+        choices(&tier(world, RAPID_FIRE, 1)),
+        (
+            json!(500),
+            vec![(
+                1,
+                talent("tier_1"),
+                json!("Increased Damage"),
+                json!({"stat_spc_damage": 0.05})
+            )]
+        )
+    );
+    // The stat is written as the shortest decimal of its f32.
+    let raw = raw_column(world, "gsf_components", "upgrades", RAPID_FIRE);
+    assert!(raw.contains(r#""stats":{"stat_spc_damage":0.05}"#), "{raw}");
+    assert!(
+        raw.starts_with(r#"[{"tier":1,"cost":500,"choices":[{"choice":1,"talent":"#),
+        "{raw}"
+    );
+}
+
+#[then(
+    "tier 2 is tier_2, \"Reduced Power Cost\", with stat_spc_weapon_power_draw -0.1, for 1,250; and tier 3 is tier_3, \"Ignore Armor\", with stat_spc_armor_penetration 1.0, for 2,500"
+)]
+fn rapid_fire_tiers_2_3(world: &mut World) {
+    let talent = |end: &str| json!(format!("{RAPID_TALENTS}{end}"));
+    assert_eq!(
+        choices(&tier(world, RAPID_FIRE, 2)),
+        (
+            json!(1250),
+            vec![(
+                1,
+                talent("tier_2"),
+                json!("Reduced Power Cost"),
+                json!({"stat_spc_weapon_power_draw": -0.1})
+            )]
+        )
+    );
+    assert_eq!(
+        choices(&tier(world, RAPID_FIRE, 3)),
+        (
+            json!(2500),
+            vec![(
+                1,
+                talent("tier_3"),
+                json!("Ignore Armor"),
+                json!({"stat_spc_armor_penetration": 1})
+            )]
+        )
+    );
+}
+
+#[then(
+    "tier 4, for 5,000, offers choice 1, tier_4a, \"Increased Critical Hit Chance\", with STAT_spc_crit_chance 0.08, and choice 2, tier_4b, \"Improved Firing Arc and Tracking\", with stat_spc_firing_arc 1.0 and stat_spc_weapon_tracking_bonus 0.05"
+)]
+fn rapid_fire_tier_4(world: &mut World) {
+    let talent = |end: &str| json!(format!("{RAPID_TALENTS}{end}"));
+    assert_eq!(
+        choices(&tier(world, RAPID_FIRE, 4)),
+        (
+            json!(5000),
+            vec![
+                (
+                    1,
+                    talent("tier_4a"),
+                    json!("Increased Critical Hit Chance"),
+                    json!({"STAT_spc_crit_chance": 0.08})
+                ),
+                (
+                    2,
+                    talent("tier_4b"),
+                    json!("Improved Firing Arc and Tracking"),
+                    json!({"stat_spc_firing_arc": 1, "stat_spc_weapon_tracking_bonus": 0.05})
+                ),
+            ]
+        )
+    );
+}
+
+#[then(
+    "tier 5, for 7,500, offers choice 1, tier_5a, \"Increased Hull Damage\", with stat_spc_hull_efficiency 0.16, and choice 2, tier_5b, \"Increased Shield Damage\", with stat_spc_shield_efficiency 0.18"
+)]
+fn rapid_fire_tier_5(world: &mut World) {
+    let talent = |end: &str| json!(format!("{RAPID_TALENTS}{end}"));
+    assert_eq!(
+        choices(&tier(world, RAPID_FIRE, 5)),
+        (
+            json!(7500),
+            vec![
+                (
+                    1,
+                    talent("tier_5a"),
+                    json!("Increased Hull Damage"),
+                    json!({"stat_spc_hull_efficiency": 0.16})
+                ),
+                (
+                    2,
+                    talent("tier_5b"),
+                    json!("Increased Shield Damage"),
+                    json!({"stat_spc_shield_efficiency": 0.18})
+                ),
+            ]
+        )
+    );
+}
+
+#[then(
+    "gsf_components holds one row keyed eng_imp_striker_koiogran_scs.imp_striker.fighter_a, named \"Koiogran Turn\", of type scFFComponentEngine in slot conSlotEquipSCFFEngine, highest tier 3, unlocking for 750 ship requisition"
+)]
+fn the_koiogran_row(world: &mut World) {
+    let row = gsf_row(world, "gsf_components", KOIOGRAN);
+    assert_eq!(row["name"], json!("Koiogran Turn"));
+    assert_eq!(row["type"], json!("scFFComponentEngine"));
+    assert_eq!(row["slots"], json!(["conSlotEquipSCFFEngine"]));
+    assert_eq!(row["highest_tier"], json!(3));
+    assert_eq!(row["unlock_cost"], json!(750));
+}
+
+#[then(
+    "its tier 0 is the ability abl.spvp.engine.koiogran, \"Koiogran Turn\", with cooldown_seconds 20"
+)]
+fn the_koiogran_ability(world: &mut World) {
+    let row = gsf_row(world, "gsf_components", KOIOGRAN);
+    let ability = &row["ability"];
+    assert_eq!(ability["ability"], json!("abl.spvp.engine.koiogran"));
+    assert_eq!(ability["name"], json!("Koiogran Turn"));
+    let stats = ability["stats"].as_array().unwrap();
+    assert!(
+        stats.contains(&json!({"stat": "cooldown_seconds", "value": 20, "unlabelled": false})),
+        "{stats:?}"
+    );
+    // The upgrade tree gives tier 0 too, its cost null, its choice the same ability.
+    let zero = tier(world, KOIOGRAN, 0);
+    assert_eq!(zero["cost"], Value::Null);
+    assert_eq!(
+        zero["choices"][0]["ability"],
+        json!("abl.spvp.engine.koiogran")
+    );
+    assert_eq!(zero["choices"][0]["talent"], Value::Null);
+}
+
+#[then(
+    "its tiers 1 and 2 are tal.spvp.engine.koiogran_turn.tier1 and tier2, for 500 and 1,250 ship requisition, and tier 3, for 5,000, offers tier3a, with stat_spc_engine_speed_multiplier 0.1, and tier3b, with stat_spc_turn_rate_modifier 0.1"
+)]
+fn the_koiogran_tiers(world: &mut World) {
+    let talent = |end: &str| json!(format!("tal.spvp.engine.koiogran_turn.{end}"));
+    for (t, end, cost) in [(1, "tier1", 500), (2, "tier2", 1250)] {
+        let (paid, offered) = choices(&tier(world, KOIOGRAN, t));
+        assert_eq!(paid, json!(cost));
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].1, talent(end));
+    }
+    let (paid, offered) = choices(&tier(world, KOIOGRAN, 3));
+    assert_eq!(paid, json!(5000));
+    let offered: Vec<(i64, Value, Value)> = offered.into_iter().map(|c| (c.0, c.1, c.3)).collect();
+    assert_eq!(
+        offered,
+        [
+            (
+                1,
+                talent("tier3a"),
+                json!({"stat_spc_engine_speed_multiplier": 0.1})
+            ),
+            (
+                2,
+                talent("tier3b"),
+                json!({"stat_spc_turn_rate_modifier": 0.1})
+            ),
+        ]
+    );
+}
+
+#[then(
+    "the ability of eng_imp_striker_koiogran_scs.imp_striker.fighter_a gives its stat 0x0403, 1.0, by its id, marked unlabelled"
+)]
+fn the_koiogran_unlabelled_stat(world: &mut World) {
+    let row = gsf_row(world, "gsf_components", KOIOGRAN);
+    let stats = row["ability"]["stats"].as_array().unwrap().clone();
+    assert!(
+        stats.contains(&json!({"stat": "0x0403", "value": 1, "unlabelled": true})),
+        "{stats:?}"
+    );
+    let raw = raw_column(world, "gsf_components", "ability", KOIOGRAN);
+    assert!(
+        raw.contains(r#"{"stat":"0x0403","value":1,"unlabelled":true}"#),
+        "{raw}"
+    );
+}
+
+#[then("gsf_ships holds 34 rows and none for the six infiltrator ships")]
+fn thirty_four_ships(world: &mut World) {
+    let ships = gsf_rows(world, "gsf_ships");
+    assert_eq!(ships.len(), 34);
+    for name in [
+        "ICA-X Tormentor",
+        "ICA-2B Frostburn",
+        "ICA-3A - Sable Claw",
+        "X7-Mirage",
+        "X5-Whisper",
+        "Banshee",
+    ] {
+        assert!(
+            ships.values().all(|row| row["name"] != json!(name)),
+            "{name}"
+        );
+    }
+    assert!(
+        ships
+            .values()
+            .all(|row| row["class"] != json!("infiltrator"))
+    );
+}
+
+#[then(
+    "gsf_components holds 960 rows and none for a component of ship code disabler_a, ambusher_b or combat_c, such as pweap_rep_infiltrator_burst_laser_scs.rep_infiltrator.disabler_a"
+)]
+fn nine_hundred_sixty_components(world: &mut World) {
+    let components = gsf_rows(world, "gsf_components");
+    assert_eq!(components.len(), 960);
+    assert!(components.keys().all(|c| !c.ends_with(".disabler_a")
+        && !c.ends_with(".ambusher_b")
+        && !c.ends_with(".combat_c")));
+    assert!(
+        !components
+            .contains_key("pweap_rep_infiltrator_burst_laser_scs.rep_infiltrator.disabler_a")
+    );
+}
+
+#[then(
+    "no gsf_crew row names the crew package -1948357924299688865, which only those six ships name, although that package lists npc.companion.spvp.republic.ashy among the Republic's defaults"
+)]
+fn no_infiltrator_package(world: &mut World) {
+    let package = format!(
+        "scffCrewPackagesPrototype#4000004d3f98ef2a#{}",
+        INFILTRATOR_PACKAGE.cast_unsigned()
+    );
+    for row in gsf_rows(world, "gsf_crew").values() {
+        for entry in row["default_in"].as_array().unwrap() {
+            assert_ne!(entry["package"], json!(package));
+        }
+    }
+    // The package does list Ashy among the Republic's defaults, as the singleton holds it.
+    let packages = kessel_decode::gsf::crew(&gsf_unit(world, "scffCrewPackagesPrototype")).unwrap();
+    let ashy_key = json!(2_794_945_964_843_051_730_i64);
+    assert!(packages.facts.iter().any(|f| f.thing == package
+        && f.name.starts_with("default.1086966210362573345.")
+        && f.value == ashy_key));
+    assert_eq!(
+        gsf_row(world, "gsf_crew", ASHY)["companion"],
+        json!("npc.companion.spvp.republic.ashy")
+    );
+}
+
+#[then(
+    "gsf_crew holds one row keyed scffCrewPrototype#4000004193325efa#2794945964843051730 whose companion is npc.companion.spvp.republic.ashy and whose faction is rep, the faction of the 20 ships whose scFFShipFaction, 1086966210362573345, keys the by-faction list that holds it"
+)]
+fn the_ashy_row(world: &mut World) {
+    let row = gsf_row(world, "gsf_crew", ASHY);
+    assert_eq!(row["companion"], json!("npc.companion.spvp.republic.ashy"));
+    assert_eq!(row["faction"], json!("rep"));
+    // The 20 ships of that scFFShipFaction, as the singleton holds them.
+    let ships = kessel_decode::gsf::ships(&gsf_unit(world, "scFFShipsDataPrototype")).unwrap();
+    let of_faction = ships
+        .facts
+        .iter()
+        .filter(|f| f.name == "faction" && f.value == json!(1_086_966_210_362_573_345_i64))
+        .count();
+    assert_eq!(of_faction, 20);
+}
+
+#[then(
+    "its positions are scffCrewPosition_Engineering and scffCrewPosition_CoPilot, its passives tal.spvp.crew.engineering.weapon_power_pool and tal.spvp.crew.engineering.engine_power_efficiency, its active ability abl.spvp.crew.active.slicers_loop, and its experience cost 600"
+)]
+fn the_ashy_abilities(world: &mut World) {
+    let row = gsf_row(world, "gsf_crew", ASHY);
+    assert_eq!(
+        row["positions"],
+        json!(["scffCrewPosition_Engineering", "scffCrewPosition_CoPilot"])
+    );
+    assert_eq!(
+        row["passives"],
+        json!([
+            "tal.spvp.crew.engineering.weapon_power_pool",
+            "tal.spvp.crew.engineering.engine_power_efficiency"
+        ])
+    );
+    assert_eq!(row["active"], json!("abl.spvp.crew.active.slicers_loop"));
+    assert_eq!(row["experience_cost"], json!(600));
+}
+
+#[then(
+    "it is the Republic's default Engineering crew member in the crew packages of the scouts, strike fighters, gunships and bombers, and their default CoPilot in the scouts' and strike fighters' packages"
+)]
+fn the_ashy_defaults(world: &mut World) {
+    // Each crew package's class: that of the published ships naming it.
+    let ships = kessel_decode::gsf::ships(&gsf_unit(world, "scFFShipsDataPrototype")).unwrap();
+    let published = gsf_rows(world, "gsf_ships");
+    let mut class_of = std::collections::HashMap::new();
+    for fact in ships.facts.iter().filter(|f| f.name == "crew_package") {
+        if let Some(row) = published.get(&fact.thing) {
+            let package = format!(
+                "scffCrewPackagesPrototype#4000004d3f98ef2a#{}",
+                fact.value.as_i64().unwrap().cast_unsigned()
+            );
+            class_of.insert(package, row["class"].as_str().unwrap().to_owned());
+        }
+    }
+    let mut defaults: Vec<(String, String)> = gsf_row(world, "gsf_crew", ASHY)["default_in"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                class_of[e["package"].as_str().unwrap()].clone(),
+                e["position"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    defaults.sort();
+    let entry =
+        |class: &str, position: &str| (class.to_owned(), format!("scffCrewPosition_{position}"));
+    let mut expected = vec![
+        entry("scout", "Engineering"),
+        entry("striker", "Engineering"),
+        entry("gunship", "Engineering"),
+        entry("bomber", "Engineering"),
+        entry("scout", "CoPilot"),
+        entry("striker", "CoPilot"),
+    ];
+    expected.sort();
+    assert_eq!(defaults, expected);
+}
+
+#[then(
+    "the row keyed scffCrewPrototype#4000004193325efa#1008447627379505762 gives companion npc.companion.smuggler.risha, positions scffCrewPosition_Engineering and scffCrewPosition_CoPilot, passives tal.spvp.crew.engineering.engine_power_pool and tal.spvp.crew.engineering.weapon_power_pool, active ability abl.spvp.crew.active.servo_jammer, experience cost 600, and no crew package in which it is a default"
+)]
+fn the_risha_row(world: &mut World) {
+    let row = gsf_row(world, "gsf_crew", RISHA);
+    assert_eq!(row["companion"], json!("npc.companion.smuggler.risha"));
+    assert_eq!(
+        row["positions"],
+        json!(["scffCrewPosition_Engineering", "scffCrewPosition_CoPilot"])
+    );
+    assert_eq!(
+        row["passives"],
+        json!([
+            "tal.spvp.crew.engineering.engine_power_pool",
+            "tal.spvp.crew.engineering.weapon_power_pool"
+        ])
+    );
+    assert_eq!(row["active"], json!("abl.spvp.crew.active.servo_jammer"));
+    assert_eq!(row["experience_cost"], json!(600));
+    assert_eq!(row["default_in"], json!([]));
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

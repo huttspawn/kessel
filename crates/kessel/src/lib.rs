@@ -16,7 +16,7 @@
 //! sha256, cuts, decodes and keeps it in one transaction. Once spice holds a `spice_file` row of
 //! the build for every read event the producer sent, [`send_check`] sends the build's check event,
 //! which runs `check`. After it, each of the build's domain events
-//! (`eras`), then `ryll` and then `views` run in the default lane, each taking `{"build"}`: the
+//! (`eras`, then `gsf`), then `ryll` and then `views` run in the default lane, each taking `{"build"}`: the
 //! domain steps record the build's decoded facts, ryll records what changed in them, and the views
 //! step writes the line's views file in the folder the registry is given.
 
@@ -52,6 +52,8 @@ pub mod ty {
     pub const VIEWS: u16 = 21;
     /// The build's eras event, `{"build"}`, its first domain event, sent once the check has its 2.
     pub const ERAS: u16 = 30;
+    /// The build's gsf event, `{"build"}`, sent once its eras event has its 2.
+    pub const GSF: u16 = 33;
 }
 
 /// The branch a build is loaded as.
@@ -138,13 +140,14 @@ const PROCESSORS: &[(&str, u16)] = &[
     ("read", ty::READ),
     ("check", ty::CHECK),
     ("eras", ty::ERAS),
+    ("gsf", ty::GSF),
     ("ryll", ty::RYLL),
     ("views", ty::VIEWS),
 ];
 
 /// The app's processors, for rannoch: each kessel-proc processor registered under its name and
 /// the type of the events it runs. The read step reads the archives in `assets` and keeps units'
-/// bytes in `store`, from which the eras step reads them; each sends its rows to `rows`; every step
+/// bytes in `store`, from which the eras and gsf steps read them; each sends its rows to `rows`; every step
 /// but the build event's reads the spice database at `spice`; the views step writes each line's
 /// views file in `views`.
 ///
