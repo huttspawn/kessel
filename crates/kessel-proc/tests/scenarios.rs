@@ -2024,7 +2024,6 @@ const G3: u64 = 0xE000_0000_56C4_ED0B;
 const G4: u64 = 0xE000_5F3D_F6E9_4941;
 const UNRESOLVED: u64 = 0xE000_0000_DEAD_0001;
 const CLASS: u64 = 0x4000_0009_6745_3DBA;
-const NO_CLASS: u64 = 0x4000_0009_0000_0001;
 const FIELD: u64 = 0x4000_0002_7F6E_1C3B;
 const ENUM: u64 = 0x4000_0001_2C3D_4E5F;
 
@@ -2179,8 +2178,9 @@ impl Rows<'_> {
 /// The loaded build every check scenario starts from:
 /// - prototypes.info registers G1, G2 and G3; the build read objects of G1, G2 and G4;
 /// - buckets.info lists 0.bkt, 1.bkt and 2.bkt; the build filed 0.bkt and 1.bkt;
-/// - abl.a (G1, proved, decoded) holds a GUID ref to G2 and one to nothing, a class ref to CLASS
-///   and one to nothing, and enum values 2 and 5 in FIELD (members 0 and 1);
+/// - abl.a (G1, proved, decoded) holds a GUID ref to G2 and one to nothing, a 0x0f ref to G2 and
+///   one to CLASS, which client.gom holds and no object does, and enum values 2 and 5 in FIELD
+///   (members 0 and 1);
 /// - npc.b (G2, proved, decoded) and npc.c (G4, not proved, its decode failed).
 fn loaded_build(conn: &Connection, build: &str, valid_ms: i64) {
     let b = Rows::new(conn, build, "live", valid_ms);
@@ -2195,8 +2195,8 @@ fn loaded_build(conn: &Connection, build: &str, valid_ms: i64) {
         &[
             (0x01, G2, 1),
             (0x01, UNRESOLVED, 1),
+            (0x0F, G2, 2),
             (0x0F, CLASS, 2),
-            (0x0F, NO_CLASS, 2),
             (0x05, 2, FIELD),
             (0x05, 5, FIELD),
             // A string ref (a signed number) is not counted.
@@ -2244,9 +2244,7 @@ fn check_spice(world: &mut World, setup: impl FnOnce(&Connection)) {
 #[given(
     "a build whose spice_file holds the lookup3 key of /resources/systemgenerated/buckets/<name> for a listed bucket, with spice_unit_in rows for that file's content"
 )]
-#[given(
-    "a loaded build holding a 0x0f value that no spice_gom_type of the build's client.gom holds"
-)]
+#[given("a loaded build holding a 0x0f value that no spice_object of the build holds as its guid")]
 #[given(
     "a loaded build holding a 0x05 value, in a field whose declared tag is 0x05, with no spice_gom_member at value - 1"
 )]
@@ -2390,15 +2388,15 @@ fn first_build(world: &World) {
 }
 
 #[then("spice_check's unresolved_refs row of subject guid counts it as missing")]
-#[then("spice_check's unresolved_refs row of subject class counts it as missing")]
+#[then("spice_check's unresolved_refs row of subject ref counts it as missing")]
 #[then("spice_check's unresolved_refs row of subject enum counts it as missing")]
 fn unresolved(world: &World) {
     assert_eq!(
         checked(world, "unresolved_refs"),
         [
-            row_of("class", [Some(2), Some(1), Some(1)]),
             row_of("enum", [Some(2), Some(1), Some(1)]),
-            row_of("guid", [Some(2), Some(1), Some(1)])
+            row_of("guid", [Some(2), Some(1), Some(1)]),
+            row_of("ref", [Some(2), Some(1), Some(1)])
         ]
     );
 }
@@ -2409,7 +2407,7 @@ fn no_string_refs(world: &World) {
         .into_iter()
         .map(|r| r[0].clone())
         .collect();
-    assert_eq!(subjects, [json!("class"), json!("enum"), json!("guid")]);
+    assert_eq!(subjects, [json!("enum"), json!("guid"), json!("ref")]);
 }
 
 #[then("spice_check holds a guid_proved row whose subject is that object's GUID in decimal")]

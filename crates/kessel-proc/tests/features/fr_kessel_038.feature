@@ -1,4 +1,4 @@
-# Generated from FR-KESSEL-038 (revision 6). Do not hand-edit.
+# Generated from FR-KESSEL-038 (revision 9). Do not hand-edit.
 Feature: Every load checks itself against the client's registers and records what it did not read
 
   @criterion-01a24289-b926-7980-822d-7f8b4fe2c811
@@ -80,10 +80,10 @@ Feature: Every load checks itself against the client's registers and records wha
 
   @criterion-01a24321-f288-70e0-8a9f-4117141509da
   # crate: kessel-proc
-  Scenario: Unresolved class references are counted
-    Given a loaded build holding a 0x0f value that no spice_gom_type of the build's client.gom holds
+  Scenario: Unresolved 0x0f references are counted
+    Given a loaded build holding a 0x0f value that no spice_object of the build holds as its guid
     When the build's check runs
-    Then spice_check's unresolved_refs row of subject class counts it as missing
+    Then spice_check's unresolved_refs row of subject ref counts it as missing
 
   @criterion-01a24321-f288-70e0-8a9f-4128b462b7cf
   # crate: kessel-proc
