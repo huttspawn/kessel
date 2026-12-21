@@ -71,6 +71,13 @@
 //!   holding `.tython.`) and qstErasPrototype: 108 objects in 104 buckets.
 //!   `27318942_enemy_force/` keeps `qst.location.tython.class.jedi_knight.enemy_force` and the
 //!   five map-note templates its qstTaskMapNoteList names: 6 objects in 6 buckets.
+//! - `26759779_dropped/` and `27318942_dropped/`, cut the same way on 2026-12-21 from the kept
+//!   live 7.9 and 8.0 builds: each build's copy of the mission
+//!   `qst.location.tython.class.jedi_knight.reward_weapon_of_the_jedi_dark` and of the Hydra
+//!   script `hyd.tutorial.item_modification.inst_start_tutorial`, which its quest hook names in
+//!   7.9 and no longer names in 8.0: 2 objects in 2 buckets each. Comparing every mission's
+//!   references in the two builds found five a listed field drops, each a reward mission's hook
+//!   to this script.
 //!
 //! Neither install holds a zlib entry, so the zlib scenario writes one. The live install's one
 //! scan that reads text as a name (a '.' at byte 70,663 of bucket 755) lies in a zstd payload,
@@ -158,6 +165,8 @@ struct World {
     views_before: Option<[Vec<Vec<Value>>; 2]>,
     /// The second views file a scenario writes.
     second: Option<PathBuf>,
+    /// The 7.9 and 8.0 fixtures a scenario loads in turn.
+    kept: [Kept; 2],
 }
 
 #[rstest::fixture]
@@ -185,6 +194,7 @@ fn world() -> World {
         written: Vec::new(),
         views_before: None,
         second: None,
+        kept: [LIVE_79, LIVE_80],
     }
 }
 
@@ -4000,6 +4010,14 @@ const ENEMY_FORCE_NOTES: [&str; 5] = [
     "mpn.location.tython.class.jedi_knight.enemy_force.sector_03",
 ];
 
+/// The live 7.9 and 8.0 fixtures cut for a reference 8.0 drops: the mission `REWARD` and the
+/// Hydra script `HOOK` its quest hook names in 7.9 and no longer names in 8.0.
+const DROPPED_79: Kept = ("26759779_dropped", LIVE_79.1, LIVE_79.2);
+const DROPPED_80: Kept = ("27318942_dropped", LIVE_80.1, LIVE_80.2);
+const REWARD: &str = "qst.location.tython.class.jedi_knight.reward_weapon_of_the_jedi_dark";
+const HOOK: &str = "hyd.tutorial.item_modification.inst_start_tutorial";
+const HOOK_EDGE: &str = "a quest hook's Hydra script, fired with the event named in cdeb4375";
+
 /// The `valid_ms` of `build`.
 fn valid_at(world: &World, build: &str) -> i64 {
     rows(
@@ -4101,49 +4119,6 @@ fn walk(world: &World, thing: &str, valid_ms: i64) -> std::collections::BTreeSet
     reached
 }
 
-/// The missions the era `era`'s qstEraQuestOrder fact names in `build`.
-fn era_list(world: &World, era: &str, build: &str) -> Vec<String> {
-    let found = rows(
-        world,
-        &format!(
-            "SELECT value FROM spice_named_fact WHERE build = '{build}' AND thing = '{era}' \
-             AND name = 'qstEraQuestOrder'"
-        ),
-    );
-    found
-        .first()
-        .map(|r| serde_json::from_str::<Value>(r[0].as_str().unwrap()).unwrap())
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .map(|r| r["ref"].as_str().unwrap().to_owned())
-        .collect()
-}
-
-/// Each era of the scenario's loads and the missions 8.0 drops from its list.
-fn dropped_from_eras(world: &World) -> Vec<(String, Vec<String>)> {
-    let eras = rows(
-        world,
-        &format!(
-            "SELECT DISTINCT thing FROM spice_named_fact WHERE name = 'qstEraQuestOrder' \
-             AND build = '{}' ORDER BY thing",
-            LIVE_79.2
-        ),
-    );
-    eras.into_iter()
-        .map(|r| r[0].as_str().unwrap().to_owned())
-        .map(|era| {
-            let now = era_list(world, &era, LIVE_80.2);
-            let dropped = era_list(world, &era, LIVE_79.2)
-                .into_iter()
-                .filter(|m| !now.contains(m))
-                .collect();
-            (era, dropped)
-        })
-        .filter(|(_, dropped): &(String, Vec<String>)| !dropped.is_empty())
-        .collect()
-}
-
 #[given(
     "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding Tython's missions, its codex entries and qstErasPrototype"
 )]
@@ -4159,19 +4134,25 @@ fn the_enemy_force_fixture(world: &mut World) {
 }
 
 #[given("fixtures cut from the live 7.9 build 26759779 and the live 8.0 build 27318942")]
-#[given(
-    "fixtures cut from the live 7.9 build 26759779 and the live 8.0 build 27318942 holding an era whose mission list 8.0 changes"
-)]
 fn the_kept_fixtures(world: &mut World) {
+    world.kept = [LIVE_79, LIVE_80];
     kept_fixture(world, LIVE_79);
+}
+
+#[given(
+    "fixtures cut from the live 7.9 build 26759779 and the live 8.0 build 27318942 holding an object whose reference in a listed field 8.0 drops"
+)]
+fn the_dropped_fixtures(world: &mut World) {
+    world.kept = [DROPPED_79, DROPPED_80];
+    kept_fixture(world, DROPPED_79);
 }
 
 #[when("kessel loads 7.9, then 8.0")]
 fn loads_79_then_80(world: &mut World) {
-    kept_fixture(world, LIVE_79);
-    load(world);
-    kept_fixture(world, LIVE_80);
-    load(world);
+    for build in world.kept {
+        kept_fixture(world, build);
+        load(world);
+    }
 }
 
 #[when("kessel loads 7.9, then 8.0, then 8.0 again")]
@@ -4312,37 +4293,31 @@ fn enemy_force_proven_only(world: &mut World) {
     }
 }
 
-#[then(
-    "each mission 8.0 drops from that era's list has an edge row of weight -1 at 8.0's valid time"
-)]
-fn dropped_edges(world: &mut World) {
-    let dropped = dropped_from_eras(world);
-    assert!(!dropped.is_empty(), "no era's list drops a mission in 8.0");
-    let at = valid_at(world, LIVE_80.2);
-    for (era, missions) in dropped {
-        for mission in missions {
-            let weights = rows(
-                world,
-                &format!(
-                    "SELECT weight FROM ryll_edge WHERE src = '{era}' AND dst = '{mission}' \
-                     AND name = 'qstEraQuestOrder' AND valid_ms = {at}"
-                ),
-            );
-            assert_eq!(weights, [vec![json!(-1)]], "{era} {mission}");
-        }
-    }
+#[then("that edge has a row of weight -1 at 8.0's valid time")]
+fn dropped_edge(world: &mut World) {
+    let (then, at) = (valid_at(world, LIVE_79.2), valid_at(world, LIVE_80.2));
+    let edge: Vec<(i64, i64)> = db(world)
+        .prepare(
+            "SELECT valid_ms, weight FROM ryll_edge WHERE src = ?1 AND dst = ?2 AND name = ?3 \
+             ORDER BY valid_ms",
+        )
+        .unwrap()
+        .query_map([REWARD, HOOK, HOOK_EDGE], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(edge, [(then, 1), (at, -1)]);
 }
 
-#[then("a walk from the era as of 8.0 does not reach it, and a walk as of 7.9 does")]
+#[then(
+    "a walk from the object as of 8.0 does not reach the dropped target, and a walk as of 7.9 does"
+)]
 fn walks(world: &mut World) {
     let (then, at) = (valid_at(world, LIVE_79.2), valid_at(world, LIVE_80.2));
-    for (era, missions) in dropped_from_eras(world) {
-        let (before, after) = (walk(world, &era, then), walk(world, &era, at));
-        for mission in missions {
-            assert!(before.contains(&mission), "{era} as of 7.9: {mission}");
-            assert!(!after.contains(&mission), "{era} as of 8.0: {mission}");
-        }
-    }
+    assert!(walk(world, REWARD, then).contains(HOOK));
+    assert!(!walk(world, REWARD, at).contains(HOOK));
+    // The target is still in 8.0: what ends is the reference, not the thing.
+    assert_eq!(node_rows(world, HOOK).len(), 1);
 }
 
 scenarios!("tests/features", fixtures = [world: World]);
