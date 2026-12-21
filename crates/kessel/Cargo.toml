@@ -6,25 +6,38 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-flate2 = "1"
+kessel-decode = { path = "../kessel-decode" }
 kessel-proc = { path = "../kessel-proc" }
 kessel-spice = { path = "../kessel-spice" }
-rannoch-core = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
-rannoch-processor = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
+migratr = "0.3"
+rannoch-core = { git = "https://github.com/runlegion/rannoch", tag = "v0.4.2" }
+rannoch-events = { git = "https://github.com/runlegion/rannoch", tag = "v0.4.2" }
+rannoch-events-trim = { git = "https://github.com/runlegion/rannoch", tag = "v0.4.2" }
+rannoch-flow = { git = "https://github.com/runlegion/rannoch", tag = "v0.4.2" }
+rannoch-processor = { git = "https://github.com/runlegion/rannoch", tag = "v0.4.2" }
+rannoch-queue = { git = "https://github.com/runlegion/rannoch", tag = "v0.4.2" }
+rannoch-settings = { git = "https://github.com/runlegion/rannoch", tag = "v0.4.2" }
+rannoch-store = { git = "https://github.com/runlegion/rannoch", tag = "v0.4.2" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde_json = "1"
-sha2 = "0.10"
 thiserror = "2"
-zstd = "0.13"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[build-dependencies]
+kessel-spice = { path = "../kessel-spice" }
+migratr = "0.3"
+rannoch-events = { git = "https://github.com/runlegion/rannoch", tag = "v0.4.2" }
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 [dev-dependencies]
-migratr = "0.3"
-rannoch-events = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
-rannoch-queue = { git = "https://github.com/runlegion/rannoch", rev = "f734d87" }
+flate2 = "1"
 rstest = "0.26"
 rstest-bdd = "0.6"
 rstest-bdd-macros = "0.6"
+sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt", "test-util", "time"] }
+uuid = "1"
+zstd = "0.13"
 
 [lints]
 workspace = true

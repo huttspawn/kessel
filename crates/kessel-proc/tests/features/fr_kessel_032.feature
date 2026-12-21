@@ -208,10 +208,3 @@ Feature: Each distinct decoded tree is stored once as nodes and facts, and each 
     Given synthetic object bytes whose field stream cannot be decoded
     When decode_stream decodes them
     Then spice_decode holds a row with status failed, the error and values read 0
-
-  @criterion-01a2433c-fab1-7192-a291-fd4f5219f4b6
-  # crate: the kessel app (the flow documents), with kessel-proc's actions
-  Scenario: A failed decode names no tree
-    Given synthetic object bytes whose field stream cannot be decoded
-    When the object flow stores the decode
-    Then its spice_unit and spice_object rows hold tree as the empty text

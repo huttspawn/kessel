@@ -1,0 +1,1 @@
+{"up": [{"op": "create_index", "name": "_events_status_id", "table": "_events", "columns": ["status", "id"]}, {"op": "drop_index", "definition": {"name": "_events_status", "table": "_events", "columns": ["status"]}}]}

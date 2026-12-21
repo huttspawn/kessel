@@ -32,7 +32,10 @@ const ZSTD: u8 = 0x0F;
 
 /// The byte ranges of `bucket`'s objects in the bucket file, in file order, or why it is not a
 /// bucket.
-pub(crate) fn objects(bucket: &[u8]) -> Result<Vec<Range<usize>>, String> {
+///
+/// # Errors
+/// Why the bytes are not a bucket: no PBUK header, or no DBLB at bytes 12 and 28.
+pub fn objects(bucket: &[u8]) -> Result<Vec<Range<usize>>, String> {
     if bucket.len() < 44 || bucket.get(..4) != Some(b"PBUK") {
         return Err("no PBUK header".to_owned());
     }

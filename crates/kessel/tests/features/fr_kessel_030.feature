@@ -1,7 +1,8 @@
-# Generated from FR-KESSEL-030 (revision 6). Do not hand-edit.
+# Generated from FR-KESSEL-030 (revision 11). Do not hand-edit.
 # Fixtures: tests/fixtures/, cut from the live install (~/swtor/Assets) and the 8.0 PTS install (~/swtor-pts/Assets) on 2026-12-04;
 # live version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121;
 # PTS version.txt: apesVersion=2676.25.0, codeChangelist=1079511, dbVersion=20250326000554.
+# tests/fixtures/quest/, cut from the live install on 2026-12-20: its version.txt: apesVersion=3127.1.1, codeChangelist=1079924, dbVersion=20261211021423.
 Feature: After the baseline, a load sends only what changed
 
   @criterion-01a24289-b693-72e2-b087-6a58927b419e
@@ -22,31 +23,31 @@ Feature: After the baseline, a load sends only what changed
 
   @criterion-01a24289-b693-72e2-b087-6a77cf08a54a
   # crate: the kessel app
-  Scenario: A changed file's placements are sent
-    Given a new build with a changed file
-    When kessel's agent loads the new build
-    Then the producer sends one event holding that file's spice_unit_in rows as a list, and spice_unit_in holds a row for each unit of that file
+  Scenario: A changed file's placements are written by its read step
+    Given a fixture assets directory cut from the live install holding one bucket file
+    When kessel's agent loads it
+    Then spice holds one spice_unit_in row for every unit the bucket places, written by the bucket's read step
 
   @criterion-01a24289-b693-72e2-b087-6a84b24a93c0
   # crate: the kessel app
-  Scenario: A unit spice holds sends no event
-    Given a changed file holding a unit spice already holds
-    When kessel's agent loads the build
-    Then no unit event is sent for that unit
+  Scenario: A unit spice holds is not decoded again
+    Given kessel has loaded a fixture assets directory cut from the live install holding one bucket file
+    When kessel's agent loads the same bucket changed in one object
+    Then only the changed object is decoded; the bucket's other objects keep their spice_unit rows as they were
 
   @criterion-01a24289-b693-72e2-b087-6a98ceb4637a
   # crate: the kessel app
-  Scenario: A new unit sends one event with its hash, kind and size
-    Given a changed file holding a unit spice does not hold
-    When kessel's agent loads the build
-    Then one event is sent for that unit, carrying its content hash, its kind and its size
+  Scenario: An entry is sent as one read event
+    Given a fixture assets directory cut from the live install holding one bucket file
+    When kessel's agent loads it
+    Then the producer sent exactly one read event for the bucket, naming the build, the archive, the entry's key and crc32, and the kind object
 
   @criterion-01a24289-b693-72e2-b087-6aa43593825e
   # crate: the kessel app
-  Scenario: A unit event carries no bytes
-    Given a changed file holding a unit spice does not hold
-    When kessel's agent loads the build
-    Then the event sent for that unit carries none of the unit's bytes
+  Scenario: A read event carries no bytes
+    Given a fixture assets directory cut from the live install holding one bucket file
+    When kessel's agent loads it
+    Then the bucket's read event holds none of the bucket's bytes
 
   @criterion-01a24289-b693-72e2-b087-6ab5bdc3cf78
   # crate: the kessel app
@@ -57,31 +58,39 @@ Feature: After the baseline, a load sends only what changed
 
   @criterion-01a24289-b693-72e2-b087-6acbf5dffbdf
   # crate: the kessel app
-  Scenario: The baseline load sends everything
-    Given spice holds no build
-    When kessel's agent loads the live build
-    Then an event is sent for every unit of the build
+  Scenario: The baseline load decodes everything
+    Given an empty spice and a fixture assets directory cut from the live install
+    When kessel's agent loads it
+    Then every file of a kind kessel reads is cut, and every unit holds its tree
+
+  @criterion-01a2428e-769f-7a92-ba9a-ad6820514126
+  # crate: the kessel app
+  Scenario: The check event follows the load's last event
+    Given a fixture assets directory cut from the live install
+    When kessel's agent loads it
+    Then the build's check event is sent once, after two reads of _events at least two heartbeats apart found no event of the load lanes left to do
+    And spice_check holds the build's rows
+
+  @criterion-01a2428e-769f-7a92-ba9a-ad7dadca49ab
+  # crate: the kessel app
+  Scenario: No check event while an event of the load is left to do
+    Given a load whose last read event in the load lanes has no 2 and no -1
+    When the producer reads _events twice, two heartbeats apart
+    Then the producer does not send the build's check event
 
   @criterion-01a24357-7f4a-7911-a950-e39358ada8f7
   # crate: the kessel app
-  Scenario: An stb unit event carries its path
-    Given a changed string table /resources/en-us/str/abl.stb whose unit spice does not hold
-    When kessel's agent loads the build
-    Then its unit event carries /resources/en-us/str/abl.stb as its path
-
-  @criterion-01a24357-7f4a-7911-a950-e3aa35d42047
-  # crate: the kessel app
-  Scenario: A version_txt unit event carries the branch
-    Given a version.txt unit spice does not hold
-    When kessel's agent loads the build with --branch live
-    Then its unit event carries the branch live
+  Scenario: A string table's read event carries its path
+    Given a fixture assets directory cut from the live install holding the en-us string table str.gui.quest
+    When kessel's agent loads it
+    Then the table's read event carries its path, /resources/en-us/str/gui/quest.stb
 
   @criterion-01a24357-7f4a-7911-a950-e3b6cc63af0e
   # crate: the kessel app
-  Scenario: A file's placements fan out
-    Given a changed bucket file holding several objects
-    When kessel's agent loads the build
-    Then its spice_unit_in event fans out one child event per row
+  Scenario: A file is written whole by its read step
+    Given a fixture assets directory cut from the live install holding one bucket file
+    When kessel's agent loads it
+    Then the bucket's spice_file row, its spice_unit_in rows, its new units and their trees are written in one transaction by its read step
 
   @criterion-01a24357-7f4a-7911-a950-e3c6b58f7b61
   # crate: the kessel app

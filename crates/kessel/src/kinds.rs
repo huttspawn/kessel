@@ -6,18 +6,15 @@
 //!
 //! Every other format the client ships is told by its bytes alone, after the rev 6 kinds and in
 //! the order of the form's "Every format" (01a2413c rev 20): area, room, acb, xml, facefx, scpt,
-//! sdef, dds, bnk, wem, gr2, jba, mph, amx, clo. A file no kind matches keeps its first four bytes
-//! as its `head`, by which the check counts it.
+//! sdef, dds, bnk, wem, gr2, jba, mph, amx, clo. Kessel reads the rev 6 kinds; the rev 7 kinds
+//! are read from the rev 7 load on, and art and sound never.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
-use kessel_spice::ByteStore;
-use rannoch_processor::Action;
+use kessel_decode::Archive;
 use serde_json::{Value, json};
 
-use crate::myp::Archive;
-use crate::{Error, hex, run, ty};
+use crate::Error;
 
 pub(crate) const VERSION_TXT: &str = "/resources/version.txt";
 pub(crate) const CLIENT_GOM: &str = "/resources/systemgenerated/client.gom";
@@ -93,32 +90,18 @@ impl Kind {
         }
     }
 
-    /// The type of the file's unit events.
-    pub(crate) fn ty(self) -> u16 {
-        match self {
-            Self::Bucket => ty::OBJECT,
-            Self::Node => ty::NODE,
-            Self::Stb => ty::STB,
-            Self::ClientGom => ty::CLIENT_GOM,
-            Self::PrototypesInfo => ty::PROTOTYPES_INFO,
-            Self::BucketsInfo => ty::BUCKETS_INFO,
-            Self::VersionTxt => ty::VERSION_TXT,
-            Self::Area => ty::AREA,
-            Self::Room => ty::ROOM,
-            Self::Acb => ty::ACB,
-            Self::Xml => ty::XML,
-            Self::Facefx => ty::FACEFX,
-            Self::Scpt => ty::SCPT,
-            Self::Sdef => ty::SDEF,
-            Self::Dds => ty::DDS,
-            Self::Bnk => ty::BNK,
-            Self::Wem => ty::WEM,
-            Self::Gr2 => ty::GR2,
-            Self::Jba => ty::JBA,
-            Self::Mph => ty::MPH,
-            Self::Amx => ty::AMX,
-            Self::Clo => ty::CLO,
-        }
+    /// Whether kessel reads files of this kind: the rev 6 kinds.
+    pub(crate) fn read(self) -> bool {
+        matches!(
+            self,
+            Self::Bucket
+                | Self::Node
+                | Self::Stb
+                | Self::ClientGom
+                | Self::PrototypesInfo
+                | Self::BucketsInfo
+                | Self::VersionTxt
+        )
     }
 
     /// The kind whose magic `head` starts with.
@@ -264,8 +247,6 @@ pub(crate) struct Kinds {
     tables: HashMap<u64, String>,
     /// The kind each entry's bytes tell, by archive and entry.
     magic: Vec<Vec<Option<Kind>>>,
-    /// The first four bytes, as lowercase hex, of each entry no kind matches, by archive and entry.
-    heads: HashMap<(usize, usize), String>,
 }
 
 impl Kinds {
@@ -283,7 +264,6 @@ impl Kinds {
             fixed,
             tables: HashMap::new(),
             magic: Vec::new(),
-            heads: HashMap::new(),
         };
         let manifest = String::from_utf8_lossy(manifest);
         let names = manifest
@@ -306,13 +286,8 @@ impl Kinds {
 
     /// Reads every entry's first bytes for its kind, each possible acb whole, and each
     /// conversation's PROT header for the dialogue tables its FQN names.
-    pub(crate) fn tell(
-        &mut self,
-        archives: &mut [Archive],
-        store: &ByteStore,
-        readers: &[Arc<dyn Action>],
-    ) -> Result<(), Error> {
-        for (a, archive) in archives.iter_mut().enumerate() {
+    pub(crate) fn tell(&mut self, archives: &mut [Archive]) -> Result<(), Error> {
+        for archive in archives.iter_mut() {
             let mut told = Vec::with_capacity(archive.entries.len());
             for e in 0..archive.entries.len() {
                 let entry = archive.entries[e].clone();
@@ -323,14 +298,13 @@ impl Kinds {
                 let head = archive.head(&entry, HEAD)?;
                 let mut kind = Kind::by_magic(&head);
                 if kind.is_none() {
-                    kind = Kind::by_bytes(&head, entry.size, || archive.read(&entry))?;
-                }
-                if kind.is_none() {
-                    self.heads.insert((a, e), hex(&head[..head.len().min(4)]));
+                    let whole = || archive.read(&entry).map_err(Error::from);
+                    kind = Kind::by_bytes(&head, entry.size, whole)?;
                 }
                 if kind == Some(Kind::Node) {
-                    let content = store.put(&archive.read(&entry)?)?;
-                    let read = run(readers, "read_prot", json!({ "content": content }))?;
+                    let input = serde_json::Map::from_iter([("content".to_owned(), Value::Null)]);
+                    let read = kessel_decode::read_prot(&archive.read(&entry)?, &input)
+                        .map_err(|e| Error::Unit(e.to_string()))?;
                     let fqn = read["spice_object"]["fqn"].as_str().unwrap_or_default();
                     if fqn.starts_with("cnv.") {
                         self.name_table(fqn);
@@ -350,11 +324,6 @@ impl Kinds {
             .copied()
             .or_else(|| self.tables.contains_key(&key).then_some(Kind::Stb))
             .or_else(|| self.magic.get(a)?.get(e).copied().flatten())
-    }
-
-    /// The first four bytes, as lowercase hex, of entry `e` of archive `a` when no kind matches it.
-    pub(crate) fn head(&self, a: usize, e: usize) -> Value {
-        self.heads.get(&(a, e)).map_or(Value::Null, |h| json!(h))
     }
 
     /// The string table path filed under `key`.

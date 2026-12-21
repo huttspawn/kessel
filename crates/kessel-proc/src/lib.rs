@@ -1,161 +1,347 @@
-//! Kessel's processors: the rannoch actions spice's flows call.
+//! Kessel's processors: the steps spice's flows run on rannoch, each its flow's one step.
 //!
-//! Each reader and `decode_stream` is kessel-decode's, a function over a unit's bytes, and its
-//! action reads those bytes from the byte store by the unit's content hash (the `content` field it
-//! takes) and gives what the reader gives. A rev 7 processor's action keeps the bytes values its
-//! tree holds (a room's blobs) in the byte store before it gives the tree's rows. `unpack` gives a
-//! fanned-out row's fields as values a `store` step can read, and `check` reads spice through a
-//! read-only connection of its own.
+//! A [`Processor`] is built with the name it is registered under, and its up does one event's
+//! work, sending every row the event yields to kessel-spice, which writes them in one transaction:
+//! - `build` writes the build event's rows, its `spice_build` row and its `spice_archive` rows.
+//! - `read` is the read step of a read event, which names one archive entry of a kind kessel
+//!   reads. It reads the entry from its archive, which it keeps open for the load with its file
+//!   table indexed by key, and hashes it. When spice already holds a file of that sha256, it
+//!   writes the build's `spice_file` row and nothing more. Otherwise it cuts the file into its
+//!   units (a bucket into its objects, any other file into one unit), writes the bytes of each
+//!   unit spice lacks to the byte store, decodes each such unit with its kind's kessel-decode
+//!   readers, and writes the file's `spice_file` and `spice_unit_in` rows, the new units and
+//!   their trees together. A unit whose reader fails is kept with an empty tree and a failed
+//!   `spice_decode` row naming that reader, and the file's other units are kept with it.
+//! - `check` reads spice through a read-only connection of its own and sends the build's
+//!   `spice_check` rows.
+//!
+//! A processor's down takes back nothing: an up writes all or nothing, and the same up again
+//! writes the same rows, which kessel-spice ignores.
 
 mod check;
 mod lookup3;
 
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use kessel_decode::Tree;
-use kessel_spice::ByteStore;
-use rannoch_processor::{Action, Sig};
-use serde_json::{Map, Value};
-
-/// Every action's signature, a JSON array of rannoch `Sig`s; the app's build gathers it.
-pub const SIGNATURES: &str = include_str!("../signatures.json");
+use kessel_decode::Archive;
+use kessel_spice::{ByteStore, Spice};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
+use serde_json::{Map, Value, json};
+use sha2::{Digest as _, Sha256};
+use uuid::Uuid;
 
 pub use lookup3::lookup3;
 
-/// The crate's actions, one per signature: the readers and `decode_stream` read units' bytes from
-/// `store`, and `check` reads the spice database at `spice`.
-#[must_use]
-pub fn actions(store: &ByteStore, spice: &Path) -> Vec<Arc<dyn Action>> {
-    let sigs: Vec<Sig> = serde_json::from_str(SIGNATURES).unwrap_or_default();
-    sigs.into_iter()
-        .filter_map(|sig| {
-            let read: Read = match sig.action.as_str() {
-                "unpack" => return Some(Arc::new(Unpack(sig)) as Arc<dyn Action>),
-                "check" => {
-                    let spice = spice.to_owned();
-                    return Some(Arc::new(Check { sig, spice }) as Arc<dyn Action>);
-                }
-                "decode_stream" => Read::Rows(kessel_decode::decode_stream),
-                "read_header" => Read::Rows(kessel_decode::read_header),
-                "read_prot" => Read::Rows(kessel_decode::read_prot),
-                "read_stb" => Read::Rows(kessel_decode::read_stb),
-                "read_client_gom" => Read::Rows(kessel_decode::read_client_gom),
-                "read_pinf" => Read::Rows(kessel_decode::read_pinf),
-                "read_pbck" => Read::Rows(kessel_decode::read_pbck),
-                "read_version" => Read::Rows(kessel_decode::read_version),
-                "read_sdef" => Read::Rows(kessel_decode::read_sdef),
-                "read_area" => Read::Tree(kessel_decode::read_area),
-                "read_room" => Read::Tree(kessel_decode::read_room),
-                "read_xml" => Read::Tree(kessel_decode::read_xml),
-                "read_scpt" => Read::Tree(kessel_decode::read_scpt),
-                "read_dds" => Read::Tree(kessel_decode::read_dds),
-                "read_bnk" => Read::Tree(kessel_decode::read_bnk),
-                "read_wem" => Read::Tree(kessel_decode::read_wem),
-                "read_acb" => Read::Tree(kessel_decode::read_acb),
-                "read_gr2" => Read::Tree(kessel_decode::read_gr2),
-                "read_jba" => Read::Tree(kessel_decode::read_jba),
-                "read_mph" => Read::Tree(kessel_decode::read_mph),
-                "read_amx" => Read::Tree(kessel_decode::read_amx),
-                "read_clo" => Read::Tree(kessel_decode::read_clo),
-                "read_facefx" => Read::Tree(kessel_decode::read_facefx),
-                _ => return None,
-            };
-            let store = store.clone();
-            Some(Arc::new(Reader { sig, store, read }) as Arc<dyn Action>)
-        })
-        .collect()
+/// What a processor does with its event.
+#[derive(Debug)]
+enum Run {
+    /// Writes the build event's rows.
+    Build,
+    /// Reads, cuts, decodes and keeps one archive entry.
+    Read(Box<Read>),
+    /// Sends the build's `spice_check` rows.
+    Check,
 }
 
-/// A reader or `decode_stream`: the unit's bytes and the action's input in, its output fields out.
-type Rows = fn(&[u8], &Map<String, Value>) -> Result<Map<String, Value>, kessel_decode::Error>;
-
-/// How an action reads a unit's bytes.
-#[derive(Clone, Copy)]
-enum Read {
-    /// A reader or `decode_stream`.
-    Rows(Rows),
-    /// A rev 7 processor: the unit's bytes in, its tree out, with each bytes value it read and its
-    /// sha256.
-    Tree(fn(&[u8]) -> Result<Tree, kessel_decode::Error>),
-}
-
-/// Why an action failed with its unit not at fault.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum Error {
-    /// The byte store could not keep a bytes value.
-    #[error("byte store: {0}")]
-    Store(#[from] kessel_spice::Error),
-}
-
-/// A reader as a rannoch action over the byte store.
-struct Reader {
-    sig: Sig,
+/// What the read step keeps for the load: the archives it has opened, the byte store and its
+/// read-only connection to spice.
+#[derive(Debug)]
+struct Read {
+    assets: PathBuf,
     store: ByteStore,
-    read: Read,
+    archives: Mutex<HashMap<String, Arc<Mutex<Indexed>>>>,
+    reads: Mutex<Option<Connection>>,
 }
 
-impl Action for Reader {
-    fn sig(&self) -> &Sig {
-        &self.sig
+/// An open archive and the place of each of its entries in its file table, by key.
+#[derive(Debug)]
+struct Indexed {
+    archive: Archive,
+    by_key: HashMap<u64, usize>,
+}
+
+/// A kessel-proc processor: the one step of the build event's, a read event's or the check
+/// event's flow.
+#[derive(Debug)]
+pub struct Processor {
+    name: String,
+    run: Run,
+    spice: Arc<Spice>,
+    path: PathBuf,
+}
+
+impl Processor {
+    /// The processor registered under `name`: `read` reads the archives in `assets` and keeps
+    /// units' bytes in `store`; each sends its rows to `spice`; `read` and `check` read the spice
+    /// database at `path`. `None` when kessel-proc has no processor of that name.
+    #[must_use]
+    pub fn new(
+        name: &str,
+        assets: &Path,
+        store: &ByteStore,
+        spice: &Arc<Spice>,
+        path: &Path,
+    ) -> Option<Self> {
+        let run = match name {
+            "build" => Run::Build,
+            "read" => Run::Read(Box::new(Read {
+                assets: assets.to_owned(),
+                store: store.clone(),
+                archives: Mutex::default(),
+                reads: Mutex::default(),
+            })),
+            "check" => Run::Check,
+            _ => return None,
+        };
+        Some(Self {
+            name: name.to_owned(),
+            run,
+            spice: Arc::clone(spice),
+            path: path.to_owned(),
+        })
     }
 
-    fn run(&self, _: &Value, input: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-        let content = input.get("content").and_then(Value::as_str);
-        let content = content.ok_or_else(|| format!("{}: no content", self.sig.action))?;
-        let bytes = self.store.get(content).map_err(|e| e.to_string())?;
-        let failed = |e: &dyn std::fmt::Display| format!("{} {content}: {e}", self.sig.action);
-        match self.read {
-            Read::Rows(read) => read(&bytes, input).map_err(|e| failed(&e)),
-            Read::Tree(decode) => {
-                let decoded = decode(&bytes);
-                if let Ok(tree) = &decoded {
-                    // A store that cannot write fails the action; the unit is not at fault.
-                    for (_, blob) in tree.blobs() {
-                        self.store.put(blob).map_err(|e| failed(&Error::Store(e)))?;
-                    }
+    /// Every row the event `input` yields, by table: a row or a list of rows each.
+    fn rows(&self, input: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+        match &self.run {
+            Run::Build => ["spice_build", "spice_archive"]
+                .into_iter()
+                .map(|table| {
+                    let rows = input.get(table).cloned();
+                    Ok((table.to_owned(), rows.ok_or(format!("build: no {table}"))?))
+                })
+                .collect(),
+            Run::Read(read) => read.rows(&self.path, input),
+            Run::Check => check::check(&self.path, input),
+        }
+    }
+}
+
+impl rannoch_processor::Processor for Processor {
+    type Input = Map<String, Value>;
+    type Output = ();
+
+    fn up(&self, input: Map<String, Value>, _: Uuid) -> Result<(), String> {
+        let rows = self.rows(&input)?;
+        self.spice
+            .write(&rows)
+            .map_err(|e| format!("{}: {e}", self.name))
+    }
+
+    fn down(&self, _: Map<String, Value>, _: Uuid) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A read-only connection to the spice database at `path`.
+fn read_only(path: &Path) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Connection::open_with_flags(path, flags)
+}
+
+impl Read {
+    /// The rows of the read event `input`: `{build, archive, key, crc32, kind}`, with `path` for
+    /// a string table.
+    fn rows(&self, spice: &Path, input: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+        let text = |field: &str| {
+            input
+                .get(field)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("read: no {field}"))
+        };
+        let (build, archive, kind) = (text("build")?, text("archive")?, text("kind")?);
+        let key = input
+            .get("key")
+            .and_then(Value::as_i64)
+            .ok_or("read: no key")?;
+        let (entry, bytes) = self.entry(archive, key.cast_unsigned())?;
+        let file = sha256(&bytes);
+        let mut rows = Rows::default();
+        rows.push(
+            "spice_file",
+            json!({ "build": build, "archive": archive, "key": key, "crc32": entry.crc32,
+                "compression": entry.compression, "packed_size": entry.packed_size,
+                "size": entry.size, "content": file }),
+        );
+        let failed = |why: &dyn std::fmt::Display| format!("read {archive} {key:016x}: {why}");
+        let held =
+            |sql: &str, content: &str| self.held(spice, sql, content).map_err(|e| failed(&e));
+        if held(HOLDS_FILE, &file)? {
+            return Ok(rows.0);
+        }
+        let units = if kind == "object" {
+            kessel_decode::objects(&bytes).map_err(|e| failed(&e))?
+        } else {
+            std::iter::once(0..bytes.len()).collect()
+        };
+        let mut seen = HashSet::new();
+        for range in units {
+            let unit = &bytes[range.clone()];
+            let content = sha256(unit);
+            rows.push(
+                "spice_unit_in",
+                json!({ "file": file, "position": range.start, "unit": content }),
+            );
+            if !seen.insert(content.clone()) || held(HOLDS_UNIT, &content)? {
+                continue;
+            }
+            self.store.put(unit).map_err(|e| failed(&e))?;
+            let path = input.get("path").cloned().unwrap_or_default();
+            rows.extend(decode(kind, unit, &content, path)?);
+        }
+        Ok(rows.0)
+    }
+
+    /// Whether the query `sql` finds a row for `content` in the spice database at `spice`, read
+    /// through the step's read-only connection, opened on its first read.
+    fn held(&self, spice: &Path, sql: &str, content: &str) -> rusqlite::Result<bool> {
+        let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        let reads = match &mut *reads {
+            Some(reads) => reads,
+            empty => empty.insert(read_only(spice)?),
+        };
+        let found = reads
+            .prepare_cached(sql)?
+            .query_row([content], |_| Ok(()))
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// The entry filed under `key` in the archive named `archive`, and its bytes decompressed.
+    fn entry(&self, archive: &str, key: u64) -> Result<(kessel_decode::Entry, Vec<u8>), String> {
+        let failed = |why: &dyn std::fmt::Display| format!("read {archive} {key:016x}: {why}");
+        let open = {
+            let mut archives = self.archives.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(open) = archives.get(archive) {
+                Arc::clone(open)
+            } else {
+                let opened = Archive::open(&self.assets.join(archive)).map_err(|e| failed(&e))?;
+                let by_key = (opened.entries.iter().enumerate())
+                    .map(|(i, e)| (e.key, i))
+                    .collect();
+                let open = Arc::new(Mutex::new(Indexed {
+                    archive: opened,
+                    by_key,
+                }));
+                archives.insert(archive.to_owned(), Arc::clone(&open));
+                open
+            }
+        };
+        let mut open = open.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = *open.by_key.get(&key).ok_or_else(|| failed(&"no entry"))?;
+        let entry = open.archive.entries[at].clone();
+        let bytes = open.archive.read(&entry).map_err(|e| failed(&e))?;
+        Ok((entry, bytes))
+    }
+}
+
+/// Whether spice holds a file of content `?1`: its units are placed.
+const HOLDS_FILE: &str = "SELECT 1 FROM spice_unit_in WHERE file = ?1 LIMIT 1";
+/// Whether spice holds the unit `?1`.
+const HOLDS_UNIT: &str = "SELECT 1 FROM spice_unit WHERE content = ?1";
+
+/// The rows of one unit of `kind` whose bytes are `unit` and whose sha256 is `content`: its
+/// kind's readers' rows, and its `spice_unit` row with its size and its tree. An object (a bucket
+/// object, singletons included) is read by `read_header` and a conversation by `read_prot`, then
+/// each by `decode_stream`, whose tree their `spice_object` row is stored with; a string table by
+/// `read_stb`, given its `path`; client.gom, prototypes.info and buckets.info by
+/// `read_client_gom`, `read_pinf` and `read_pbck`, which give rows and no tree; version.txt by
+/// `read_version`, whose values the producer sends, so only its unit's row is written. A unit
+/// whose reader fails has the empty text as its tree and a failed `spice_decode` row naming
+/// that reader.
+fn decode(kind: &str, unit: &[u8], content: &str, path: Value) -> Result<Rows, String> {
+    type Reader =
+        fn(&[u8], &Map<String, Value>) -> Result<Map<String, Value>, kessel_decode::Error>;
+    let (name, reader, object): (&str, Reader, bool) = match kind {
+        "object" => ("read_header", kessel_decode::read_header, true),
+        "node" => ("read_prot", kessel_decode::read_prot, true),
+        "stb" => ("read_stb", kessel_decode::read_stb, false),
+        "client_gom" => ("read_client_gom", kessel_decode::read_client_gom, false),
+        "prototypes_info" => ("read_pinf", kessel_decode::read_pinf, false),
+        "buckets_info" => ("read_pbck", kessel_decode::read_pbck, false),
+        "version_txt" => ("read_version", kessel_decode::read_version, false),
+        _ => return Err(format!("read: kessel reads no kind {kind}")),
+    };
+    let input = Map::from_iter([
+        ("content".to_owned(), json!(content)),
+        ("kind".to_owned(), json!(kind)),
+        ("path".to_owned(), path),
+    ]);
+    let mut rows = Rows::default();
+    let mut tree = Value::Null;
+    match reader(unit, &input) {
+        Ok(_) if kind == "version_txt" => {}
+        Ok(mut read) => {
+            if object {
+                let mut decoded = kessel_decode::decode_stream(unit, &input)
+                    .map_err(|e| format!("decode_stream {content}: {e}"))?;
+                tree = decoded.remove("tree").unwrap_or_default();
+                if let Some(o) = read.get_mut("spice_object").and_then(Value::as_object_mut) {
+                    o.insert("tree".to_owned(), tree.clone());
                 }
-                Ok(kessel_decode::gives_tree(
-                    &self.sig.action,
-                    &input["content"],
-                    decoded,
-                ))
+                rows.extend(Rows::from(decoded));
+            }
+            rows.extend(Rows::from(read));
+        }
+        Err(e) => {
+            tree = json!("");
+            rows.push(
+                "spice_decode",
+                json!({ "content": content, "decoder": name, "status": "failed",
+                    "error": e.to_string(), "values_read": 0 }),
+            );
+        }
+    }
+    rows.push(
+        "spice_unit",
+        json!({ "content": content, "kind": kind, "size": unit.len(), "tree": tree }),
+    );
+    Ok(rows)
+}
+
+/// Rows by table, each table's rows as a list, as kessel-spice writes them.
+#[derive(Debug, Default)]
+struct Rows(Map<String, Value>);
+
+impl Rows {
+    /// Adds `row` to `table`'s rows.
+    fn push(&mut self, table: &str, row: Value) {
+        if let Value::Array(rows) = self.0.entry(table).or_insert_with(|| json!([])) {
+            rows.push(row);
+        }
+    }
+
+    /// Adds every row of `more`.
+    fn extend(&mut self, more: Self) {
+        for (table, rows) in more.0 {
+            match rows {
+                Value::Array(rows) => rows.into_iter().for_each(|row| self.push(&table, row)),
+                row => self.push(&table, row),
             }
         }
     }
 }
 
-/// `unpack`: the fields of the object its input holds in `row`, as its output.
-struct Unpack(Sig);
-
-impl Action for Unpack {
-    fn sig(&self) -> &Sig {
-        &self.0
-    }
-
-    fn run(&self, _: &Value, input: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-        input
-            .get("row")
-            .and_then(Value::as_object)
-            .cloned()
-            .ok_or_else(|| "unpack: row is not an object".to_owned())
+impl From<Map<String, Value>> for Rows {
+    /// A reader's output, a row or a list of rows per table.
+    fn from(read: Map<String, Value>) -> Self {
+        let mut rows = Self::default();
+        rows.extend(Self(read));
+        rows
     }
 }
 
-/// `check`: the build's `spice_check` rows, read from the spice database at `spice`.
-struct Check {
-    sig: Sig,
-    spice: PathBuf,
-}
-
-impl Action for Check {
-    fn sig(&self) -> &Sig {
-        &self.sig
-    }
-
-    fn run(&self, _: &Value, input: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-        check::check(&self.spice, input)
-    }
+/// The lowercase hex sha256 of `bytes`, as spice keys content.
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, b| {
+            let _ = write!(hex, "{b:02x}");
+            hex
+        })
 }
 
 /// A row: its columns and their values.
@@ -168,37 +354,7 @@ fn row<const N: usize>(columns: [(&str, Value); N]) -> Value {
     )
 }
 
-/// The output fields `fields` as an action gives them.
+/// The output fields `fields` as a processor gives them.
 fn gives<const N: usize>(fields: [(&str, Value); N]) -> Map<String, Value> {
     fields.into_iter().map(|(f, v)| (f.to_owned(), v)).collect()
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_signature_has_its_action() {
-        let store = ByteStore::new("unused");
-        let sigs: Vec<Sig> = serde_json::from_str(SIGNATURES).unwrap();
-        assert_eq!(actions(&store, Path::new("unused")).len(), sigs.len());
-        assert_eq!(sigs.len(), 25);
-    }
-
-    #[test]
-    fn unpack_gives_the_fields_of_its_row() {
-        let unpack =
-            Unpack(serde_json::from_value(serde_json::json!({ "action": "unpack" })).unwrap());
-        let row = serde_json::json!({ "content": "c", "guid": 7 });
-        let out = unpack
-            .run(&Value::Null, &gives([("row", row.clone())]))
-            .unwrap();
-        assert_eq!(Value::Object(out), row);
-        assert!(
-            unpack
-                .run(&Value::Null, &gives([("row", Value::Null)]))
-                .is_err()
-        );
-    }
 }

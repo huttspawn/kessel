@@ -1,6 +1,6 @@
 //! Kessel's decoding, which a tool can take alone: each reader turns a unit's bytes into what they
-//! decode to, with no store, no SQLite and no rannoch (FR-KESSEL-070). kessel-proc's actions call
-//! these readers on the bytes they read from the byte store.
+//! decode to, with no store, no SQLite and no rannoch (FR-KESSEL-070). kessel-proc's processors
+//! call these readers on the bytes they read from the byte store.
 //!
 //! A row reader takes the unit's bytes and its action's input, which must hold the unit's
 //! `content`; `read_stb` also reads the table's `path`, and `decode_stream` the unit's `kind`. A
@@ -17,11 +17,15 @@
 //! blob) is held as its sha256 in lowercase hex, and the tree gives each one it read, in read
 //! order, with its bytes ([`Tree::blobs`]) for whoever keeps them. A register (`read_sdef` among
 //! them) gives its rows and no tree.
+//!
+//! [`Archive`] reads an MYP archive's file tables and its entries' bytes, and [`objects`] cuts a
+//! bucket file into its objects; the app's producer and kessel-proc's read step both call them.
 
 mod acb;
 mod amx;
 mod area;
 mod bnk;
+mod bucket;
 mod client_gom;
 mod clo;
 mod dds;
@@ -30,6 +34,7 @@ mod facefx;
 mod gr2;
 mod jba;
 mod mph;
+mod myp;
 mod object;
 mod registers;
 mod room;
@@ -39,12 +44,15 @@ mod stb;
 mod wem;
 mod xml;
 
+use std::path::PathBuf;
+
 use serde_json::{Map, Value};
 
 pub use acb::read_acb;
 pub use amx::read_amx;
 pub use area::read_area;
 pub use bnk::read_bnk;
+pub use bucket::objects;
 pub use client_gom::read_client_gom;
 pub use clo::read_clo;
 pub use dds::read_dds;
@@ -53,6 +61,7 @@ pub use facefx::read_facefx;
 pub use gr2::read_gr2;
 pub use jba::read_jba;
 pub use mph::read_mph;
+pub use myp::{Archive, Entry};
 pub use object::{read_header, read_prot};
 pub use registers::{read_pbck, read_pinf, read_version};
 pub use room::read_room;
@@ -74,6 +83,17 @@ pub enum Error {
     /// The zstd payload does not decompress.
     #[error("payload: {0}")]
     Zstd(std::io::Error),
+    /// An archive could not be read.
+    #[error("{path}: {source}")]
+    Io {
+        /// The archive.
+        path: PathBuf,
+        /// The failure.
+        source: std::io::Error,
+    },
+    /// An archive is not what the MYP layout puts there, or an entry does not decompress.
+    #[error("{0}: {1}")]
+    Archive(PathBuf, String),
 }
 
 /// `n` bytes of `b` at `at`, or [`Error::Short`] naming `what`.

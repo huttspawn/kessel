@@ -3,23 +3,12 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
-/// Why the byte store could not write a unit.
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    /// A read or write under the store root failed.
-    #[error("byte store: {path}: {source}")]
-    Io {
-        /// The file or directory the failure was at.
-        path: PathBuf,
-        /// The failure.
-        source: io::Error,
-    },
-}
+use crate::Error;
 
 /// The byte store under one root directory, the one kessel's setting names.
 #[derive(Debug, Clone)]
@@ -65,8 +54,11 @@ impl ByteStore {
         fs::create_dir_all(dir).map_err(io(dir))?;
         let compressed = zstd::encode_all(bytes, 0).map_err(io(&path))?;
         // Written beside its final name and renamed, so a write cut short never leaves a file
-        // that the store would later take for the unit's bytes.
-        let partial = path.with_extension(format!("zst.{}.partial", std::process::id()));
+        // that the store would later take for the unit's bytes. Each write has a partial file of
+        // its own, so two threads putting the same bytes at once each rename a whole file.
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let n = WRITES.fetch_add(1, Ordering::Relaxed);
+        let partial = path.with_extension(format!("zst.{}.{n}.partial", std::process::id()));
         fs::write(&partial, compressed).map_err(io(&partial))?;
         fs::rename(&partial, &path).map_err(io(&path))?;
         Ok(hash)
@@ -101,6 +93,40 @@ mod tests {
         let hash = store.put(b"cnv.test.alex.taxi").unwrap();
         assert_eq!(store.get(&hash).unwrap(), b"cnv.test.alex.taxi");
         assert!(store.get(&"0".repeat(64)).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_same_bytes_put_at_once_by_many_threads_are_stored_once() {
+        let root =
+            std::env::temp_dir().join(format!("kessel-byte-store-many-{}", std::process::id()));
+        let store = ByteStore::new(&root);
+        for round in 0..20_u64 {
+            // Bytes that do not compress to nothing, other in each round.
+            let mut x = round + 1;
+            let bytes: Vec<u8> = (0..1 << 16)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x.to_le_bytes()[0]
+                })
+                .collect();
+            std::thread::scope(|scope| {
+                let puts: Vec<_> = (0..16).map(|_| scope.spawn(|| store.put(&bytes))).collect();
+                for put in puts {
+                    put.join().unwrap().unwrap();
+                }
+            });
+            let hash = store.put(&bytes).unwrap();
+            assert_eq!(store.get(&hash).unwrap(), bytes);
+        }
+        let partial = |path: &std::path::Path| path.to_string_lossy().ends_with(".partial");
+        for shard in std::fs::read_dir(&root).unwrap() {
+            for file in std::fs::read_dir(shard.unwrap().path()).unwrap() {
+                assert!(!partial(&file.unwrap().path()));
+            }
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }

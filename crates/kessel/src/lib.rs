@@ -1,94 +1,47 @@
-//! The kessel app: its producers send a build's rows and units to rannoch as events.
+//! The kessel app: its producer sends a build to rannoch as events.
 //!
-//! [`load`] reads every archive of an install and sends, one event per row, the build's
-//! `spice_build` row, a `spice_archive` row per archive and a `spice_file` row per archive entry.
-//! A file of a kind spice reads that a build spice holds already has (the same key, crc32 and
-//! sha256) adds its row and nothing else; every other such file is cut into its units, whose bytes
-//! go to the byte store, and it sends one event holding the file's `spice_unit_in` rows as a list
-//! and one unit event per unit spice does not hold, carrying the unit's content, kind and size,
-//! never its bytes. The event type numbers are in [`ty`].
+//! [`load`] reads every archive's file table and tells each entry's kind. It sends one build
+//! event, `{"spice_build": <row>, "spice_archive": [<row>, ...]}`, holding the build's
+//! `spice_build` row and one `spice_archive` row per archive, waits for that event's 2, and then
+//! sends one read event per entry of a kind kessel reads, `{"build", "archive", "key", "crc32",
+//! "kind"}` with `path` for a string table, naming the entry and carrying none of its bytes. An
+//! entry of any other kind gets no event. Numbers above `i64::MAX` (keys) are sent as their bits
+//! in an i64, as spice stores them. The event type numbers are in [`ty`].
 //!
-//! A row event's data is `{"row": {<column>: <value>, ...}}`, a placements event's
-//! `{"spice_unit_in": [<row>, ...]}`, and a unit event's `{"content", "kind", "size"}`, with
-//! `path` for a string table and `branch` for version.txt. Numbers above `i64::MAX` (keys) are
-//! sent as their bits in an i64, as spice stores them. A file no kind matches has its first four
-//! bytes, as lowercase hex, in its row's `head`.
+//! Each event runs one kessel-proc processor, which [`registry`] registers under the event's type
+//! and the app's flow documents, in `flows/`, name: one document per processor, named after it and
+//! holding it as its one step. Rannoch reads them at start from the folder the settings' `[flow]
+//! dir` names. The build event runs `build`, which writes its rows; a read event runs `read`, the
+//! read step, which reads the entry from its archive and, when spice does not hold a file of its
+//! sha256, cuts, decodes and keeps it in one transaction. When two reads of `_events`, at least
+//! two heartbeats apart, find no event of the load lanes left to do, [`send_check`] sends the
+//! build's check event, which runs `check`.
 
-mod bucket;
 mod build;
 mod kinds;
-mod myp;
 
-use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
+use kessel_decode::Archive;
 use kessel_spice::ByteStore;
 use rannoch_core::{Event, Sender, Status, clock};
-use rannoch_processor::Action;
+use rannoch_processor::Registry;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
-use serde_json::{Map, Value, json};
-use sha2::{Digest as _, Sha256};
+use serde_json::{Value, json};
 
-use kinds::Kind;
-use myp::Archive;
+/// The load lanes, as kessel.toml names them: the build event's and the read events'.
+const LOAD_LANES: [&str; 2] = ["load", "read"];
 
 /// The event type numbers the producer sends.
 pub mod ty {
-    /// A `spice_build` row.
-    pub const SPICE_BUILD: u16 = 1;
-    /// A `spice_archive` row.
-    pub const SPICE_ARCHIVE: u16 = 2;
-    /// A `spice_file` row.
-    pub const SPICE_FILE: u16 = 3;
-    /// A changed or new file's `spice_unit_in` rows, as a list.
-    pub const SPICE_UNIT_IN: u16 = 4;
-    /// A unit of kind object: a bucket object.
-    pub const OBJECT: u16 = 10;
-    /// A unit of kind node: a conversation's .node file.
-    pub const NODE: u16 = 11;
-    /// A unit of kind stb: a string table.
-    pub const STB: u16 = 12;
-    /// A unit of kind `client_gom`.
-    pub const CLIENT_GOM: u16 = 13;
-    /// A unit of kind `prototypes_info`.
-    pub const PROTOTYPES_INFO: u16 = 14;
-    /// A unit of kind `buckets_info`.
-    pub const BUCKETS_INFO: u16 = 15;
-    /// A unit of kind `version_txt`.
-    pub const VERSION_TXT: u16 = 16;
-    // A rev 7 unit's type is 100 plus its kind's place in the order kinds are told.
-    /// A unit of kind area.
-    pub const AREA: u16 = 100;
-    /// A unit of kind room.
-    pub const ROOM: u16 = 101;
-    /// A unit of kind acb.
-    pub const ACB: u16 = 102;
-    /// A unit of kind xml.
-    pub const XML: u16 = 103;
-    /// A unit of kind facefx.
-    pub const FACEFX: u16 = 104;
-    /// A unit of kind scpt.
-    pub const SCPT: u16 = 105;
-    /// A unit of kind sdef.
-    pub const SDEF: u16 = 106;
-    /// A unit of kind dds.
-    pub const DDS: u16 = 107;
-    /// A unit of kind bnk.
-    pub const BNK: u16 = 108;
-    /// A unit of kind wem.
-    pub const WEM: u16 = 109;
-    /// A unit of kind gr2.
-    pub const GR2: u16 = 110;
-    /// A unit of kind jba.
-    pub const JBA: u16 = 111;
-    /// A unit of kind mph.
-    pub const MPH: u16 = 112;
-    /// A unit of kind amx.
-    pub const AMX: u16 = 113;
-    /// A unit of kind clo.
-    pub const CLO: u16 = 114;
+    /// The build event: the build's `spice_build` row and its `spice_archive` rows.
+    pub const BUILD: u16 = 1;
+    /// A read event: one archive entry of a kind kessel reads.
+    pub const READ: u16 = 2;
+    /// The build's check event, `{"build"}`, sent once the load lanes have nothing left to do.
+    pub const CHECK: u16 = 5;
 }
 
 /// The branch a build is loaded as.
@@ -118,10 +71,8 @@ pub struct Load<'a> {
     pub branch: Branch,
     /// The day the build went live on its branch, as `YYYY-MM-DD`.
     pub valid: &'a str,
-    /// The spice database, read for the delta.
+    /// The spice database, whose `_events` the producer reads for the build event's 2.
     pub spice: &'a Path,
-    /// The byte store units' bytes are written to.
-    pub store: &'a ByteStore,
 }
 
 /// Why a load could not finish.
@@ -135,9 +86,9 @@ pub enum Error {
         /// The failure.
         source: std::io::Error,
     },
-    /// An archive is not what the MYP layout puts there.
-    #[error("{0}: {1}")]
-    Archive(PathBuf, String),
+    /// An archive could not be read.
+    #[error(transparent)]
+    Archive(#[from] kessel_decode::Error),
     /// A file of a kind spice reads could not be read as that kind.
     #[error("{0}")]
     Unit(String),
@@ -150,88 +101,187 @@ pub enum Error {
     /// The spice database could not be read.
     #[error("spice: {0}")]
     Spice(#[from] rusqlite::Error),
-    /// The byte store could not be written.
-    #[error(transparent)]
-    Store(#[from] kessel_spice::Error),
+    /// The build event ended with a -1.
+    #[error("the build event: {0}")]
+    Build(String),
     /// Rannoch refused an event.
     #[error("rannoch: {0}")]
     Send(rannoch_core::Error),
+    /// A processor could not be registered.
+    #[error("rannoch: {0}")]
+    Registry(String),
 }
 
-/// Reads the install `load` names and sends its build's rows and new units through `sender`,
-/// giving back the build's key (`branch:codeChangelist:dbVersion`).
+/// Each event type's processor: the name the flow documents call it by, and the type of the
+/// events it runs.
+const PROCESSORS: &[(&str, u16)] = &[
+    ("build", ty::BUILD),
+    ("read", ty::READ),
+    ("check", ty::CHECK),
+];
+
+/// The app's processors, for rannoch: each kessel-proc processor registered under its name and
+/// the type of the events it runs. The read step reads the archives in `assets` and keeps units'
+/// bytes in `store`; each sends its rows to `rows`; the read step and the check read the spice
+/// database at `spice`.
 ///
 /// # Errors
-/// [`Error`] when an archive, the spice database or the byte store cannot be read or written, a
-/// file of a kind spice reads does not read as that kind, the install has no version.txt, or
-/// rannoch refuses an event.
+/// [`Error::Registry`] when kessel-proc has no processor of a name, or rannoch refuses one.
+pub fn registry(
+    assets: &Path,
+    store: &ByteStore,
+    rows: &Arc<kessel_spice::Spice>,
+    spice: &Path,
+) -> Result<Registry<u16>, Error> {
+    let mut registry = Registry::default();
+    for &(name, ty) in PROCESSORS {
+        let processor = kessel_proc::Processor::new(name, assets, store, rows, spice)
+            .ok_or_else(|| Error::Registry(format!("kessel-proc has no processor {name}")))?;
+        registry
+            .register(name, ty, processor)
+            .map_err(|e| Error::Registry(e.to_string()))?;
+    }
+    Ok(registry)
+}
+
+/// Reads the install `load` names, sends its build event, waits for that event's 2 in the spice
+/// database's `_events`, then sends one read event per entry of a kind kessel reads, all through
+/// `sender`; gives the build's key (`branch:codeChangelist:dbVersion`).
+///
+/// # Errors
+/// [`Error`] when an archive or `_events` cannot be read, a file of a kind kessel reads does not
+/// read as that kind where the producer reads it, the install has no version.txt, rannoch
+/// refuses an event, or the build event ends with a -1.
 pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<String, Error> {
     let mut archives = archives(load.assets)?;
     let names: Vec<&str> = archives.iter().map(|a| a.name.as_str()).collect();
     let locales = kinds::locales(&names);
-    let readers = kessel_proc::actions(load.store, load.spice);
     let version = find(&mut archives, kinds::VERSION_TXT)?.ok_or(Error::NoVersion)?;
-    let (build, row) = build::row(load, &readers, &version)?;
-    let emit = |ty, data| send(sender, ty, data);
-    emit(ty::SPICE_BUILD, json!({ "row": row }))?;
+    let (build, row) = build::row(load, &version)?;
+    let rows: Vec<Value> = archives
+        .iter()
+        .map(|a| {
+            json!({ "build": build, "archive": a.name, "file_tables": a.file_tables,
+                "file_count": a.file_count })
+        })
+        .collect();
+    let reads = Connection::open_with_flags(load.spice, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let since: i64 = reads.query_row("SELECT coalesce(max(rowid), 0) FROM _events", [], |r| {
+        r.get(0)
+    })?;
+    send(
+        sender,
+        ty::BUILD,
+        json!({ "spice_build": row, "spice_archive": rows }),
+    )?;
     let manifest = find(&mut archives, kinds::STB_MANIFEST)?.unwrap_or_default();
     let mut kinds = kinds::Kinds::new(&manifest, &locales);
-    kinds.tell(&mut archives, load.store, &readers)?;
-
-    let spice = Spice::open(load.spice)?;
-    let mut sent = HashSet::new();
-    for (a, archive) in archives.iter_mut().enumerate() {
-        emit(
-            ty::SPICE_ARCHIVE,
-            json!({ "row": { "build": build, "archive": archive.name,
-                "file_tables": archive.file_tables, "file_count": archive.file_count } }),
-        )?;
-        for e in 0..archive.entries.len() {
-            let entry = archive.entries[e].clone();
-            let kind = kinds.of(a, e, entry.key);
-            let mut row = json!({ "build": build, "archive": archive.name,
-                "key": entry.key.cast_signed(), "crc32": entry.crc32,
-                "compression": entry.compression, "packed_size": entry.packed_size,
-                "size": entry.size, "content": null, "head": null });
-            let Some(kind) = kind else {
-                row["head"] = kinds.head(a, e);
-                emit(ty::SPICE_FILE, json!({ "row": row }))?;
+    kinds.tell(&mut archives)?;
+    built(&reads, since, &build)?;
+    for (a, archive) in archives.iter().enumerate() {
+        for (e, entry) in archive.entries.iter().enumerate() {
+            let Some(kind) = kinds.of(a, e, entry.key).filter(|k| k.read()) else {
                 continue;
             };
-            let bytes = archive.read(&entry)?;
-            let file = sha256(&bytes);
-            row["content"] = json!(file);
-            emit(ty::SPICE_FILE, json!({ "row": row }))?;
-            if spice.holds_file(entry.key, entry.crc32, &file) {
-                continue;
+            let mut read = json!({ "build": build, "archive": archive.name,
+                "key": entry.key.cast_signed(), "crc32": entry.crc32, "kind": kind.unit() });
+            if kind == kinds::Kind::Stb {
+                read["path"] = kinds.path(entry.key);
             }
-            let units = match kind {
-                Kind::Bucket => bucket::objects(&bytes)
-                    .map_err(|why| Error::Unit(format!("{}: bucket: {why}", archive.name)))?,
-                _ => std::iter::once(0..bytes.len()).collect(),
-            };
-            let mut placed = Vec::with_capacity(units.len());
-            for range in units {
-                let unit = &bytes[range.clone()];
-                let content = load.store.put(unit)?;
-                placed.push(json!({ "file": file, "position": range.start, "unit": content }));
-                if spice.holds_unit(&content)? || !sent.insert(content.clone()) {
-                    continue;
-                }
-                let mut event =
-                    json!({ "content": content, "kind": kind.unit(), "size": unit.len() });
-                match kind {
-                    Kind::Stb => event["path"] = json!(kinds.path(entry.key)),
-                    Kind::VersionTxt => event["branch"] = json!(load.branch.name()),
-                    _ => {}
-                }
-                emit(kind.ty(), event)?;
-            }
-            emit(ty::SPICE_UNIT_IN, json!({ "spice_unit_in": placed }))?;
+            send(sender, ty::READ, read)?;
         }
     }
     Ok(build)
 }
+
+/// Waits until the build event of `build`, sent after the `_events` rowid `since`, has its 2:
+/// its rows are in spice and it is not left to do. A trimmed lane deletes an event with its 2
+/// once both are durable, so a done build event is one with a 2 or one no longer there; the
+/// queue takes an event from `_events`, so once its step has written the rows it has been there.
+///
+/// # Errors
+/// [`Error::Build`] when the build event, or a retry of it, ends with a -1.
+fn built(reads: &Connection, since: i64, build: &str) -> Result<(), Error> {
+    loop {
+        let failed: Option<String> = reads
+            .query_row(BUILD_FAILED, rusqlite::params![since, ty::BUILD], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if let Some(reason) = failed {
+            return Err(Error::Build(reason));
+        }
+        let (written, left): (bool, bool) = reads.query_row(
+            BUILD_DONE,
+            rusqlite::params![since, ty::BUILD, build],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if written && !left {
+            return Ok(());
+        }
+        std::thread::sleep(BUSY_WAIT / 5);
+    }
+}
+
+/// The reason of a -1 that ended a build event, or a retry of one, sent after the rowid `?1`;
+/// `?2` is the build event's type.
+const BUILD_FAILED: &str = "SELECT s.data FROM _events e JOIN _events s ON s.source = e.id \
+    WHERE e.rowid > ?1 AND e.ty = ?2 AND e.status = 0 AND s.status = -1 LIMIT 1";
+
+/// Whether spice holds the `spice_build` row of the build `?3`, and whether a build event sent
+/// after the rowid `?1` is left to do; `?2` is the build event's type.
+const BUILD_DONE: &str = "SELECT EXISTS (SELECT 1 FROM spice_build WHERE build = ?3), \
+    EXISTS (SELECT 1 FROM _events e WHERE e.rowid > ?1 AND e.ty = ?2 AND e.status = 0 \
+    AND NOT EXISTS (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status IN (2, -1)))";
+
+/// Reads `_events` until two reads, at least two of the load lanes' heartbeats apart, find no
+/// event of the load lanes left to do, then sends the check event of `build`. An event is left to
+/// do while it has no 2 and no -1, and an event of the load lanes is one whose type a load lane
+/// lists, wherever it waits: a retry waits on the scheduled lane. One read alone can miss events
+/// still on a lane's heap, which the lane hands to the append when its heartbeat passes.
+///
+/// # Errors
+/// [`Error::Spice`] when `_events` cannot be read and [`Error::Send`] when rannoch refuses the
+/// check event.
+pub async fn send_check(
+    sender: &Sender<u16, Value>,
+    reads: &Connection,
+    build: &str,
+) -> Result<(), Error> {
+    let lanes: Vec<_> = rannoch_core::lane_settings()
+        .into_iter()
+        .filter(|lane| LOAD_LANES.contains(&lane.name.as_str()))
+        .collect();
+    let tys: Vec<u16> = lanes
+        .iter()
+        .flat_map(|lane| lane.tys.iter().copied())
+        .collect();
+    let tys = json!(tys).to_string();
+    let heartbeat = lanes
+        .iter()
+        .map(|lane| lane.heartbeat_ms)
+        .max()
+        .unwrap_or_default();
+    let left = || reads.query_row(LEFT_TO_DO, [&tys], |r| r.get::<_, bool>(0));
+    loop {
+        if !left()? {
+            tokio::time::sleep(Duration::from_millis(heartbeat) * 2).await;
+            if !left()? {
+                return send(sender, ty::CHECK, json!({ "build": build }));
+            }
+        }
+        tokio::time::sleep(BUSY_WAIT).await;
+    }
+}
+
+/// Whether `_events` holds an event whose type the JSON list `?1` holds and that has no 2 and no
+/// -1.
+const LEFT_TO_DO: &str = "SELECT EXISTS (SELECT 1 FROM _events e WHERE e.status = 0 \
+    AND e.ty IN (SELECT value FROM json_each(?1)) AND NOT EXISTS \
+    (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status IN (2, -1)))";
+
+/// How long [`send_check`] waits after a read that found an event of the load left to do.
+const BUSY_WAIT: Duration = Duration::from_millis(250);
 
 /// The install's .tor archives, opened, in file-name order.
 fn archives(assets: &Path) -> Result<Vec<Archive>, Error> {
@@ -247,7 +297,10 @@ fn archives(assets: &Path) -> Result<Vec<Archive>, Error> {
         }
     }
     paths.sort();
-    paths.iter().map(|p| Archive::open(p)).collect()
+    paths
+        .iter()
+        .map(|p| Archive::open(p).map_err(Error::from))
+        .collect()
 }
 
 /// The decompressed bytes of the first entry filed under `path`'s key, if any archive holds one.
@@ -255,7 +308,7 @@ fn find(archives: &mut [Archive], path: &str) -> Result<Option<Vec<u8>>, Error> 
     let key = kessel_proc::lookup3(path);
     for archive in archives {
         if let Some(entry) = archive.entries.iter().find(|e| e.key == key).cloned() {
-            return archive.read(&entry).map(Some);
+            return Ok(Some(archive.read(&entry)?));
         }
     }
     Ok(None)
@@ -274,65 +327,4 @@ fn send(sender: &Sender<u16, Value>, ty: u16, data: Value) -> Result<(), Error> 
         })
         .map(drop)
         .map_err(Error::Send)
-}
-
-/// The lowercase hex sha256 of `bytes`, as spice keys content.
-fn sha256(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
-/// `bytes` in lowercase hex.
-fn hex(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .fold(String::with_capacity(bytes.len() * 2), |mut hex, b| {
-            let _ = write!(hex, "{b:02x}");
-            hex
-        })
-}
-
-/// What the producer reads of spice for the delta, through a read-only connection: every file
-/// with content of every build spice holds, read once, and units looked up by content.
-struct Spice {
-    conn: Connection,
-    files: HashSet<(i64, i64, String)>,
-}
-
-impl Spice {
-    fn open(path: &Path) -> Result<Self, Error> {
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let files = conn
-            .prepare("SELECT key, crc32, content FROM spice_file WHERE content IS NOT NULL")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<_, _>>()?;
-        Ok(Self { conn, files })
-    }
-
-    /// Whether a build spice holds has a file with this key, crc32 and content.
-    fn holds_file(&self, key: u64, crc32: u32, content: &str) -> bool {
-        self.files
-            .contains(&(key.cast_signed(), i64::from(crc32), content.to_owned()))
-    }
-
-    /// Whether spice holds the unit `content`.
-    fn holds_unit(&self, content: &str) -> Result<bool, Error> {
-        let held = self
-            .conn
-            .prepare_cached("SELECT 1 FROM spice_unit WHERE content = ?1")?
-            .query_row([content], |_| Ok(()))
-            .optional()?;
-        Ok(held.is_some())
-    }
-}
-
-/// Runs kessel-proc's action `name` on `input`, giving its output fields.
-fn run(readers: &[Arc<dyn Action>], name: &str, input: Value) -> Result<Map<String, Value>, Error> {
-    let action = readers
-        .iter()
-        .find(|a| a.sig().action == name)
-        .ok_or_else(|| Error::Unit(format!("kessel-proc has no {name}")))?;
-    let Value::Object(input) = input else {
-        return Err(Error::Unit(format!("{name}: its input is not an object")));
-    };
-    action.run(&Value::Null, &input).map_err(Error::Unit)
 }

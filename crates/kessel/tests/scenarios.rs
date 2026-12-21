@@ -1,12 +1,18 @@
-//! Runs the kessel app's producer scenarios from `tests/features/`: FR-KESSEL-028's build, archive
-//! and file rows, FR-KESSEL-029's units and kinds, FR-KESSEL-030's delta, FR-KESSEL-048's rev 7
-//! kinds and FR-KESSEL-051's files no kind matched.
+//! Runs the kessel app's scenarios from `tests/features/`: FR-KESSEL-027's byte store, FR-KESSEL-028's
+//! build, archive and file rows, FR-KESSEL-029's units and kinds, FR-KESSEL-030's read events,
+//! delta and check event, FR-KESSEL-032's and FR-KESSEL-039's read step, FR-KESSEL-041's load
+//! lanes, FR-KESSEL-043's `kessel load` and FR-KESSEL-048's rev 6 kinds kept.
 //!
-//! Each scenario loads an install with `kessel::load`, whose events run through a rannoch
-//! Processor over test flows: each row event and each placement stores its row through
-//! `unpack.store`, and each unit event stores its `spice_unit` row (content, kind and size, no
-//! tree), as #438's real flows will once they decode. The rows and the events are then read
-//! back from the store.
+//! The settings are the repository's kessel.toml, its flow folder named by its full path, loaded
+//! once for the process, so every scenario runs in the load lanes it names and rannoch reads the
+//! app's flow documents. Every scenario runs the app's own processors, `kessel::registry`, through
+//! those flow documents, on rannoch's real clock: a scenario loads an install with `kessel::load`,
+//! which sends the build event, waits for its 2 and sends the read events, on a thread of its own
+//! as `kessel load` runs it. One scenario sends a read event itself. One scenario, a load whose
+//! last read event is left to do, holds the read step at a gate on version.txt's read event. The
+//! append keeps every event, unlike `kessel load`'s, which trims the load lanes', so the rows and
+//! the events are read back from the store. The `kessel load` scenarios run the binary with a
+//! settings file of their own.
 //!
 //! The fixtures in `tests/fixtures/` were cut from the live install (~/swtor/Assets, version.txt
 //! 3106.1.2 / 1078953 / 20261107163121) and the 8.0 PTS install (~/swtor-pts/Assets, 2676.25.0 /
@@ -24,43 +30,52 @@
 //!   stored, flag 0, entry) and `ensign_vise`'s dialogue table as they are; abl.stb's first three
 //!   entries as a table of their own, compressed anew.
 //! - `pts/`: the PTS's version.txt, stb.manifest and abl/player/mount.stb, as they are.
-//! - `rev7/`, cut from the live install on 2026-12-05: the live fixtures' version.txt archive, and
-//!   in archives named as the live ones holding them, these entries as they are: the smallest
-//!   area.dat, Hutta's `cine_soundstage_hyperspace.dat`, `utest2.epp`, `lord_melicoste.fxe`,
-//!   compilednative 14988206292365018106, `scriptdef.list`, `darkgreen.tiny.dds`, `z_giraffe.bnk`,
-//!   streamed 16755947.wem, the en-us tatooine trooper .acb (two entries), the smallest .acb whose
-//!   count begins 3C 00 (`cnv_alliance_masters_enigma_sc_a01_jedibiome_vign_nul.acb`, 60
-//!   entries, 672,679 bytes), and kessel-proc's gr2, jba, mph, amx and clo fixtures' files; from
-//!   `swtor_main_gfx_assets_1.tor` its smallest CWS movie (`galaxy_map/noise_3.swf`) and the PNG
-//!   `tutorial.starfighter_hangar_cosmetics_pane3.dds`; the smaller plain UTF-8
-//!   `dogfight_surface_` .fxspec; and metadata.bin and groupmanifest.bin.
+//! - `chain/`, cut from the live install on 2026-12-20 (version.txt 3127.1.1 / 1079924 /
+//!   20261211021423): `swtor_main_zed_1.tor` and `swtor_main_gamedata_1.tor`, its version.txt and
+//!   stb.manifest entries as they are, and `swtor_en-us_global_1.tor`, the live archive's MYP
+//!   header as it is (its u32 at 28 reads 2) and, of its chain of seven tables, the three that
+//!   hold string tables stb.manifest lists (the first, sixth and seventh), linked in that order,
+//!   each holding its two smallest such tables as they are, the file count at 24 set to the six
+//!   kept.
+//! - `mixed/swtor_main_global_1.tor`, cut from the live install on 2026-12-20: its version.txt,
+//!   the smallest bucket (596.bkt) and the smallest file of the live `swtor_main_global_1.tor` of
+//!   no kind kessel reads (a 67-byte SCPT script, key 02be38dfd718c3f6), as they are.
+//! - `quest/`, cut from the live install on 2026-12-20: its version.txt, stb.manifest and the
+//!   en-us string table str.gui.quest (/resources/en-us/str/gui/quest.stb), as they are, each in
+//!   an archive named as the live one holding it.
+//! - `codex/`, cut from the live install on 2026-12-19 (version.txt 3127.1.1 / 1079924 /
+//!   20261211021423): `swtor_main_zed_1.tor`, its version.txt entry as it is, and
+//!   `swtor_main_global_1.tor`, the front of 248.bkt up to the codex entry
+//!   `cdx.locations.tython.jedi_temple` (its footer included), compressed anew.
 //!
 //! Neither install holds a zlib entry, so the zlib scenario writes one. The live install's one
 //! scan that reads text as a name (a '.' at byte 70,663 of bucket 755) lies in a zstd payload,
-//! and none lies in a stored one, so the printable-text scenario writes a bucket of its own. The
-//! delta scenarios write a second build from the live fixtures with the entries they change. No
-//! live file is told by a rev 6 rule and also matches a rev 7 one, nor matches two rev 7 kinds, so
-//! those two scenarios write their files.
+//! and none lies in a stored one, so the printable-text scenario writes a bucket of its own, and
+//! so does the failed-decode scenario, for its synthetic object. The delta scenarios write a
+//! second build from the fixtures with the entries they change. No live file is told by a rev 6
+//! rule and also matches a rev 7 one, so that scenario writes its file.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use kessel::{Branch, Load, ty};
 use kessel_spice::ByteStore;
-use rannoch_core::{Config, Rannoch};
+use rannoch_core::{Config, Event, LaneSettings, Rannoch, Sender, Status, clock};
 use rannoch_events::Events;
-use rannoch_processor::{FlowDoc, Processor, Sig, check};
+use rannoch_flow::Wired;
+use rannoch_processor::Registry;
 use rannoch_queue::{Queue, Settings};
 use rstest_bdd_macros::{given, scenarios, then, when};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 const LEG: &str = "swtor_main_art_dynamic_leg_1.tor";
 const ABL: &str = "/resources/en-us/str/abl.stb";
@@ -75,8 +90,6 @@ const NO_DIALOGUE: &str = "cnv.test.alex.taxi";
 /// The day the valid-time scenarios give, and its 00:00 UTC in milliseconds.
 const DAY: &str = "2026-11-12";
 const DAY_MS: i64 = 1_794_441_600_000;
-/// The child flow a placements event fans its rows out to.
-const UNIT_IN_ROW: u16 = 40;
 
 /// What a scenario holds between its steps.
 struct World {
@@ -93,10 +106,28 @@ struct World {
     archive: String,
     /// A unit's bytes a scenario follows.
     unit: Vec<u8>,
-    /// The `spice_check` rows the check gave.
-    checked: Vec<Value>,
     /// Kept so a scenario's install directories live as long as it does.
     dirs: Vec<PathBuf>,
+    /// Whether the scenario's load sends the build's check, as `kessel load` does, and waits
+    /// for it.
+    check: bool,
+    /// Read events a scenario sends itself, each with its type.
+    events: Vec<(u16, Value)>,
+    /// The content hash of the unit a scenario follows.
+    content: String,
+    /// Rows a scenario reads before its step and compares after it.
+    before: Option<Vec<Value>>,
+    /// The spice tables a scenario lists.
+    listed: Vec<Value>,
+    /// What `kessel load` gave: its exit status, stdout and stderr.
+    cli: Option<std::process::Output>,
+    /// Whether the producer sent the check, and how long `send_check` took to send it.
+    check_sent: Option<bool>,
+    check_took: Option<Duration>,
+    /// The load lanes' settings and their sections, as read.
+    lanes: Vec<(LaneSettings, Value)>,
+    /// Whether the scenario's build is one whose check lists a missing prototype.
+    missing: bool,
 }
 
 #[rstest::fixture]
@@ -111,8 +142,17 @@ fn world() -> World {
         object: String::new(),
         archive: String::new(),
         unit: Vec::new(),
-        checked: Vec::new(),
         dirs: Vec::new(),
+        check: false,
+        events: Vec::new(),
+        content: String::new(),
+        before: None,
+        listed: Vec::new(),
+        cli: None,
+        check_sent: None,
+        check_took: None,
+        lanes: Vec::new(),
+        missing: false,
     }
 }
 
@@ -288,8 +328,19 @@ fn archives(dir: &Path) -> Vec<PathBuf> {
 /// key, `extra` archives are added, and the version.txt is the PTS's when `next` is set, so the
 /// copy is a build of its own.
 fn install(world: &mut World, change: &[Entry], extra: &[(&str, Vec<Entry>)], next: bool) {
+    copy_of(world, &fixtures("live"), change, extra, next);
+}
+
+/// As [`install`], a copy of the install at `source`.
+fn copy_of(
+    world: &mut World,
+    source: &Path,
+    change: &[Entry],
+    extra: &[(&str, Vec<Entry>)],
+    next: bool,
+) {
     let dir = fresh_dir();
-    for from in archives(&fixtures("live")) {
+    for from in archives(source) {
         let name = from.file_name().unwrap();
         let to = dir.join(name);
         if next && name == "swtor_main_zed_1.tor" {
@@ -312,6 +363,39 @@ fn install(world: &mut World, change: &[Entry], extra: &[(&str, Vec<Entry>)], ne
     }
     for (name, entries) in extra {
         write_archive(&dir.join(name), entries);
+    }
+    world.install.clone_from(&dir);
+    world.dirs.push(dir);
+}
+
+/// The buckets the live fixtures hold, whole or their front.
+const BUCKETS: &[u32] = &[0, 5, 21, 90, 105, 495, 528, 627];
+
+/// A copy of the live fixtures holding of their buckets only those `keep` names, and not the leg
+/// archive: a load that decodes every object is slow in a debug build, so the scenarios that load
+/// a whole install and read only some of its buckets keep it small.
+fn small_install(world: &mut World, keep: &[u32]) {
+    let dir = fresh_dir();
+    let dropped: Vec<u64> = BUCKETS
+        .iter()
+        .filter(|n| !keep.contains(n))
+        .map(|n| kessel_proc::lookup3(&bucket_path(*n)))
+        .collect();
+    for from in archives(&fixtures("live")) {
+        if from.file_name().is_some_and(|name| name == LEG) {
+            continue;
+        }
+        let to = dir.join(from.file_name().unwrap());
+        let (_, _, entries) = read_archive(&from);
+        if entries.iter().any(|e| dropped.contains(&e.key)) {
+            let kept: Vec<Entry> = entries
+                .into_iter()
+                .filter(|e| !dropped.contains(&e.key))
+                .collect();
+            write_archive(&to, &kept);
+        } else {
+            fs::copy(&from, &to).unwrap();
+        }
     }
     world.install.clone_from(&dir);
     world.dirs.push(dir);
@@ -343,111 +427,82 @@ fn steam(world: &mut World, from: &str, apps: &[(u32, u64)]) {
     world.dirs.push(dir);
 }
 
-// The test flows and the spice a scenario loads into.
+// The spice a scenario loads into, run on rannoch through the app's flow documents.
 
-/// The spice tables a row event's flow stores, by the type of its events.
-const TABLES: &[(u16, &str, &[&str])] = &[
-    (
-        ty::SPICE_BUILD,
-        "spice_build",
-        &[
-            "build",
-            "branch",
-            "valid_ms",
-            "apes_version",
-            "code_changelist",
-            "db_version",
-            "steam_buildid",
-        ],
-    ),
-    (
-        ty::SPICE_ARCHIVE,
-        "spice_archive",
-        &["build", "archive", "file_tables", "file_count"],
-    ),
-    (
-        ty::SPICE_FILE,
-        "spice_file",
-        &[
-            "build",
-            "archive",
-            "key",
-            "crc32",
-            "compression",
-            "packed_size",
-            "size",
-            "content",
-            "head",
-        ],
-    ),
-    (UNIT_IN_ROW, "spice_unit_in", &["file", "position", "unit"]),
-];
+/// The load lanes, as kessel.toml names them.
+const LOAD_LANES: [&str; 2] = ["load", "read"];
 
-/// Every unit event's type, and the extra field it carries.
-const UNITS: &[(u16, Option<&str>)] = &[
-    (ty::OBJECT, None),
-    (ty::NODE, None),
-    (ty::STB, Some("path")),
-    (ty::CLIENT_GOM, None),
-    (ty::PROTOTYPES_INFO, None),
-    (ty::BUCKETS_INFO, None),
-    (ty::VERSION_TXT, Some("branch")),
-    (ty::AREA, None),
-    (ty::ROOM, None),
-    (ty::ACB, None),
-    (ty::XML, None),
-    (ty::FACEFX, None),
-    (ty::SCPT, None),
-    (ty::SDEF, None),
-    (ty::DDS, None),
-    (ty::BNK, None),
-    (ty::WEM, None),
-    (ty::GR2, None),
-    (ty::JBA, None),
-    (ty::MPH, None),
-    (ty::AMX, None),
-    (ty::CLO, None),
-];
+/// The repository's settings file, with its flow folder named by its full path, loaded once for
+/// the test process as `kessel load` loads it, so the scenarios run in the load lanes it names and
+/// rannoch reads the app's flow documents.
+fn settings() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("kessel-{}.toml", std::process::id()));
+        fs::write(&path, settings_text()).unwrap();
+        rannoch_settings::load(&path).unwrap();
+    });
+}
 
-/// The test flows: a row flow per table, the placements' fan-out, and a flow per unit event
-/// type storing its `spice_unit` row with no tree.
-fn flows() -> Vec<(String, FlowDoc)> {
-    let mut docs = Vec::new();
-    for (ty, table, columns) in TABLES {
-        let row: Map<String, Value> = columns
-            .iter()
-            .map(|c| ((*c).to_owned(), json!(format!("${c}"))))
-            .collect();
-        // A fanned-out row's item is typed string; a row event's row is an object.
-        let item = if *ty == UNIT_IN_ROW { "string" } else { "any" };
-        docs.push(json!({ "name": table, "ty": ty, "takes": { "row": item },
-            "steps": [{ "do": "unpack.store", "with": { "store": { "table": table, "row": row } } }] }));
-    }
-    docs.push(
-        json!({ "name": "spice_unit_in_list", "ty": ty::SPICE_UNIT_IN,
-        "takes": { "spice_unit_in": "list<string>" },
-        "steps": [{ "do": "emit", "next": { "ty": UNIT_IN_ROW, "each": "spice_unit_in",
-            "shape": { "row": "$item" } } }] }),
-    );
-    for (ty, extra) in UNITS {
-        let mut takes = json!({ "content": "string", "kind": "string", "size": "number" });
-        if let Some(field) = extra {
-            takes[*field] = json!("string");
+/// The committed kessel.toml, its flow folder named by its full path.
+fn settings_text() -> String {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let committed = fs::read_to_string(manifest.join("../../kessel.toml")).unwrap();
+    let flows = format!("dir = \"{}\"", manifest.join("flows").display());
+    let text = committed.replace("dir = \"crates/kessel/flows\"", &flows);
+    assert_ne!(text, committed);
+    text
+}
+
+/// A gate a held processor waits at until the scenario opens it.
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    opened: Condvar,
+    waiting: AtomicBool,
+}
+
+impl Gate {
+    fn wait(&self) {
+        self.waiting.store(true, Ordering::SeqCst);
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*open {
+            open = self
+                .opened
+                .wait(open)
+                .unwrap_or_else(PoisonError::into_inner);
         }
-        docs.push(
-            json!({ "name": format!("unit_{ty}"), "ty": ty, "takes": takes,
-            "steps": [{ "do": "store", "with": { "store": { "table": "spice_unit",
-                "row": { "content": "$content", "kind": "$kind", "size": "$size" } } } }] }),
-        );
     }
-    docs.into_iter()
-        .map(|doc| {
-            (
-                format!("{}.json", doc["name"].as_str().unwrap()),
-                serde_json::from_value(doc).unwrap(),
-            )
-        })
-        .collect()
+
+    fn open(&self) {
+        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.opened.notify_all();
+    }
+}
+
+/// The app's read step, held at a gate on version.txt's read event: that event's up waits there
+/// until the scenario opens it, then runs the app's read step, as every other read event's does
+/// at once.
+struct Held {
+    processor: kessel_proc::Processor,
+    gate: Arc<Gate>,
+}
+
+impl rannoch_processor::Processor for Held {
+    type Input = Map<String, Value>;
+    type Output = ();
+
+    fn up(&self, input: Map<String, Value>, step: Uuid) -> Result<(), String> {
+        if input.get("key") == Some(&json!(key(VERSION))) {
+            self.gate.wait();
+        }
+        self.processor.up(input, step)
+    }
+
+    fn down(&self, input: Map<String, Value>, step: Uuid) -> Result<(), String> {
+        self.processor.down(input, step)
+    }
 }
 
 /// A spice for one scenario: its byte store and its database, migrated as the app's build
@@ -459,6 +514,7 @@ struct Spice {
 
 impl Spice {
     fn new() -> Self {
+        settings();
         let dir = fresh_dir();
         let gathered = dir.join("migrations");
         fs::create_dir_all(&gathered).unwrap();
@@ -485,75 +541,181 @@ impl Spice {
         Connection::open(&self.db).unwrap()
     }
 
-    /// Loads the install at `assets` through the producer, the actions and the test flows,
-    /// until every event has its 2.
-    fn load(&self, assets: &Path, branch: Branch, valid: &str) {
-        let docs = flows();
-        let sigs: Vec<Sig> = serde_json::from_str(kessel_proc::SIGNATURES).unwrap();
-        check(&docs, &sigs)
-            .unwrap_or_else(|errors| panic!("the test flows: {}", errors.join("\n")));
-        let flows =
-            serde_json::to_string(&docs.into_iter().map(|d| d.1).collect::<Vec<_>>()).unwrap();
-        let actions = kessel_proc::actions(&self.store, &self.db);
+    /// The processors a session registers for the install at `assets`: the app's own,
+    /// `kessel::registry`; with a gate, the same processors under the same names and numbers,
+    /// the read step held at the gate on version.txt's read event.
+    fn registry(&self, assets: &Path, gate: Option<&Arc<Gate>>) -> Registry<u16> {
+        let rows = Arc::new(kessel_spice::Spice::new(self.conn()));
+        let app = kessel::registry(assets, &self.store, &rows, &self.db).unwrap();
+        let Some(gate) = gate else {
+            return app;
+        };
+        let named = [
+            ("build", ty::BUILD),
+            ("read", ty::READ),
+            ("check", ty::CHECK),
+        ];
+        assert_eq!(app.tys().count(), named.len());
+        let mut registry = Registry::default();
+        for (name, ty) in named {
+            assert_eq!(app.ty(name), Some(ty), "{name}");
+            let processor = kessel_proc::Processor::new(name, assets, &self.store, &rows, &self.db);
+            let processor = processor.unwrap();
+            if ty == ty::READ {
+                let gate = Arc::clone(gate);
+                registry
+                    .register(name, ty, Held { processor, gate })
+                    .unwrap();
+            } else {
+                registry.register(name, ty, processor).unwrap();
+            }
+        }
+        registry
+    }
+
+    /// Sends `events` through the app's processors over the install at `assets`, until every
+    /// event has its 2.
+    fn send(&self, assets: &Path, events: &[(u16, Value)]) {
+        self.session(
+            assets,
+            None,
+            |sender| {
+                for (ty, data) in events {
+                    sender
+                        .send(Event {
+                            id: clock::new_id(),
+                            source: None,
+                            ty: *ty,
+                            data: data.clone(),
+                            run_at: None,
+                            status: Status::Added,
+                        })
+                        .unwrap();
+                }
+            },
+            |_, _| async {},
+        );
+    }
+
+    /// Runs rannoch over the install at `assets` with the app's processors, the read step held
+    /// at `gate` when one is given, the append keeping every event so a scenario can read them.
+    /// `send` runs on a thread of its own, as `kessel load` runs the producer; once it has ended,
+    /// `after` runs with a sender and a read connection. The run lasts until `after` has ended
+    /// and every event has its 2, and gives what `send` and `after` gave.
+    fn session<S, F, A, R>(
+        &self,
+        assets: &Path,
+        gate: Option<&Arc<Gate>>,
+        send: impl FnOnce(&Sender<u16, Value>) -> S + Send,
+        after: A,
+    ) -> (S, R)
+    where
+        S: Send,
+        A: FnOnce(Sender<u16, Value>, Connection) -> F,
+        F: std::future::Future<Output = R>,
+    {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            .start_paused(true)
             .build()
             .unwrap();
-        runtime.block_on(async {
-            let processor =
-                Arc::new(Processor::<u16, Value>::new(&flows, actions, self.conn()).unwrap());
-            let (signal, wake) = tokio::sync::mpsc::unbounded_channel();
-            let append = Events::new(self.conn(), signal).with_writes(processor.writes());
-            let rannoch = Rannoch::<u16, Value>::open(Config {
-                append: Some(Arc::new(append)),
-                ..Config::default()
-            })
-            .unwrap();
-            let settings = Settings::new(Duration::from_millis(100));
-            let queue = Queue::start(self.conn(), wake, rannoch.sender(), processor, settings);
-            let load = Load {
-                assets,
-                branch,
-                valid,
-                spice: &self.db,
-                store: &self.store,
-            };
-            kessel::load(&load, &rannoch.sender()).unwrap();
-            let reads = self.conn();
-            let pending = "SELECT count(*) FROM _events e WHERE e.status = 0 AND NOT EXISTS \
-                (SELECT 1 FROM _events r WHERE r.source = e.id AND r.status = 2)";
-            for _ in 0..4000 {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                let failed: Option<String> = reads
-                    .query_row("SELECT data FROM _events WHERE status = -1", [], |r| {
-                        r.get(0)
-                    })
-                    .ok();
-                assert!(failed.is_none(), "an event failed: {failed:?}");
-                let (all, left): (i64, i64) = reads
-                    .query_row(
-                        &format!("SELECT (SELECT count(*) FROM _events), ({pending})"),
-                        [],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .unwrap();
-                if all > 0 && left == 0 {
-                    break;
+        std::thread::scope(|scope| {
+            runtime.block_on(async {
+                let wired = Wired::<u16, Value>::read(self.registry(assets, gate)).unwrap();
+                let (signal, wake) = tokio::sync::mpsc::unbounded_channel();
+                let rannoch = Rannoch::<u16, Value>::open(Config {
+                    append: Some(Arc::new(Events::new(self.conn(), signal))),
+                    ..Config::default()
+                })
+                .unwrap();
+                let settings = Settings::new(Duration::from_millis(100));
+                let queue = Queue::start(
+                    self.conn(),
+                    wake,
+                    rannoch.sender(),
+                    Arc::new(wired),
+                    settings,
+                );
+                let sender = rannoch.sender();
+                let thread = scope.spawn(move || send(&sender));
+                while !thread.is_finished() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-            }
-            tokio::task::spawn_blocking(move || rannoch.shutdown())
-                .await
-                .unwrap();
-            tokio::task::spawn_blocking(move || queue.join())
-                .await
-                .unwrap()
-                .unwrap();
-        });
+                let produced = thread.join().unwrap();
+                let after_gave = after(rannoch.sender(), self.conn()).await;
+                let reads = self.conn();
+                let mut quiet = 0;
+                for _ in 0..4000 {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let failed: Option<String> = reads
+                        .query_row("SELECT data FROM _events WHERE status = -1", [], |r| {
+                            r.get(0)
+                        })
+                        .ok();
+                    assert!(failed.is_none(), "an event failed: {failed:?}");
+                    let (all, left): (i64, i64) = reads
+                        .query_row(
+                            &format!("SELECT (SELECT count(*) FROM _events), ({LEFT})"),
+                            [],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .unwrap();
+                    quiet = if all > 0 && left == 0 { quiet + 1 } else { 0 };
+                    if quiet == 2 {
+                        break;
+                    }
+                }
+                tokio::task::spawn_blocking(move || rannoch.shutdown())
+                    .await
+                    .unwrap();
+                tokio::task::spawn_blocking(move || queue.join())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                (produced, after_gave)
+            })
+        })
+    }
+
+    /// Loads the install at `assets` through the producer and the app's processors, with the
+    /// read step held at `gate` when one is given; once the producer is done, runs `after`, and
+    /// gives the build's key and what `after` gave.
+    fn load<F, A, R>(
+        &self,
+        assets: &Path,
+        branch: Branch,
+        valid: &str,
+        gate: Option<&Arc<Gate>>,
+        after: A,
+    ) -> (String, R)
+    where
+        A: FnOnce(Sender<u16, Value>, Connection) -> F,
+        F: std::future::Future<Output = R>,
+    {
+        let db = &self.db;
+        self.session(
+            assets,
+            gate,
+            move |sender| {
+                let load = Load {
+                    assets,
+                    branch,
+                    valid,
+                    spice: db,
+                };
+                kessel::load(&load, sender).unwrap()
+            },
+            after,
+        )
     }
 }
 
-/// Loads the scenario's install into its spice, made fresh when it has none.
+/// How many events `_events` holds with no 2 and no -1.
+const LEFT: &str = "SELECT count(*) FROM _events e WHERE e.status = 0 AND NOT EXISTS \
+    (SELECT 1 FROM _events r WHERE r.source = e.id AND r.status IN (2, -1))";
+
+/// Loads the scenario's install into its spice, made fresh when it has none; a scenario whose
+/// load sends the check runs as `kessel load` does, sending the check once the producer is done
+/// and waiting for its 2.
 fn load(world: &mut World) {
     let spice = world.spice.get_or_insert_with(Spice::new);
     world.since = spice
@@ -562,7 +724,35 @@ fn load(world: &mut World) {
             r.get(0)
         })
         .unwrap();
-    spice.load(&world.install, world.branch, &world.valid);
+    let check = world.check;
+    let (_, took) = spice.load(
+        &world.install,
+        world.branch,
+        &world.valid,
+        None,
+        |sender, reads| async move {
+            if !check {
+                return None;
+            }
+            let build: String = reads
+                .query_row(
+                    "SELECT build FROM spice_build ORDER BY rowid DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let started = tokio::time::Instant::now();
+            tokio::time::timeout(
+                Duration::from_secs(600),
+                kessel::send_check(&sender, &reads, &build),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            Some(started.elapsed())
+        },
+    );
+    world.check_took = took;
 }
 
 fn db(world: &World) -> Connection {
@@ -599,30 +789,31 @@ fn rows(world: &World, sql: &str) -> Vec<Vec<Value>> {
 /// The data of each event the producer sent in the scenario's last load, with its type: the
 /// events with no source.
 fn sent(world: &World) -> Vec<(u16, Value)> {
+    sent_with_ids(world)
+        .into_iter()
+        .map(|(_, ty, data)| (ty, data))
+        .collect()
+}
+
+/// As [`sent`], with each event's id.
+fn sent_with_ids(world: &World) -> Vec<(String, u16, Value)> {
     rows(
         world,
         &format!(
-            "SELECT ty, data FROM _events WHERE source IS NULL AND status = 0 AND rowid > {}",
+            "SELECT id, ty, data FROM _events WHERE source IS NULL AND status = 0 AND rowid > {} \
+             ORDER BY rowid",
             world.since
         ),
     )
     .into_iter()
     .map(|r| {
         (
-            u16::try_from(r[0].as_i64().unwrap()).unwrap(),
-            serde_json::from_str(r[1].as_str().unwrap()).unwrap(),
+            r[0].as_str().unwrap().to_owned(),
+            u16::try_from(r[1].as_i64().unwrap()).unwrap(),
+            serde_json::from_str(r[2].as_str().unwrap()).unwrap(),
         )
     })
     .collect()
-}
-
-/// The unit events of the last load.
-fn unit_events(world: &World) -> Vec<Value> {
-    sent(world)
-        .into_iter()
-        .filter(|(ty, _)| UNITS.iter().any(|u| u.0 == *ty))
-        .map(|(_, data)| data)
-        .collect()
 }
 
 /// The content of the scenario's file in the build its last load named, from `spice_file`.
@@ -670,7 +861,7 @@ fn one_unit_kind(world: &World, path: &str) -> String {
     units[0].2.clone()
 }
 
-fn bucket(n: u32) -> String {
+fn bucket_path(n: u32) -> String {
     format!("/resources/systemgenerated/buckets/{n}.bkt")
 }
 
@@ -684,10 +875,14 @@ fn dialogue(locale: &str, fqn: &str) -> String {
 
 // FR-KESSEL-028: the build, its archives and its files.
 
+/// The live fixtures' archive of buckets, registers, conversations and one file of no kind
+/// kessel reads, global.dep.
+const GLOBAL: &str = "swtor_main_global_1.tor";
+
 #[given("an archive of the build")]
 #[given("an archive of the live install")]
 fn an_archive(world: &mut World) {
-    LEG.clone_into(&mut world.archive);
+    GLOBAL.clone_into(&mut world.archive);
 }
 
 #[when("kessel's agent loads the build")]
@@ -734,7 +929,11 @@ fn loads_on_a_day(world: &mut World) {
     "spice_file holds one row for each entry of that archive, with its crc32, compression flag, packed size and size"
 )]
 fn a_row_per_entry(world: &mut World) {
-    let (_, _, entries) = read_archive(&world.install.join(&world.archive));
+    // Rows are kept only for entries of kinds kessel reads: all of the archive's but global.dep's.
+    let (_, _, mut entries) = read_archive(&world.install.join(&world.archive));
+    let all = entries.len();
+    entries.retain(|e| e.key != kessel_proc::lookup3(GLOBAL_DEP));
+    assert_eq!(entries.len(), all - 1);
     let got = rows(
         world,
         &format!(
@@ -760,7 +959,7 @@ fn a_row_per_entry(world: &mut World) {
 }
 
 #[then(
-    "spice_archive holds the archive's file table count and file count as its MYP header gives them"
+    "spice_archive holds as file_tables the u32 at byte 28 of the archive's MYP header, and as file count the u32 at byte 24"
 )]
 fn the_archive_counts(world: &mut World) {
     let (tables, files, _) = read_archive(&world.install.join(&world.archive));
@@ -786,8 +985,13 @@ fn branch_pts(world: &mut World) {
     assert_eq!(got, [[json!("pts:1079511:20250326000554"), json!("pts")]]);
 }
 
-#[given("the archive entry for /resources/en-us/str/abl.stb")]
 #[given("the string table /resources/en-us/str/abl.stb")]
+fn abl_through_the_flows(world: &mut World) {
+    small_install(world, &[]);
+    abl(world);
+}
+
+#[given("the archive entry for /resources/en-us/str/abl.stb")]
 fn abl(world: &mut World) {
     ABL.clone_into(&mut world.path);
 }
@@ -805,23 +1009,17 @@ fn global_dep(world: &mut World) {
 
 #[then("its spice_file row has no content")]
 fn no_content(world: &mut World) {
-    assert_eq!(file_content(world, &world.path), Value::Null);
-}
-
-#[then("it has its spice_file row and no unit")]
-#[then("it is not a unit of kind dds and gets its spice_file row and nothing more")]
-#[then("metadata.bin has its spice_file row and no unit")]
-#[then("groupmanifest.bin has its spice_file row and no unit")]
-fn row_and_no_unit(world: &mut World) {
-    assert_eq!(file_content(world, &world.path), Value::Null);
-    let unit = sha256(&entry(&world.install, &world.path).bytes());
+    // A file of no kind kessel reads is not read, so no row of spice_file holds its content
+    // (#438, 2026-12-20: FR-KESSEL-028's tests assert rows only for entries of kinds kessel
+    // reads).
     let held = rows(
         world,
         &format!(
-            "SELECT 1 FROM spice_unit WHERE content = '{unit}' UNION ALL SELECT 1 FROM spice_unit_in WHERE unit = '{unit}'"
+            "SELECT content FROM spice_file WHERE key = {} AND content IS NOT NULL",
+            key(&world.path)
         ),
     );
-    assert!(held.is_empty(), "{} has a unit", world.path);
+    assert_eq!(held, Vec::<Vec<Value>>::new());
 }
 
 #[given("an archive entry with compression flag 1 whose data starts with 28 B5 2F FD")]
@@ -986,11 +1184,11 @@ fn archive_named(world: &mut World) {
 fn one_build_event(world: &mut World) {
     let builds: Vec<Value> = sent(world)
         .into_iter()
-        .filter(|(ty, _)| *ty == ty::SPICE_BUILD)
+        .filter(|(ty, _)| *ty == ty::BUILD)
         .map(|(_, data)| data)
         .collect();
     assert_eq!(builds.len(), 1);
-    let row = builds[0]["row"].as_object().unwrap();
+    let row = builds[0]["spice_build"].as_object().unwrap();
     let mut columns: Vec<&str> = row.keys().map(String::as_str).collect();
     columns.sort_unstable();
     assert_eq!(
@@ -1009,28 +1207,70 @@ fn one_build_event(world: &mut World) {
     assert_eq!(row["valid_ms"], json!(DAY_MS));
 }
 
-#[then(
-    "the producer sends one event for each spice_archive row and each spice_file row of that archive"
+#[given(
+    "a fixture assets directory cut from the live install holding version.txt, one bucket file and one file of no kind kessel reads"
 )]
-fn an_event_per_row(world: &mut World) {
-    let of = |ty: u16| -> usize {
-        sent(world)
-            .iter()
-            .filter(|(t, data)| *t == ty && data["row"]["archive"] == json!(world.archive))
-            .count()
-    };
-    let (_, _, entries) = read_archive(&world.install.join(&world.archive));
-    assert_eq!(of(ty::SPICE_ARCHIVE), 1);
-    assert_eq!(of(ty::SPICE_FILE), entries.len());
-    let stored = rows(
-        world,
-        &format!(
-            "SELECT (SELECT count(*) FROM spice_archive WHERE archive = '{0}'), \
-             (SELECT count(*) FROM spice_file WHERE archive = '{0}')",
-            world.archive
-        ),
-    );
-    assert_eq!(stored, [[json!(1), json!(entries.len())]]);
+#[given(
+    "a fixture assets directory cut from the live install holding a file of no kind kessel reads"
+)]
+fn the_mixed_fixture(world: &mut World) {
+    world.install = fixtures("mixed");
+    MIXED_BUCKET.clone_into(&mut world.path);
+}
+
+/// The bucket the mixed fixture holds, and its file of no kind kessel reads.
+const MIXED_BUCKET: &str = "/resources/systemgenerated/buckets/596.bkt";
+const MIXED_UNREAD: u64 = 0x02be_38df_d718_c3f6;
+
+/// The read events of the last load, each with its data.
+fn read_events(world: &World) -> Vec<Value> {
+    sent(world)
+        .into_iter()
+        .filter(|(ty, _)| *ty == ty::READ)
+        .map(|(_, data)| data)
+        .collect()
+}
+
+/// The read events of the last load that name the entry filed under `key`.
+fn read_events_of(world: &World, key: u64) -> Vec<Value> {
+    read_events(world)
+        .into_iter()
+        .filter(|e| e["key"] == json!(key.cast_signed()))
+        .collect()
+}
+
+#[then(
+    "the producer sent one build event, holding the spice_build row and the archive's spice_archive row, and one read event for version.txt and one for the bucket file"
+)]
+fn a_build_event_and_read_events(world: &mut World) {
+    let sent = sent(world);
+    let builds: Vec<&Value> = sent
+        .iter()
+        .filter(|(ty, _)| *ty == ty::BUILD)
+        .map(|(_, data)| data)
+        .collect();
+    assert_eq!(builds.len(), 1, "{sent:?}");
+    assert_eq!(builds[0]["spice_build"]["build"], json!(the_build(world)));
+    let archives = builds[0]["spice_archive"].as_array().unwrap();
+    assert_eq!(archives.len(), 1);
+    assert_eq!(archives[0]["archive"], json!(GLOBAL));
+    let reads = read_events(world);
+    assert_eq!(reads.len(), 2, "{reads:?}");
+    for (path, kind) in [(VERSION, "version_txt"), (MIXED_BUCKET, "object")] {
+        let of = read_events_of(world, kessel_proc::lookup3(path));
+        assert_eq!(of.len(), 1, "{path}: {reads:?}");
+        assert_eq!(of[0]["kind"], json!(kind));
+    }
+}
+
+#[then("no event for the file of no kind kessel reads")]
+fn no_event_for_the_unread_file(world: &mut World) {
+    let unread = MIXED_UNREAD.cast_signed().to_string();
+    let named: Vec<(u16, Value)> = sent(world)
+        .into_iter()
+        .filter(|(_, data)| data.to_string().contains(&unread))
+        .collect();
+    assert_eq!(named, Vec::new());
 }
 
 // FR-KESSEL-029: units and kinds.
@@ -1038,11 +1278,13 @@ fn an_event_per_row(world: &mut World) {
 /// Bucket 627 holds 686 objects (the bucket survey of 2026-12-04: 715,742 objects in all 997
 /// live buckets, each cut from its header to its payload's end).
 const BUCKET_627_OBJECTS: usize = 686;
+/// The objects the front of bucket 0 in the fixtures holds.
+const BUCKET_0_OBJECTS: usize = 7;
 
 #[given("a bucket file the build holds")]
 #[given("an archive file whose bytes start with PBUK")]
 fn a_bucket(world: &mut World) {
-    world.path = bucket(627);
+    world.path = bucket_path(627);
     assert!(
         entry(&world.install, &world.path)
             .bytes()
@@ -1096,6 +1338,7 @@ fn kind_and_size(world: &mut World) {
 
 #[given("a unit event of a kind no flow decodes")]
 fn a_register_unit(world: &mut World) {
+    small_install(world, &[]);
     // buckets.info is a register: it gives rows and no tree.
     "/resources/systemgenerated/buckets.info".clone_into(&mut world.path);
 }
@@ -1154,7 +1397,7 @@ fn assert_whole(unit: &[u8]) {
 }
 
 fn object_in(world: &mut World, n: u32, name: &str) {
-    world.path = bucket(n);
+    world.path = bucket_path(n);
     name.clone_into(&mut world.object);
 }
 
@@ -1280,8 +1523,29 @@ fn stored_header(name: &str, length: usize) -> Vec<u8> {
 /// and the inner header.
 const TEXT_AT: usize = 44 + 42 + 20 + 8 + 42;
 
+/// A bucket file holding the one object `object`, its footer chain giving the object's size.
+fn bucket_of(object: &[u8]) -> Vec<u8> {
+    let mut object = object.to_vec();
+    object.resize(object.len().next_multiple_of(8), 0);
+    let mut bytes = b"PBUK\x02\0\0\0\x0c\0\0\0DBLB\x02\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+    bytes.extend_from_slice(b"DBLB\x02\0\0\0");
+    bytes.extend_from_slice(&u32::try_from(object.len() + 8).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&[0; 4]);
+    bytes.extend_from_slice(&object);
+    bytes.extend_from_slice(&[0; 8]);
+    bytes
+}
+
+/// A copy of the live fixtures with an archive of its own holding `bucket` as the bucket file
+/// at the scenario's path.
+fn with_bucket(world: &mut World, n: u32, archive: &str, bucket: &[u8]) {
+    world.path = bucket_path(n);
+    let e = Entry::zstd(kessel_proc::lookup3(&world.path), 3, bucket);
+    install(world, &[], &[(archive, vec![e])], false);
+}
+
 #[given(
-    "an uncompressed payload holding printable text that does not start with a letter or digit"
+    "a synthetic stored bucket whose uncompressed payload holds printable text that does not start with a letter or digit, because no stored payload in the live install holds such text"
 )]
 fn text_in_a_payload(world: &mut World) {
     // One stored object, syn.text_in_payload, whose payload holds what a marker scan takes for
@@ -1295,22 +1559,17 @@ fn text_in_a_payload(world: &mut World) {
     object.extend_from_slice(b"syn.text_in_payload\0");
     object.extend_from_slice(&[0x11; 8]);
     object.extend_from_slice(&inner);
-    object.resize(object.len().next_multiple_of(8), 0);
-    let mut bytes = b"PBUK\x02\0\0\0\x0c\0\0\0DBLB\x02\0\0\0\0\0\0\0\0\0\0\0".to_vec();
-    bytes.extend_from_slice(b"DBLB\x02\0\0\0");
-    bytes.extend_from_slice(&u32::try_from(object.len() + 8).unwrap().to_le_bytes());
-    bytes.extend_from_slice(&[0; 4]);
-    bytes.extend_from_slice(&object);
-    bytes.extend_from_slice(&[0; 8]);
+    let bytes = bucket_of(&object);
     assert_eq!(&bytes[TEXT_AT..TEXT_AT + text.len()], text.as_bytes());
-    world.path = bucket(998);
-    let e = Entry::zstd(kessel_proc::lookup3(&world.path), 3, &bytes);
-    install(world, &[], &[("swtor_main_text_1.tor", vec![e])], false);
+    with_bucket(world, 998, "swtor_main_text_1.tor", &bytes);
 }
 
 #[then("no unit is cut from that text")]
 fn no_unit_from_text(world: &mut World) {
-    let units = placed(world, &world.path);
+    // 998.bkt's spice_unit_in rows hold one unit, syn.text_in_payload's, and the producer sent
+    // one read event for 998.bkt. read_header fails on syn.text_in_payload, which is kept with
+    // its failed spice_decode row and an empty tree.
+    let units = placements_of(world, &world.path);
     assert_eq!(units.len(), 1);
     assert_eq!(units[0].0, 44);
     assert!(
@@ -1321,6 +1580,28 @@ fn no_unit_from_text(world: &mut World) {
     let unit = store(world).get(&units[0].1).unwrap();
     assert_eq!(name_of(&unit), b"syn.text_in_payload");
     assert_whole(&unit);
+    assert_eq!(
+        read_events_of(world, kessel_proc::lookup3(&world.path)).len(),
+        1
+    );
+    failed_unit(world, &units[0].1, "read_header");
+}
+
+/// Asserts the unit `content` was kept as a unit whose reader `reader` failed: its `spice_unit`
+/// row's tree is the empty text, and its one `spice_decode` row names `reader`, failed.
+fn failed_unit(world: &World, content: &str, reader: &str) {
+    let unit = rows(
+        world,
+        &format!("SELECT tree FROM spice_unit WHERE content = '{content}'"),
+    );
+    assert_eq!(unit, [[json!("")]]);
+    let decoded = rows(
+        world,
+        &format!(
+            "SELECT decoder, status, values_read FROM spice_decode WHERE content = '{content}'"
+        ),
+    );
+    assert_eq!(decoded, [[json!(reader), json!("failed"), json!(0)]]);
 }
 
 #[given("an archive file whose bytes start with PROT")]
@@ -1419,6 +1700,28 @@ fn reads_the_dialogue_table(world: &mut World) {
     load(world);
 }
 
+#[then(
+    "the producer sent no read event for that file, and spice holds no spice_file row and no unit for it"
+)]
+fn the_unread_file(world: &mut World) {
+    assert_eq!(read_events_of(world, MIXED_UNREAD), Vec::<Value>::new());
+    let (_, _, entries) = read_archive(&world.install.join(GLOBAL));
+    let unread = entries.iter().find(|e| e.key == MIXED_UNREAD).unwrap();
+    let content = sha256(&unread.bytes());
+    let k = MIXED_UNREAD.cast_signed();
+    let held = rows(
+        world,
+        &format!(
+            "SELECT 'file' FROM spice_file WHERE key = {k} UNION ALL \
+             SELECT 'unit' FROM spice_unit WHERE content = '{content}' UNION ALL \
+             SELECT 'placed' FROM spice_unit_in WHERE unit = '{content}' OR file = '{content}'"
+        ),
+    );
+    assert_eq!(held, Vec::<Vec<Value>>::new());
+    // The load read the fixture's other files.
+    assert!(file_content(world, MIXED_BUCKET).is_string());
+}
+
 #[given("a build that ships en-us and fr-fr string archives")]
 fn en_us_and_fr_fr(world: &mut World) {
     // An fr-fr archive holding a table under the fr-fr dialogue path of the conversation.
@@ -1436,7 +1739,7 @@ fn derives_both(world: &mut World) {
     for locale in ["en-us", "fr-fr"] {
         assert!(file_content(world, &dialogue(locale, CONVERSATION)).is_string());
     }
-    let paths: Vec<Value> = unit_events(world)
+    let paths: Vec<Value> = read_events(world)
         .into_iter()
         .map(|e| e["path"].clone())
         .collect();
@@ -1501,20 +1804,17 @@ fn a_new_build_same_node(world: &mut World) {
 
 #[then("the producer derives that conversation's dialogue table paths from its PROT header's FQN")]
 fn derived_from_unchanged(world: &mut World) {
-    // The .node is unchanged, so the new build sends its row and nothing else; its dialogue
-    // table is still told a string table.
-    let node_content = file_content(world, &world.path);
-    let placements = sent(world)
-        .into_iter()
-        .filter(|(ty, data)| {
-            *ty == ty::SPICE_UNIT_IN && data["spice_unit_in"][0]["file"] == node_content
-        })
-        .count();
-    assert_eq!(placements, 0);
-    assert!(file_content(world, &dialogue("en-us", CONVERSATION)).is_string());
+    // The .node is unchanged and spice holds it; its dialogue table is still told a string table
+    // and read in the new build.
+    assert!(file_content(world, &world.path).is_string());
+    let table = dialogue("en-us", CONVERSATION);
+    let reads = read_events_of(world, kessel_proc::lookup3(&table));
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert_eq!(reads[0]["kind"], json!("stb"));
+    assert!(file_content(world, &table).is_string());
 }
 
-// FR-KESSEL-030: the delta.
+// FR-KESSEL-030: read events and the delta.
 
 #[given("a build spice holds")]
 fn a_build_spice_holds(world: &mut World) {
@@ -1526,38 +1826,67 @@ fn a_build_spice_holds(world: &mut World) {
 fn an_unchanged_file(world: &mut World) {
     install(world, &[], &[], true);
     ABL.clone_into(&mut world.path);
+    // Spice's rows are written once, so a read step that cut and decoded the file again would add
+    // nothing a scenario could see. Its unit's own row is taken out, its placement kept: a read
+    // step that wrote more than the file's spice_file row would write that row again.
+    let content = file_content(world, ABL);
+    let unit = rows(
+        world,
+        &format!(
+            "SELECT unit FROM spice_unit_in WHERE file = '{}'",
+            content.as_str().unwrap()
+        ),
+    );
+    assert_eq!(unit.len(), 1);
+    unit[0][0].as_str().unwrap().clone_into(&mut world.content);
+    db(world)
+        .execute(
+            "DELETE FROM spice_unit WHERE content = ?1",
+            [&world.content],
+        )
+        .unwrap();
 }
 
 #[then("that file adds its spice_file row and nothing else")]
 fn only_its_row(world: &mut World) {
     let content = file_content(world, &world.path);
     assert!(content.is_string());
-    for (ty, data) in sent(world) {
-        if ty == ty::SPICE_UNIT_IN {
-            assert_ne!(data["spice_unit_in"][0]["file"], content);
-        }
-        assert_ne!(data["content"], content);
-    }
+    let unit = rows(
+        world,
+        &format!(
+            "SELECT count(*) FROM spice_unit WHERE content = '{}'",
+            world.content
+        ),
+    );
+    assert_eq!(
+        unit,
+        [[json!(0)]],
+        "the read step wrote the file's unit again"
+    );
+    let builds = rows(
+        world,
+        &format!(
+            "SELECT count(DISTINCT build) FROM spice_file WHERE key = {}",
+            key(ABL)
+        ),
+    );
+    assert_eq!(builds, [[json!(2)]]);
 }
 
-/// abl.stb's entry with the same key and crc32 and other bytes: abl.stb's with its last byte
-/// changed.
+/// abl.stb's entry with the same key and crc32 and other bytes: the cut table with byte 94, the
+/// 'T' that starts entry 1's text ("Teleports you out of your current flashpoint."), made 'U'.
 fn changed_abl() -> (Entry, Vec<u8>) {
     let old = entry(&fixtures("live"), ABL);
     let mut bytes = old.bytes();
-    *bytes.last_mut().unwrap() ^= 0xFF;
+    assert_eq!(bytes[94], b'T');
+    bytes[94] = b'U';
     (Entry::zstd(old.key, old.crc32, &bytes), bytes)
 }
 
 #[given(
     "a new build with a file whose key and crc32 match a file of that build and whose sha256 differs"
 )]
-#[given("a new build with a changed file")]
 fn a_changed_file(world: &mut World) {
-    if world.spice.is_none() {
-        world.install = fixtures("live");
-        load(world);
-    }
     let (changed, bytes) = changed_abl();
     install(world, &[changed], &[], true);
     ABL.clone_into(&mut world.path);
@@ -1571,51 +1900,6 @@ fn cuts_the_changed_file(world: &mut World) {
     assert_eq!(units[0].1, sha256(&world.unit));
 }
 
-#[then(
-    "the producer sends one event holding that file's spice_unit_in rows as a list, and spice_unit_in holds a row for each unit of that file"
-)]
-fn placements_sent(world: &mut World) {
-    let file = json!(sha256(&world.unit));
-    let lists: Vec<Value> = sent(world)
-        .into_iter()
-        .filter(|(ty, data)| *ty == ty::SPICE_UNIT_IN && data["spice_unit_in"][0]["file"] == file)
-        .map(|(_, data)| data["spice_unit_in"].clone())
-        .collect();
-    assert_eq!(lists.len(), 1);
-    let units = placed(world, &world.path);
-    assert_eq!(lists[0].as_array().unwrap().len(), units.len());
-    assert_eq!(units.len(), 1);
-}
-
-#[given("a changed file holding a unit spice already holds")]
-fn a_changed_file_with_a_held_unit(world: &mut World) {
-    // mount.stb's entry holding abl.stb's bytes: a changed file whose one unit spice holds.
-    world.install = fixtures("live");
-    load(world);
-    let abl = entry(&fixtures("live"), ABL).bytes();
-    let mount = entry(&fixtures("live"), MOUNT);
-    install(
-        world,
-        &[Entry::zstd(mount.key, mount.crc32, &abl)],
-        &[],
-        true,
-    );
-    MOUNT.clone_into(&mut world.path);
-    world.unit = abl;
-}
-
-#[then("no unit event is sent for that unit")]
-fn no_unit_event(world: &mut World) {
-    let content = sha256(&world.unit);
-    assert_eq!(placed(world, &world.path)[0].1, content);
-    assert!(
-        unit_events(world)
-            .iter()
-            .all(|e| e["content"] != json!(content))
-    );
-}
-
-#[given("a changed file holding a unit spice does not hold")]
 #[given("a changed file holding a unit whose bytes the byte store lacks")]
 fn a_changed_file_with_a_new_unit(world: &mut World) {
     world.install = fixtures("live");
@@ -1627,125 +1911,248 @@ fn a_changed_file_with_a_new_unit(world: &mut World) {
     world.unit = bytes;
 }
 
-/// The unit events of the last load for the scenario's unit.
-fn events_for_unit(world: &World) -> Vec<Value> {
-    let content = json!(sha256(&world.unit));
-    unit_events(world)
-        .into_iter()
-        .filter(|e| e["content"] == content)
-        .collect()
-}
-
-#[then("one event is sent for that unit, carrying its content hash, its kind and its size")]
-fn one_unit_event(world: &mut World) {
-    let events = events_for_unit(world);
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["kind"], json!("stb"));
-    assert_eq!(events[0]["size"], json!(world.unit.len()));
-}
-
-#[then("the event sent for that unit carries none of the unit's bytes")]
-fn no_bytes(world: &mut World) {
-    let events = events_for_unit(world);
-    assert_eq!(events.len(), 1);
-    let fields = events[0].as_object().unwrap();
-    let mut names: Vec<&str> = fields.keys().map(String::as_str).collect();
-    names.sort_unstable();
-    assert_eq!(names, ["content", "kind", "path", "size"]);
-    assert!(fields.values().all(|v| !v.is_array()));
-    assert!(events[0].to_string().len() < 200);
-}
-
 #[then("the byte store holds that unit's bytes under its content hash")]
 fn bytes_written(world: &mut World) {
     assert_eq!(store(world).get(&sha256(&world.unit)).unwrap(), world.unit);
 }
 
-#[given("spice holds no build")]
-fn no_build(world: &mut World) {
-    world.install = fixtures("live");
+#[given("a fixture assets directory cut from the live install holding one bucket file")]
+fn one_bucket(world: &mut World) {
+    small_install(world, &[0]);
+    world.path = bucket_path(0);
+}
+
+#[given(
+    "kessel has loaded a fixture assets directory cut from the live install holding one bucket file"
+)]
+fn one_bucket_loaded(world: &mut World) {
+    one_bucket(world);
+    load(world);
+}
+
+#[when("kessel's agent loads the same bucket changed in one object")]
+fn loads_the_bucket_changed(world: &mut World) {
+    // The bucket with its third object's first byte, the low byte of its GUID, changed, in a build
+    // of its own.
+    let old = entry(&world.install, &world.path);
+    let mut bytes = old.bytes();
+    let objects = kessel_decode::objects(&bytes).unwrap();
+    let changed = objects[2].clone();
+    bytes[changed.start] ^= 0xFF;
+    assert_eq!(kessel_decode::objects(&bytes).unwrap(), objects);
+    world.unit = bytes[changed].to_vec();
+    // Every object's decode run is taken out: a read step that decoded an object spice holds
+    // would record its run again.
+    world.before = Some(units_of(world, &world.path));
+    db(world).execute("DELETE FROM spice_decode", []).unwrap();
+    let source = world.install.clone();
+    copy_of(
+        world,
+        &source,
+        &[Entry::zstd(old.key, old.crc32, &bytes)],
+        &[],
+        true,
+    );
+    load(world);
+}
+
+/// The `spice_unit` rows of the units placed in the file at `path`, in its latest build.
+fn units_of(world: &World, path: &str) -> Vec<Value> {
+    let file = file_content(world, path);
+    rows(
+        world,
+        &format!(
+            "SELECT json_array(u.content, u.kind, u.size, u.tree) FROM spice_unit_in i \
+             JOIN spice_unit u ON u.content = i.unit WHERE i.file = '{}' ORDER BY i.position",
+            file.as_str().unwrap()
+        ),
+    )
+    .into_iter()
+    .map(|r| serde_json::from_str(r[0].as_str().unwrap()).unwrap())
+    .collect()
+}
+
+#[then(
+    "only the changed object is decoded; the bucket's other objects keep their spice_unit rows as they were"
+)]
+fn only_the_changed_object_decoded(world: &mut World) {
+    let changed = sha256(&world.unit);
+    let decoded = rows(world, "SELECT DISTINCT content FROM spice_decode");
+    assert_eq!(decoded, [[json!(changed)]]);
+    let before = world.before.clone().unwrap();
+    let after = units_of(world, &world.path);
+    assert_eq!(after.len(), before.len());
+    let changed_at: Vec<usize> = (0..after.len())
+        .filter(|&i| after[i] != before[i])
+        .collect();
+    assert_eq!(changed_at, [2]);
+    assert_eq!(after[2][0], json!(changed));
+}
+
+#[when("kessel's agent loads the fixture")]
+fn loads_the_fixture(world: &mut World) {
+    load(world);
+}
+
+#[then(
+    "spice holds one spice_unit_in row for every unit the bucket places, written by the bucket's read step"
+)]
+fn a_row_per_placement(world: &mut World) {
+    let bytes = entry(&world.install, &world.path).bytes();
+    let file = sha256(&bytes);
+    let want: Vec<Vec<Value>> = kessel_decode::objects(&bytes)
+        .unwrap()
+        .into_iter()
+        .map(|r| vec![json!(r.start), json!(sha256(&bytes[r]))])
+        .collect();
+    let held = rows(
+        world,
+        &format!(
+            "SELECT position, unit FROM spice_unit_in WHERE file = '{file}' ORDER BY position"
+        ),
+    );
+    assert_eq!(held.len(), BUCKET_0_OBJECTS);
+    assert_eq!(held, want);
+    the_bucket_s_read_step_ran(world);
+}
+
+/// Asserts the bucket's read event is the one event of the load that names the bucket, and
+/// that its one step ran: the events whose source it is are its 1, as the queue took it, and its
+/// 2, which ended its flow, with no event sent on.
+fn the_bucket_s_read_step_ran(world: &World) {
+    let k = key(&world.path);
+    let named: Vec<(String, u16, Value)> = sent_with_ids(world)
+        .into_iter()
+        .filter(|(_, _, data)| data["key"] == json!(k))
+        .collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    let (id, ty, _) = &named[0];
+    assert_eq!(*ty, ty::READ);
+    let steps = rows(
+        world,
+        &format!("SELECT ty, status FROM _events WHERE source = '{id}' ORDER BY status"),
+    );
+    let read = json!(ty::READ);
+    assert_eq!(steps, [[read.clone(), json!(1)], [read, json!(2)]]);
+}
+
+#[then(
+    "the producer sent exactly one read event for the bucket, naming the build, the archive, the entry's key and crc32, and the kind object"
+)]
+fn one_read_event(world: &mut World) {
+    let e = entry(&world.install, &world.path);
+    let reads = read_events_of(world, e.key);
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert_eq!(reads[0]["build"], json!(the_build(world)));
+    assert_eq!(reads[0]["archive"], json!(GLOBAL));
+    assert_eq!(reads[0]["key"], json!(e.key.cast_signed()));
+    assert_eq!(reads[0]["crc32"], json!(e.crc32));
+    assert_eq!(reads[0]["kind"], json!("object"));
+}
+
+#[then("the bucket's read event holds none of the bucket's bytes")]
+fn no_bytes(world: &mut World) {
+    let reads = read_events_of(world, kessel_proc::lookup3(&world.path));
+    assert_eq!(reads.len(), 1);
+    let fields = reads[0].as_object().unwrap();
+    let mut names: Vec<&str> = fields.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["archive", "build", "crc32", "key", "kind"]);
+    assert!(fields.values().all(|v| !v.is_array() && !v.is_object()));
+    assert!(reads[0].to_string().len() < 200);
+}
+
+#[given("an empty spice and a fixture assets directory cut from the live install")]
+fn an_empty_spice(world: &mut World) {
     assert!(world.spice.is_none());
+    small_install(world, &[0]);
 }
 
-#[then("an event is sent for every unit of the build")]
-fn every_unit_sent(world: &mut World) {
-    let mut placed: Vec<String> = rows(world, "SELECT DISTINCT unit FROM spice_unit_in")
-        .into_iter()
-        .map(|r| r[0].as_str().unwrap().to_owned())
-        .collect();
-    let mut events: Vec<String> = unit_events(world)
-        .into_iter()
-        .map(|e| e["content"].as_str().unwrap().to_owned())
-        .collect();
-    placed.sort();
-    events.sort();
-    assert!(placed.len() > BUCKET_627_OBJECTS);
-    assert_eq!(events, placed);
+#[then("every file of a kind kessel reads is cut, and every unit holds its tree")]
+fn everything_decoded(world: &mut World) {
+    // Each read event's file has its spice_file row with its content, and its units placed.
+    let reads = read_events(world);
+    assert!(reads.len() > 5, "{reads:?}");
+    let build = the_build(world);
+    for read in &reads {
+        let file = rows(
+            world,
+            &format!(
+                "SELECT content FROM spice_file WHERE build = '{build}' AND archive = '{}' \
+                 AND key = {}",
+                read["archive"].as_str().unwrap(),
+                read["key"]
+            ),
+        );
+        let content = file[0][0].as_str().unwrap();
+        let placed = rows(
+            world,
+            &format!("SELECT count(*) FROM spice_unit_in WHERE file = '{content}'"),
+        );
+        assert!(placed[0][0].as_i64().unwrap() > 0, "{read}");
+    }
+    let files = rows(world, "SELECT count(*) FROM spice_file");
+    assert_eq!(files, [[json!(reads.len())]]);
+    // Every object and conversation holds its tree; every unit of the build has its row.
+    let units = rows(
+        world,
+        "SELECT u.kind, u.tree FROM spice_unit_in i LEFT JOIN spice_unit u ON u.content = i.unit",
+    );
+    for unit in &units {
+        assert!(unit[0].is_string(), "a placed unit with no row");
+        if unit[0] == json!("object") || unit[0] == json!("node") {
+            assert_eq!(unit[1].as_str().map(str::len), Some(64), "{unit:?}");
+        }
+    }
+    assert!(units.iter().any(|u| u[0] == json!("node")));
 }
 
-#[given("a changed string table /resources/en-us/str/abl.stb whose unit spice does not hold")]
-fn abl_not_held(world: &mut World) {
-    world.install = fixtures("live");
-    ABL.clone_into(&mut world.path);
-    world.unit = entry(&world.install, ABL).bytes();
+#[given(
+    "a fixture assets directory cut from the live install holding the en-us string table str.gui.quest"
+)]
+fn the_quest_fixture(world: &mut World) {
+    world.install = fixtures("quest");
+    "/resources/en-us/str/gui/quest.stb".clone_into(&mut world.path);
 }
 
-#[then("its unit event carries /resources/en-us/str/abl.stb as its path")]
+#[then("the table's read event carries its path, /resources/en-us/str/gui/quest.stb")]
 fn carries_its_path(world: &mut World) {
-    let events = events_for_unit(world);
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["path"], json!(ABL));
-}
-
-#[given("a version.txt unit spice does not hold")]
-fn version_not_held(world: &mut World) {
-    world.install = fixtures("live");
-    world.unit = entry(&world.install, VERSION).bytes();
-}
-
-#[then("its unit event carries the branch live")]
-fn carries_the_branch(world: &mut World) {
-    let events = events_for_unit(world);
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["kind"], json!("version_txt"));
-    assert_eq!(events[0]["branch"], json!("live"));
-}
-
-#[given("a changed bucket file holding several objects")]
-fn a_new_bucket(world: &mut World) {
-    world.install = fixtures("live");
-    world.path = bucket(627);
-}
-
-#[then("its spice_unit_in event fans out one child event per row")]
-fn fans_out(world: &mut World) {
-    let file = file_content(world, &world.path);
-    let parent = rows(
-        world,
-        &format!(
-            "SELECT id, json_array_length(data, '$.spice_unit_in') FROM _events \
-             WHERE ty = {} AND source IS NULL AND json_extract(data, '$.spice_unit_in[0].file') = {file}",
-            ty::SPICE_UNIT_IN
-        ),
+    let reads = read_events_of(world, kessel_proc::lookup3(&world.path));
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert_eq!(reads[0]["kind"], json!("stb"));
+    assert_eq!(
+        reads[0]["path"],
+        json!("/resources/en-us/str/gui/quest.stb")
     );
-    assert_eq!(parent.len(), 1);
-    let (id, n) = (
-        parent[0][0].as_str().unwrap(),
-        parent[0][1].as_i64().unwrap(),
-    );
-    let children = rows(
-        world,
-        &format!(
-            "SELECT count(*) FROM _events WHERE source = '{id}' AND ty = {UNIT_IN_ROW} AND status = 0"
-        ),
-    );
-    assert_eq!(n, i64::try_from(BUCKET_627_OBJECTS).unwrap());
-    assert_eq!(children, [[json!(n)]]);
+}
+
+#[then(
+    "the bucket's spice_file row, its spice_unit_in rows, its new units and their trees are written in one transaction by its read step"
+)]
+fn written_whole(world: &mut World) {
+    // Everything the bucket's read step writes is there: its spice_file row, its placements,
+    // its units and each one's tree; its read event's one step wrote them, and kessel-spice writes
+    // a step's rows in one transaction.
+    let bytes = entry(&world.install, &world.path).bytes();
+    let file = sha256(&bytes);
+    assert_eq!(file_content(world, &world.path), json!(file));
+    let units = units_of(world, &world.path);
+    assert_eq!(units.len(), BUCKET_0_OBJECTS);
+    for unit in &units {
+        let tree = unit[3].as_str().unwrap();
+        assert_eq!(tree.len(), 64, "{unit}");
+        let nodes = rows(
+            world,
+            &format!("SELECT count(*) FROM spice_node WHERE tree = '{tree}'"),
+        );
+        assert!(nodes[0][0].as_i64().unwrap() > 0);
+    }
+    the_bucket_s_read_step_ran(world);
 }
 
 #[given("the kessel app crate")]
 fn the_crate(world: &mut World) {
-    world.install = fixtures("live");
+    small_install(world, &[0]);
 }
 
 #[when("its public items are listed")]
@@ -1755,271 +2162,13 @@ fn public_items(world: &mut World) {
 
 #[then("the event type numbers the producer sends are among them as constants")]
 fn tys_are_public(world: &mut World) {
-    let rows = [
-        ty::SPICE_BUILD,
-        ty::SPICE_ARCHIVE,
-        ty::SPICE_FILE,
-        ty::SPICE_UNIT_IN,
-    ];
-    let public: Vec<u16> = rows.into_iter().chain(UNITS.iter().map(|u| u.0)).collect();
+    let public = [ty::BUILD, ty::READ, ty::CHECK];
     let sent: std::collections::BTreeSet<u16> = sent(world).into_iter().map(|e| e.0).collect();
-    // The live fixtures hold every rev 6 kind, and some of the rev 7 ones.
-    let rev6 = UNITS[..7].iter().map(|u| u.0);
-    assert!(
-        rows.into_iter().chain(rev6).all(|t| sent.contains(&t)),
-        "sent {sent:?}"
-    );
-    assert!(sent.iter().all(|t| public.contains(t)));
+    assert_eq!(sent.into_iter().collect::<Vec<_>>(), [ty::BUILD, ty::READ]);
+    assert_eq!(public, [1, 2, 5]);
 }
 
-// FR-KESSEL-048: the rev 7 kinds, told by their bytes.
-
-const AREA_DAT: &str = "/resources/world/areas/4611686334870800048/area.dat";
-const ROOM_DAT: &str = "/resources/world/areas/4611686019802841877/cine_soundstage_hyperspace.dat";
-const EPP: &str = "/resources/gamedata/epp/test/jwalker/utest2.epp";
-const FXE: &str =
-    "/resources/en-us/fxe/cnv/location/belsavis/class/sith_warrior/lord_melicoste.fxe";
-const SCPT: &str = "/resources/systemgenerated/compilednative/14988206292365018106";
-const SDEF: &str = "/resources/systemgenerated/scriptdef.list";
-const DDS: &str = "/resources/art/defaultassets/darkgreen.tiny.dds";
-const BNK: &str = "/resources/bnk2/z_giraffe.bnk";
-const WEM: &str = "/resources/bnk2/streamed/16755947.wem";
-const ACB: &str = "/resources/en-us/bnk2/cnv_location_tatooine_class_trooper_republic_trooper.acb";
-/// The live install's smallest .acb whose u64 count begins 3C 00.
-const ACB_3C: &str =
-    "/resources/en-us/bnk2/cnv_alliance_masters_enigma_sc_a01_jedibiome_vign_nul.acb";
-const GR2: &str = "/resources/art/dynamic/face/model/face_gemask38_bmn_archetype.gr2";
-const JBA: &str = "/resources/anim/placeable/envraidsoaplatform/ad_offset_down_up.jba";
-const MPH: &str = "/resources/anim/placeable/taxi_neu_ship_small_02/anim_library.mph";
-const AMX: &str = "/resources/anim/creature/banthaboss/creature_loco_cnv.mph.amx";
-const CLO: &str = "/resources/art/dynamic/creature/model/acklay_swampacklay_a01.clo";
-const MOVIE: &str = "/resources/gfx/placeables/galaxy_map/noise_3.swf";
-const PNG: &str = "/resources/gfx/tutorials/tutorial.starfighter_hangar_cosmetics_pane3.dds";
-const FXSPEC: &str =
-    "/resources/art/fx/fxspec/environments/manaan_main/dogfight_surface_1v1_rep_chase_imp.fxspec";
-/// The written file whose bytes match two rev 7 kinds.
-const TWO_KINDS: &str = "/resources/two_kinds.bin";
-
-/// Looks at the rev 7 fixtures' file `path`, whose bytes start `start`, and gives its bytes.
-fn rev7_file(world: &mut World, path: &str, start: &[u8]) -> Vec<u8> {
-    world.install = fixtures("rev7");
-    path.clone_into(&mut world.path);
-    let bytes = entry(&world.install, path).bytes();
-    assert!(
-        bytes.starts_with(start),
-        "{path} starts {:02x?}",
-        &bytes[..8]
-    );
-    bytes
-}
-
-/// Asserts the scenario's file is one unit of `kind`, placed at position 0.
-fn one_of(world: &World, kind: &str) {
-    assert_eq!(one_unit_kind(world, &world.path), kind);
-}
-
-#[given(
-    "an area.dat file from the live install, whose decompressed bytes start 18 00 00 00 and carry AREA_DAT_BINARY_FORMAT_ from byte 4"
-)]
-fn given_area(world: &mut World) {
-    rev7_file(world, AREA_DAT, b"\x18\0\0\0AREA_DAT_BINARY_FORMAT_");
-}
-
-#[then("it is one unit of kind area")]
-fn one_area(world: &mut World) {
-    one_of(world, "area");
-}
-
-#[given(
-    "a room .dat file from the live install, whose decompressed bytes start 18 00 00 00 and carry ROOM_DAT_BINARY_FORMAT_ from byte 4"
-)]
-fn given_room(world: &mut World) {
-    rev7_file(world, ROOM_DAT, b"\x18\0\0\0ROOM_DAT_BINARY_FORMAT_");
-}
-
-#[then("it is one unit of kind room")]
-fn one_room(world: &mut World) {
-    one_of(world, "room");
-}
-
-#[given("an .epp file from the live install, whose decompressed bytes start FF FE 3C 00")]
-fn given_xml(world: &mut World) {
-    rev7_file(world, EPP, &[0xFF, 0xFE, 0x3C, 0x00]);
-}
-
-#[then("it is one unit of kind xml")]
-fn one_xml(world: &mut World) {
-    one_of(world, "xml");
-}
-
-#[given("an .fxe file from the live install, whose decompressed bytes start FACE")]
-fn given_facefx(world: &mut World) {
-    rev7_file(world, FXE, b"FACE");
-}
-
-#[then("it is one unit of kind facefx")]
-fn one_facefx(world: &mut World) {
-    one_of(world, "facefx");
-}
-
-#[given("a compilednative script from the live install, whose decompressed bytes start SCPT")]
-fn given_scpt(world: &mut World) {
-    rev7_file(world, SCPT, b"SCPT");
-}
-
-#[then("it is one unit of kind scpt")]
-fn one_scpt(world: &mut World) {
-    one_of(world, "scpt");
-}
-
-#[given("scriptdef.list from the live install, whose decompressed bytes start SDEF")]
-fn given_sdef(world: &mut World) {
-    rev7_file(world, SDEF, b"SDEF");
-}
-
-#[then("it is one unit of kind sdef")]
-fn one_sdef(world: &mut World) {
-    one_of(world, "sdef");
-}
-
-#[given("a .dds texture from the live install, whose decompressed bytes start 'DDS '")]
-fn given_dds(world: &mut World) {
-    rev7_file(world, DDS, b"DDS ");
-}
-
-#[then("it is one unit of kind dds")]
-fn one_dds(world: &mut World) {
-    one_of(world, "dds");
-}
-
-#[given("a .bnk Wwise bank from the live install, whose decompressed bytes start BKHD")]
-fn given_bnk(world: &mut World) {
-    rev7_file(world, BNK, b"BKHD");
-}
-
-#[then("it is one unit of kind bnk")]
-fn one_bnk(world: &mut World) {
-    one_of(world, "bnk");
-}
-
-#[given(
-    "a streamed .wem from the live install, whose decompressed bytes start RIFF and carry WAVE at byte 8"
-)]
-fn given_wem(world: &mut World) {
-    let bytes = rev7_file(world, WEM, b"RIFF");
-    assert_eq!(&bytes[8..12], b"WAVE");
-}
-
-#[then("it is one unit of kind wem")]
-fn one_wem(world: &mut World) {
-    one_of(world, "wem");
-}
-
-#[given("a .gr2 model from the live install, whose decompressed bytes start GAWB")]
-fn given_gr2(world: &mut World) {
-    rev7_file(world, GR2, b"GAWB");
-}
-
-#[then("it is one unit of kind gr2")]
-fn one_gr2(world: &mut World) {
-    one_of(world, "gr2");
-}
-
-#[given("a .jba animation from the live install, whose decompressed bytes start JAWB")]
-fn given_jba(world: &mut World) {
-    rev7_file(world, JBA, b"JAWB");
-}
-
-#[then("it is one unit of kind jba")]
-fn one_jba(world: &mut World) {
-    one_of(world, "jba");
-}
-
-#[given("a .mph rig from the live install, whose decompressed bytes start MAWB")]
-fn given_mph(world: &mut World) {
-    rev7_file(world, MPH, b"MAWB");
-}
-
-#[then("it is one unit of kind mph")]
-fn one_mph(world: &mut World) {
-    one_of(world, "mph");
-}
-
-#[given("an .amx file from the live install, whose decompressed bytes start 'AMX '")]
-fn given_amx(world: &mut World) {
-    rev7_file(world, AMX, b"AMX ");
-}
-
-#[then("it is one unit of kind amx")]
-fn one_amx(world: &mut World) {
-    one_of(world, "amx");
-}
-
-#[given("a .clo cloth file from the live install, whose decompressed bytes start OLCB")]
-fn given_clo(world: &mut World) {
-    rev7_file(world, CLO, b"OLCB");
-}
-
-#[then("it is one unit of kind clo")]
-fn one_clo(world: &mut World) {
-    one_of(world, "clo");
-}
-
-#[given(
-    "a voice-over .acb from the live install, whose decompressed bytes are a u64 count whose records of name, NUL, u64 size and u64 offset tile the file exactly, each record's offset at RIFF"
-)]
-fn given_acb(world: &mut World) {
-    rev7_file(world, ACB, &[2, 0, 0, 0, 0, 0, 0, 0]);
-}
-
-#[given("a voice-over .acb from the live install whose u64 record count begins 3C 00")]
-fn given_acb_3c(world: &mut World) {
-    rev7_file(world, ACB_3C, &[0x3C, 0, 0, 0, 0, 0, 0, 0]);
-}
-
-#[then("it is one unit of kind acb")]
-fn one_acb(world: &mut World) {
-    one_of(world, "acb");
-}
-
-#[given(
-    "an environments/manaan_main/dogfight_surface_ .fxspec from the live install, shipped as plain UTF-8"
-)]
-fn given_fxspec(world: &mut World) {
-    let bytes = rev7_file(world, FXSPEC, b"<");
-    assert!(String::from_utf8(bytes).is_ok());
-}
-
-#[given(
-    "a Scaleform movie in swtor_main_gfx_assets_1.tor from the live install, whose decompressed bytes start CWS"
-)]
-fn given_movie(world: &mut World) {
-    rev7_file(world, MOVIE, b"CWS");
-    let gfx = fixtures("rev7").join("swtor_main_gfx_assets_1.tor");
-    assert!(
-        read_archive(&gfx)
-            .2
-            .iter()
-            .any(|e| e.key == kessel_proc::lookup3(MOVIE))
-    );
-}
-
-#[given(
-    "gfx/tutorials/tutorial.starfighter_hangar_cosmetics_pane3.dds from the live install, whose bytes are a PNG"
-)]
-fn given_png(world: &mut World) {
-    rev7_file(world, PNG, b"\x89PNG\r\n\x1a\n");
-}
-
-#[given("an archive of the live install holding metadata.bin")]
-fn given_metadata(world: &mut World) {
-    rev7_file(world, "metadata.bin", b"");
-}
-
-#[given("an archive of the live install holding groupmanifest.bin")]
-fn given_groupmanifest(world: &mut World) {
-    rev7_file(world, "groupmanifest.bin", b"");
-}
+// FR-KESSEL-048: a rev 6 kind kept.
 
 #[given("a file the rev 6 rules tell as a kind")]
 fn a_rev6_file(world: &mut World) {
@@ -2036,83 +2185,955 @@ fn a_rev6_file(world: &mut World) {
 
 #[then("it keeps that rev 6 kind")]
 fn keeps_rev6(world: &mut World) {
-    one_of(world, "stb");
-}
-
-#[given("a file whose bytes match two rev 7 kinds")]
-fn two_kinds(world: &mut World) {
-    // A container of 60 entries, each an 8-byte RIFF: acb's tiling, and xml's 3C 00.
-    let count = 60_u64;
-    let records = 8 + count * 18;
-    let mut bytes = count.to_le_bytes().to_vec();
-    for i in 0..count {
-        bytes.extend_from_slice(b"a\0");
-        bytes.extend_from_slice(&8_u64.to_le_bytes());
-        bytes.extend_from_slice(&(records + 8 * i).to_le_bytes());
-    }
-    for _ in 0..count {
-        bytes.extend_from_slice(b"RIFF\0\0\0\0");
-    }
-    assert!(bytes.starts_with(&[0x3C, 0x00]));
-    let file = Entry::zstd(kessel_proc::lookup3(TWO_KINDS), 0, &bytes);
-    install(
-        world,
-        &[],
-        &[("swtor_main_two_kinds_1.tor", vec![file])],
-        false,
+    // The producer sent one read event for mount.stb, carrying kind stb, and no event of the load
+    // carries a rev 7 kind. read_stb fails on mount.stb's <stb/>, which is kept as a unit of kind
+    // stb with its failed spice_decode row; the file's other rows are written.
+    let reads = read_events_of(world, kessel_proc::lookup3(MOUNT));
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert_eq!(reads[0]["kind"], json!("stb"));
+    assert_eq!(reads[0]["path"], json!(MOUNT));
+    const REV7: &[&str] = &[
+        "area", "room", "acb", "xml", "facefx", "scpt", "sdef", "dds", "bnk", "wem", "gr2", "jba",
+        "mph", "amx", "clo",
+    ];
+    assert!(
+        read_events(world)
+            .iter()
+            .all(|e| !REV7.iter().any(|k| e["kind"] == json!(k)))
     );
-    TWO_KINDS.clone_into(&mut world.path);
+    let units = placements_of(world, &world.path);
+    assert_eq!(units.len(), 1, "{units:?}");
+    assert_eq!(units[0], (0, sha256(b"<stb/>")));
+    let kind = rows(
+        world,
+        &format!(
+            "SELECT kind FROM spice_unit WHERE content = '{}'",
+            units[0].1
+        ),
+    );
+    assert_eq!(kind, [[json!("stb")]]);
+    failed_unit(world, &units[0].1, "read_stb");
 }
 
-#[then(
-    "it takes the kind that comes first in the order area, room, acb, xml, facefx, scpt, sdef, dds, bnk, wem, gr2, jba, mph, amx, clo"
-)]
-fn takes_the_first(world: &mut World) {
-    one_of(world, "acb");
+/// The units the file at `path` places, as (position, unit), from its `spice_unit_in` rows.
+fn placements_of(world: &World, path: &str) -> Vec<(i64, String)> {
+    let file = file_content(world, path);
+    rows(
+        world,
+        &format!(
+            "SELECT position, unit FROM spice_unit_in WHERE file = '{}' ORDER BY position",
+            file.as_str().unwrap()
+        ),
+    )
+    .into_iter()
+    .map(|r| (r[0].as_i64().unwrap(), r[1].as_str().unwrap().to_owned()))
+    .collect()
 }
 
-// FR-KESSEL-051: the files no kind matched, in the check.
+// FR-KESSEL-028's build row, FR-KESSEL-032's failed decode and FR-KESSEL-039's read step.
 
-#[given("a loaded build holding /resources/global.dep, which no kind matches")]
-fn a_loaded_build(world: &mut World) {
-    GLOBAL_DEP.clone_into(&mut world.path);
+#[given("a unit event of kind version_txt")]
+fn a_version_event(world: &mut World) {
+    // version.txt's read event, which the scenario sends with no build event before it.
+    let e = entry(&world.install, VERSION);
+    let data = json!({ "build": "live:1078953:20261107163121", "archive": "swtor_main_zed_1.tor",
+        "key": e.key.cast_signed(), "crc32": e.crc32, "kind": "version_txt" });
+    world.unit = e.bytes();
+    world.events.push((ty::READ, data));
+}
+
+#[when("its flow runs")]
+fn its_flow_runs(world: &mut World) {
+    let events = std::mem::take(&mut world.events);
+    let spice = world.spice.get_or_insert_with(Spice::new);
+    spice.send(&world.install, &events);
+}
+
+#[then("no spice_build row is stored by that flow")]
+fn no_build_row(world: &mut World) {
+    assert_eq!(
+        rows(world, "SELECT count(*) FROM spice_build"),
+        [[json!(0)]]
+    );
+    // The flow ran: the file's row and its unit's are there.
+    let content = sha256(&world.unit);
+    let unit = rows(
+        world,
+        &format!("SELECT kind FROM spice_unit WHERE content = '{content}'"),
+    );
+    assert_eq!(unit, [[json!("version_txt")]]);
+    let file = rows(
+        world,
+        &format!(
+            "SELECT content FROM spice_file WHERE key = {}",
+            key(VERSION)
+        ),
+    );
+    assert_eq!(file, [[json!(content)]]);
+}
+
+#[given("synthetic object bytes whose field stream cannot be decoded")]
+fn an_undecodable_object(world: &mut World) {
+    // A stored object, dec.synthetic, of class 1 holding one field of tag 0x0A, which the
+    // grammar does not have, alone in a synthetic bucket in an archive of its own: its header,
+    // its name and one 00, then the stream.
+    let stream = [0x01, 0x01, 0x05, 0x0A, 0x01];
+    let fqn = b"dec.synthetic";
+    let start = 42 + fqn.len() + 1 + 1;
+    let mut object = vec![0; 42];
+    object[8] = 0x0E;
+    let h10 = u16::try_from(start + 8).unwrap().to_le_bytes();
+    object[10..12].copy_from_slice(&h10);
+    object[30..32].copy_from_slice(&h10);
+    object[32..36].copy_from_slice(&u32::try_from(stream.len()).unwrap().to_le_bytes());
+    object[36..38].copy_from_slice(&h10);
+    object.extend_from_slice(fqn);
+    object.extend_from_slice(&[0, 0]);
+    object.extend_from_slice(&stream);
+    world.unit.clone_from(&object);
+    with_bucket(
+        world,
+        999,
+        "swtor_main_undecodable_1.tor",
+        &bucket_of(&object),
+    );
+}
+
+#[when("the object flow stores the decode")]
+fn the_object_flow_stores_the_decode(world: &mut World) {
     load(world);
 }
 
-#[when("the check runs")]
-fn the_check_runs(world: &mut World) {
-    let spice = world.spice.as_ref().unwrap();
-    let build = rows(
+#[then("its spice_unit and spice_object rows hold tree as the empty text")]
+fn no_tree(world: &mut World) {
+    let units = placements_of(world, &world.path);
+    assert_eq!(units, [(44, sha256(&world.unit))]);
+    let got = rows(
         world,
-        "SELECT build FROM spice_build ORDER BY rowid DESC LIMIT 1",
+        &format!(
+            "SELECT u.tree, o.tree, o.fqn FROM spice_unit u JOIN spice_object o \
+             ON o.content = u.content WHERE u.content = '{}'",
+            units[0].1
+        ),
     );
-    let input = json!({ "build": build[0][0] });
-    let actions = kessel_proc::actions(&spice.store, &spice.db);
-    let check = actions.iter().find(|a| a.sig().action == "check").unwrap();
-    let gave = check.run(&Value::Null, input.as_object().unwrap()).unwrap();
-    world
-        .checked
-        .clone_from(gave["spice_check"].as_array().unwrap());
+    assert_eq!(got, [[json!(""), json!(""), json!("dec.synthetic")]]);
+    let decoded = rows(
+        world,
+        &format!(
+            "SELECT decoder, status FROM spice_decode WHERE content = '{}'",
+            units[0].1
+        ),
+    );
+    assert_eq!(decoded, [[json!("decode_stream"), json!("failed")]]);
 }
 
-#[then("spice_check counts it under its first four bytes")]
-fn counted_by_head(world: &mut World) {
-    let bytes = entry(&world.install, &world.path).bytes();
-    let head = format!("{:08x}", u32::from_be_bytes(bytes[..4].try_into().unwrap()));
-    let files = rows(
+/// What the kessel-decode reader `name` gives for the unit the scenario's byte store holds under
+/// `content`, read as a unit of `kind`.
+fn read(world: &World, name: &str, content: &str, kind: &str) -> Map<String, Value> {
+    let bytes = store(world).get(content).unwrap();
+    let input = json!({ "content": content, "kind": kind });
+    let input = input.as_object().unwrap();
+    let read = match name {
+        "decode_stream" => kessel_decode::decode_stream(&bytes, input),
+        "read_header" => kessel_decode::read_header(&bytes, input),
+        _ => unreachable!("no reader {name}"),
+    };
+    read.unwrap()
+}
+
+#[then(
+    "the bucket's read step read the bucket's bytes from its archive, at the entry's offset, and decompressed them"
+)]
+fn read_from_its_archive(world: &mut World) {
+    // The archive's bytes at the entry's offset, past its per-file header, for its packed size,
+    // decompressed: the file the read step kept, by its sha256, and cut into the units it placed.
+    let archive = fs::read(world.install.join(GLOBAL)).unwrap();
+    let k = kessel_proc::lookup3(&world.path);
+    let table = read_archive(&world.install.join(GLOBAL)).2;
+    let e = table.iter().find(|e| e.key == k).unwrap();
+    let at = find_subslice(&archive, &e.packed).unwrap();
+    assert_eq!(&archive[at - e.header.len()..at], e.header.as_slice());
+    let bytes = zstd::decode_all(&archive[at..at + e.packed.len()]).unwrap();
+    assert_eq!(file_content(world, &world.path), json!(sha256(&bytes)));
+    let placed: Vec<String> = placements_of(world, &world.path)
+        .into_iter()
+        .map(|p| p.1)
+        .collect();
+    let cut: Vec<String> = kessel_decode::objects(&bytes)
+        .unwrap()
+        .into_iter()
+        .map(|r| sha256(&bytes[r]))
+        .collect();
+    assert_eq!(placed, cut);
+    the_bucket_s_read_step_ran(world);
+}
+
+/// Where `needle` first sits in `hay`.
+fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// The codex entry the codex fixture holds.
+const CODEX: &str = "cdx.locations.tython.jedi_temple";
+
+#[given(
+    "a fixture assets directory cut from the live install holding the codex entry cdx.locations.tython.jedi_temple"
+)]
+fn the_codex_fixture(world: &mut World) {
+    world.install = fixtures("codex");
+}
+
+/// The content of the codex entry's unit, cut from the codex fixture's bucket.
+fn codex_unit(world: &World) -> String {
+    let bucket = entry(&world.install, &bucket_path(248)).bytes();
+    let unit = kessel_decode::objects(&bucket)
+        .unwrap()
+        .into_iter()
+        .map(|r| bucket[r].to_vec())
+        .find(|u| name_of(u) == CODEX.as_bytes())
+        .unwrap();
+    sha256(&unit)
+}
+
+#[then(
+    "spice_object, spice_decode and, for each glommed class id, spice_object_class hold rows for that object"
+)]
+fn object_rows(world: &mut World) {
+    world.content = codex_unit(world);
+    let classes = read(world, "read_header", &world.content, "object")["spice_object_class"]
+        .as_array()
+        .unwrap()
+        .len();
+    let count = |table: &str| {
+        rows(
+            world,
+            &format!(
+                "SELECT count(*) FROM {table} WHERE content = '{}'",
+                world.content
+            ),
+        )[0][0]
+            .clone()
+    };
+    assert_eq!(count("spice_object"), json!(1));
+    assert_eq!(count("spice_decode"), json!(1));
+    assert_eq!(count("spice_object_class"), json!(classes));
+    let fqn = rows(
         world,
-        &format!("SELECT count(*) FROM spice_file WHERE head = '{head}'"),
+        &format!(
+            "SELECT fqn FROM spice_object WHERE content = '{}'",
+            world.content
+        ),
     );
-    let row = world
-        .checked
-        .iter()
-        .find(|r| r["check"] == "unmatched" && r["subject"] == head.as_str())
-        .unwrap_or_else(|| panic!("no unmatched row for {head}: {:?}", world.checked));
-    assert_eq!(row["found"], files[0][0]);
+    assert_eq!(fqn, [[json!(CODEX)]]);
+}
+
+#[then(
+    "spice_object holds one row for cdx.locations.tython.jedi_temple, naming the tree decode_stream gives for its unit"
+)]
+fn the_codex_row(world: &mut World) {
+    let got = rows(
+        world,
+        &format!("SELECT content, tree FROM spice_object WHERE fqn = '{CODEX}'"),
+    );
+    assert_eq!(got.len(), 1, "{got:?}");
+    got[0][0].as_str().unwrap().clone_into(&mut world.content);
+    // The unit is the codex entry's 321 bytes, from its header to its zstd frame's end.
+    let unit = store(world).get(&world.content).unwrap();
+    assert_eq!(unit.len(), 321);
+    let decoded = read(world, "decode_stream", &world.content, "object");
+    assert_eq!(got[0][1], decoded["tree"]);
+    assert_eq!(decoded["tree"].as_str().unwrap().len(), 64);
+    let unit_tree = rows(
+        world,
+        &format!(
+            "SELECT tree FROM spice_unit WHERE content = '{}'",
+            world.content
+        ),
+    );
+    assert_eq!(unit_tree, [[decoded["tree"].clone()]]);
+}
+
+#[then("spice holds that tree's node, fact and value rows")]
+fn the_codex_tree(world: &mut World) {
+    let decoded = read(world, "decode_stream", &world.content, "object");
+    let tree = decoded["tree"].as_str().unwrap();
+    let gave = |list: &str, columns: &[&str]| {
+        let mut rows: Vec<Vec<Value>> = decoded[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| columns.iter().map(|c| r[*c].clone()).collect())
+            .collect();
+        rows.sort_by_key(|r| r.iter().map(ToString::to_string).collect::<Vec<_>>());
+        rows
+    };
+    let held = |sql: &str| {
+        let mut held = rows(world, sql);
+        held.sort_by_key(|r| r.iter().map(ToString::to_string).collect::<Vec<_>>());
+        held
+    };
+    let nodes = gave("spice_node", &["tree", "node", "parent", "tag", "class_id"]);
+    assert!(!nodes.is_empty());
     assert_eq!(
-        (&row["expected"], &row["missing"]),
-        (&Value::Null, &Value::Null)
+        held(&format!(
+            "SELECT tree, node, parent, tag, class_id FROM spice_node WHERE tree = '{tree}'"
+        )),
+        nodes
     );
+    let facts = gave(
+        "spice_fact",
+        &["tree", "node", "slot", "field", "value", "key", "child"],
+    );
+    assert!(!facts.is_empty());
+    assert_eq!(
+        held(&format!(
+            "SELECT tree, node, slot, field, value, key, child FROM spice_fact WHERE tree = '{tree}'"
+        )),
+        facts
+    );
+    let values = gave("spice_value", &["value", "tag"]);
+    assert!(!values.is_empty());
+    let keys: Vec<String> = values
+        .iter()
+        .map(|v| format!("'{}'", v[0].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        held(&format!(
+            "SELECT value, tag FROM spice_value WHERE value IN ({})",
+            keys.join(", ")
+        )),
+        values
+    );
+}
+
+#[given("a spice holding a spice_object row for a unit")]
+fn an_object_held(world: &mut World) {
+    // The codex entry's unit, its spice_object row written before the load.
+    the_codex_fixture(world);
+    world.content = codex_unit(world);
+    let spice = world.spice.get_or_insert_with(Spice::new);
+    spice
+        .conn()
+        .execute(
+            "INSERT INTO spice_object (content, fqn, kind, tree) VALUES (?1, 'first', 'abl', 'x')",
+            [&world.content],
+        )
+        .unwrap();
+    world.before = Some(object_row(world));
+}
+
+/// The scenario's unit's `spice_object` row.
+fn object_row(world: &World) -> Vec<Value> {
+    let got = rows(
+        world,
+        &format!(
+            "SELECT * FROM spice_object WHERE content = '{}'",
+            world.content
+        ),
+    );
+    assert_eq!(got.len(), 1, "{got:?}");
+    got[0].clone()
+}
+
+#[when("the object flow stores a row for the same unit again")]
+fn stores_the_same_unit_again(world: &mut World) {
+    load(world);
+}
+
+#[then("spice_object still holds the first row, unchanged")]
+fn first_row_kept(world: &mut World) {
+    assert_eq!(object_row(world), world.before.clone().unwrap());
+    // The read step ran on the unit: its unit's row is there, with the tree it decoded.
+    let unit = rows(
+        world,
+        &format!(
+            "SELECT length(tree) FROM spice_unit WHERE content = '{}'",
+            world.content
+        ),
+    );
+    assert_eq!(unit, [[json!(64)]]);
+}
+
+// FR-KESSEL-028 and 029: archives and kinds, as rev 12 and rev 10 add them.
+
+/// The fixture archive whose MYP header's u32 at 28 is 2 and whose table chain is 3 long, each
+/// table holding two string tables stb.manifest lists.
+const CHAIN: &str = "swtor_en-us_global_1.tor";
+
+/// How many tables the chain of the archive at `path` holds.
+fn chain_length(path: &Path) -> u32 {
+    let b = fs::read(path).unwrap();
+    let mut table = usize::try_from(u64_at(&b, 12)).unwrap();
+    let mut n = 0;
+    while table != 0 {
+        n += 1;
+        table = usize::try_from(u64_at(&b, table + 4)).unwrap();
+    }
+    n
+}
+
+#[given(
+    "an archive of the live install whose MYP header's u32 at byte 28 is not the length of its file-table chain"
+)]
+fn a_long_chain(world: &mut World) {
+    world.install = fixtures("chain");
+    let (tables, _, _) = read_archive(&world.install.join(CHAIN));
+    assert_ne!(tables, chain_length(&world.install.join(CHAIN)));
+    CHAIN.clone_into(&mut world.archive);
+}
+
+#[then("spice_file holds a row for every entry of every table in that archive's chain")]
+fn every_table_read(world: &mut World) {
+    let (_, _, entries) = read_archive(&world.install.join(&world.archive));
+    let mut want: Vec<Vec<Value>> = entries
+        .iter()
+        .map(|e| vec![json!(e.key.cast_signed())])
+        .collect();
+    want.sort_by_key(|r| r[0].as_i64());
+    assert_eq!(want.len(), 6);
+    let got = rows(
+        world,
+        &format!(
+            "SELECT key FROM spice_file WHERE archive = '{}' ORDER BY key",
+            world.archive
+        ),
+    );
+    assert_eq!(got, want);
+}
+
+#[given(
+    "a build that holds no /resources/gamedata/str/stb.manifest and holds a conversation whose derived dialogue table path for a shipped locale is in the build"
+)]
+fn no_manifest(world: &mut World) {
+    let manifest = kessel_proc::lookup3("/resources/gamedata/str/stb.manifest");
+    let dir = fresh_dir();
+    for from in archives(&fixtures("live")) {
+        let (_, _, entries) = read_archive(&from);
+        if entries.iter().any(|e| e.key == manifest) {
+            assert_eq!(entries.len(), 1);
+            continue;
+        }
+        fs::copy(&from, dir.join(from.file_name().unwrap())).unwrap();
+    }
+    world.install.clone_from(&dir);
+    world.dirs.push(dir);
+    world.path = dialogue("en-us", CONVERSATION);
+}
+
+#[then("the entry at that dialogue table path is one unit of kind stb")]
+fn the_dialogue_table_is_stb(world: &mut World) {
+    assert_eq!(one_unit_kind(world, &world.path), "stb");
+}
+
+// FR-KESSEL-030: the check event.
+
+/// The load lanes' settings, as the settings file gives them.
+fn load_lanes() -> Vec<LaneSettings> {
+    settings();
+    let lanes: Vec<LaneSettings> = rannoch_core::lane_settings()
+        .into_iter()
+        .filter(|l| LOAD_LANES.contains(&l.name.as_str()))
+        .collect();
+    assert_eq!(lanes.len(), LOAD_LANES.len());
+    lanes
+}
+
+/// Every event type the load lanes list, as a JSON list.
+fn load_tys() -> String {
+    let tys: Vec<u16> = load_lanes().iter().flat_map(|l| l.tys.clone()).collect();
+    json!(tys).to_string()
+}
+
+/// The build the scenario's spice holds.
+fn the_build(world: &World) -> String {
+    let build = rows(world, "SELECT build FROM spice_build");
+    assert_eq!(build.len(), 1, "{build:?}");
+    build[0][0].as_str().unwrap().to_owned()
+}
+
+#[given("a fixture assets directory cut from the live install")]
+fn a_live_cut(world: &mut World) {
+    small_install(world, &[0]);
+    world.check = true;
+}
+
+#[then(
+    "the build's check event is sent once, after two reads of _events at least two heartbeats apart found no event of the load lanes left to do"
+)]
+fn check_sent_once(world: &mut World) {
+    let build = the_build(world);
+    let checks = rows(
+        world,
+        &format!(
+            "SELECT rowid, json_extract(data, '$.build') FROM _events \
+             WHERE ty = {} AND source IS NULL AND status = 0",
+            ty::CHECK
+        ),
+    );
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!(checks[0][1], json!(build));
+    // When the check event was written, every event of the load lanes had its 2 before it: the
+    // load lanes held events, and none was left to do.
+    let tys = load_tys();
+    let load_events = format!(
+        "SELECT e.id FROM _events e WHERE e.status = 0 AND e.ty IN (SELECT value FROM json_each('{tys}'))"
+    );
+    let all = rows(world, &format!("SELECT count(*) FROM ({load_events})"));
+    assert!(all[0][0].as_i64().unwrap() > 0);
+    let done_before = rows(
+        world,
+        &format!(
+            "SELECT count(*) FROM ({load_events}) l WHERE EXISTS (SELECT 1 FROM _events s \
+             WHERE s.source = l.id AND s.status = 2 AND s.rowid < {})",
+            checks[0][0]
+        ),
+    );
+    assert_eq!(done_before, all);
+    // send_check sends only on a second read, two heartbeats after the first.
+    let took = world.check_took.unwrap();
+    let heartbeat = load_lanes().iter().map(|l| l.heartbeat_ms).max().unwrap();
+    assert!(took >= Duration::from_millis(2 * heartbeat), "{took:?}");
+}
+
+#[then("spice_check holds the build's rows")]
+fn check_rows(world: &mut World) {
+    let build = the_build(world);
+    let held = rows(
+        world,
+        &format!("SELECT DISTINCT build FROM spice_check WHERE build = '{build}'"),
+    );
+    assert_eq!(held, [[json!(build)]]);
+    let all = rows(
+        world,
+        &format!(
+            "SELECT \"check\" FROM spice_check WHERE build = '{build}' AND subject = 'all' \
+             AND \"check\" IN ('prototypes', 'buckets')"
+        ),
+    );
+    assert_eq!(all.len(), 2, "{all:?}");
+    // The check event's step ran: it has its 2.
+    let ended = rows(
+        world,
+        &format!(
+            "SELECT s.status FROM _events e JOIN _events s ON s.source = e.id \
+             WHERE e.ty = {} AND e.source IS NULL AND s.status IN (2, -1)",
+            ty::CHECK
+        ),
+    );
+    assert_eq!(ended, [[json!(2)]]);
+}
+
+#[given("a load whose last read event in the load lanes has no 2 and no -1")]
+fn a_load_left_to_do(world: &mut World) {
+    small_install(world, &[0]);
+}
+
+#[when("the producer reads _events twice, two heartbeats apart")]
+fn reads_events_twice(world: &mut World) {
+    let spice = world.spice.get_or_insert_with(Spice::new);
+    // The read step of the load's last read event, version.txt's (its archive's name sorts last),
+    // waits at a gate until the producer has read _events, then runs.
+    let gate = Arc::new(Gate::default());
+    let waiting = Arc::clone(&gate);
+    let (build, (sent, held)) = spice.load(
+        &world.install,
+        Branch::Live,
+        &world.valid,
+        Some(&gate),
+        |sender, reads| async move {
+            while !waiting.waiting.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // The 2s of the events before it are written at their lane's next heartbeats.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let held = read_events_left(&reads);
+            let build: String = reads
+                .query_row("SELECT build FROM spice_build", [], |r| r.get(0))
+                .unwrap();
+            let read = kessel::send_check(&sender, &reads, &build);
+            let sent = tokio::time::timeout(Duration::from_secs(1), read)
+                .await
+                .is_ok();
+            waiting.open();
+            (sent, held)
+        },
+    );
+    // The load's last read event was the one left to do of the load's events.
+    let reads = read_events(world);
+    let last = reads.last().unwrap();
+    assert_eq!(last["key"], json!(key(VERSION)));
+    assert_eq!(held, [(ty::READ, last["key"].clone())]);
+    assert_eq!(build, the_build(world));
+    world.check_sent = Some(sent);
+}
+
+/// The events of the load lanes that `_events` holds with no 2 and no -1, each with its type and
+/// the key it names.
+fn read_events_left(reads: &Connection) -> Vec<(u16, Value)> {
+    let mut statement = reads
+        .prepare(&format!(
+            "SELECT e.ty, json_extract(e.data, '$.key') FROM _events e WHERE e.status = 0 \
+             AND e.ty IN (SELECT value FROM json_each('{}')) AND NOT EXISTS \
+             (SELECT 1 FROM _events s WHERE s.source = e.id AND s.status IN (2, -1))",
+            load_tys()
+        ))
+        .unwrap();
+    statement
+        .query_map([], |r| Ok((r.get(0)?, json!(r.get::<_, i64>(1)?))))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[then("the producer does not send the build's check event")]
+fn check_not_sent(world: &mut World) {
+    assert_eq!(world.check_sent, Some(false));
+    let checks = rows(
+        world,
+        &format!("SELECT count(*) FROM _events WHERE ty = {}", ty::CHECK),
+    );
+    assert_eq!(checks, [[json!(0)]]);
+}
+
+// FR-KESSEL-041: the load lanes.
+
+#[given("kessel's load lanes")]
+fn the_load_lanes(world: &mut World) {
+    settings();
+    world.lanes.clear();
+}
+
+#[when("their configuration is read")]
+fn lanes_read(world: &mut World) {
+    let sections: std::collections::BTreeMap<String, Value> = rannoch_settings::section("lane");
+    world.lanes = load_lanes()
+        .into_iter()
+        .map(|lane| {
+            let section = sections[&lane.name].clone();
+            (lane, section)
+        })
+        .collect();
+}
+
+#[then("they run with 8 MB and 20 ms, rannoch's shipped lane settings")]
+fn shipped_settings(world: &mut World) {
+    let shipped = LaneSettings::default();
+    for (lane, _) in &world.lanes {
+        assert_eq!(lane.memory_limit_bytes, 8 * 1024 * 1024, "{}", lane.name);
+        assert_eq!(lane.heartbeat_ms, 20, "{}", lane.name);
+        assert_eq!(lane.memory_limit_bytes, shipped.memory_limit_bytes);
+        assert_eq!(lane.heartbeat_ms, shipped.heartbeat_ms);
+    }
+    // The load lane carries the build event, the read lane the read events on its 8 workers, and
+    // neither the check event.
+    let carried: Vec<(&str, &[u16], usize)> = world
+        .lanes
+        .iter()
+        .map(|(l, _)| (l.name.as_str(), l.tys.as_slice(), l.workers))
+        .collect();
+    assert_eq!(
+        carried,
+        [("load", &[ty::BUILD][..], 1), ("read", &[ty::READ][..], 8)]
+    );
+}
+
+#[then("events_trim is on")]
+fn trim_on(world: &mut World) {
+    assert_eq!(world.lanes.len(), 2);
+    for (_, section) in &world.lanes {
+        assert_eq!(section["events_trim"], json!(true));
+    }
+}
+
+#[then("events_log is off")]
+fn log_off(world: &mut World) {
+    assert_eq!(world.lanes.len(), 2);
+    for (_, section) in &world.lanes {
+        assert_eq!(section["events_log"], json!(false));
+    }
+}
+
+// FR-KESSEL-027 and 043: kessel load, as kessel's agent runs it.
+
+/// Runs `kessel load` on the scenario's install as the live branch on the scenario's day, with a
+/// settings file of its own that names its own byte store root and spice database; the
+/// scenario's spice is the one it wrote.
+fn run_kessel_load(world: &mut World) {
+    let dir = fresh_dir();
+    let committed = settings_text();
+    let (root, db) = (dir.join("root-from-settings"), dir.join("spice.sqlite"));
+    let settings = committed
+        .replace(
+            "byte_store_root = \"data/bytes\"",
+            &format!("byte_store_root = \"{}\"", root.display()),
+        )
+        .replace(
+            "spice_path = \"data/spice.sqlite\"",
+            &format!("spice_path = \"{}\"", db.display()),
+        );
+    assert_ne!(settings, committed);
+    fs::write(dir.join("settings.toml"), settings).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_kessel"))
+        .arg("load")
+        .arg(&world.install)
+        .args(["--branch", "live", "--valid", &world.valid])
+        .env("KESSEL_SETTINGS", dir.join("settings.toml"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    world.spice = Some(Spice {
+        store: ByteStore::new(root),
+        db,
+    });
+    world.cli = Some(out);
+}
+
+fn cli(world: &World) -> &std::process::Output {
+    world.cli.as_ref().unwrap()
+}
+
+/// `kessel load` refuses settings that have no `[lane.load]`, as it refuses a missing key: there
+/// are no defaults (#438, the answers of 2026-12-04 and 2026-12-19).
+#[test]
+fn kessel_load_refuses_settings_without_the_load_lane() {
+    let dir = fresh_dir();
+    let committed = settings_text();
+    let lane = committed.find("[lane.load]").unwrap();
+    let (bytes, db) = (dir.join("bytes"), dir.join("spice.sqlite"));
+    let settings = committed[..lane]
+        .replace(
+            "byte_store_root = \"data/bytes\"",
+            &format!("byte_store_root = \"{}\"", bytes.display()),
+        )
+        .replace(
+            "spice_path = \"data/spice.sqlite\"",
+            &format!("spice_path = \"{}\"", db.display()),
+        );
+    assert!(!settings.contains("[lane."));
+    fs::write(dir.join("settings.toml"), settings).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_kessel"))
+        .arg("load")
+        .arg(fixtures("live"))
+        .args(["--branch", "live", "--valid", DAY])
+        .env("KESSEL_SETTINGS", dir.join("settings.toml"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_ne!(out.status.code(), Some(0), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(err.lines().count(), 1, "{err:?}");
+    assert!(err.starts_with("kessel load: "), "{err:?}");
+    assert!(err.contains("no [lane.load]"), "{err:?}");
+    // It stopped before the load: no spice database and no byte store were made.
+    assert!(!db.exists() && !bytes.exists());
+}
+
+#[given("an assets directory holding a build")]
+fn an_assets_directory(world: &mut World) {
+    small_install(world, &[0]);
+}
+
+#[given("an assets directory holding a build whose check will list a missing prototype")]
+fn a_build_missing_a_prototype(world: &mut World) {
+    // prototypes.info registers every prototype of the build, and the cut install holds the
+    // front of one bucket.
+    small_install(world, &[0]);
+    world.missing = true;
+}
+
+#[given("a load that cannot finish")]
+fn a_load_that_cannot_finish(world: &mut World) {
+    // An assets directory holding no archive, so no /resources/version.txt.
+    world.install = fresh_dir();
+}
+
+#[given("a build kessel's agent has loaded")]
+fn a_build_kessel_load_loaded(world: &mut World) {
+    small_install(world, &[0]);
+    run_kessel_load(world);
+    assert!(cli(world).status.success(), "{cli:?}", cli = cli(world));
+}
+
+#[when("kessel's agent runs kessel load on it with --branch live and --valid naming a day")]
+#[when("kessel's agent runs kessel load on it and the load and its check finish")]
+#[when("kessel's agent runs kessel load")]
+fn runs_kessel_load(world: &mut World) {
+    run_kessel_load(world);
+}
+
+#[then("spice_build holds the build with branch live")]
+fn built_as_live(world: &mut World) {
+    assert!(cli(world).status.success(), "{:?}", cli(world));
+    let got = rows(world, "SELECT build, branch, valid_ms FROM spice_build");
+    assert_eq!(
+        got,
+        [[
+            json!("live:1078953:20261107163121"),
+            json!("live"),
+            json!(DAY_MS)
+        ]]
+    );
+}
+
+#[then("the command exits 0")]
+fn exits_0(world: &mut World) {
+    assert_eq!(cli(world).status.code(), Some(0), "{:?}", cli(world));
+    if world.missing {
+        let missing = rows(
+            world,
+            "SELECT missing FROM spice_check WHERE \"check\" = 'prototypes' AND subject = 'all'",
+        );
+        assert!(missing[0][0].as_i64().unwrap() > 0, "{missing:?}");
+    }
+}
+
+#[then("the command prints the summary of the build's check")]
+fn prints_the_summary(world: &mut World) {
+    let out = String::from_utf8(cli(world).stdout.clone()).unwrap();
+    let checks = rows(
+        world,
+        "SELECT \"check\", subject, expected, found, missing FROM spice_check",
+    );
+    let cell = |v: &Value| v.as_i64().map(|n| n.to_string()).unwrap_or_default();
+    let lines: Vec<&str> = out.lines().collect();
+    // One line per row of the build's check whose subject is 'all'.
+    for row in checks.iter().filter(|r| r[1] == json!("all")) {
+        let line = format!(
+            "{}\t{}\t{}\t{}\t{}",
+            row[0].as_str().unwrap(),
+            "all",
+            cell(&row[2]),
+            cell(&row[3]),
+            cell(&row[4])
+        );
+        assert!(lines.contains(&line.as_str()), "{line:?} not in {out}");
+    }
+    // Every line is a row of the check, or a check's count of its per-item rows.
+    for line in &lines {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let is_row = checks.iter().any(|r| {
+            cells
+                == [
+                    r[0].as_str().unwrap(),
+                    r[1].as_str().unwrap(),
+                    &cell(&r[2]),
+                    &cell(&r[3]),
+                    &cell(&r[4]),
+                ]
+        });
+        let is_count = cells.len() == 3 && cells[1] == "items" && cells[2].parse::<u64>().is_ok();
+        assert!(is_row || is_count, "{line:?}");
+    }
+    assert!(lines.iter().any(|l| l.starts_with("prototypes\titems\t")));
+}
+
+#[then("the command exits non-zero")]
+fn exits_non_zero(world: &mut World) {
+    assert!(!cli(world).status.success());
+    assert_ne!(cli(world).status.code(), Some(0));
+}
+
+#[then("stderr holds a one-line reason")]
+fn a_one_line_reason(world: &mut World) {
+    let err = String::from_utf8(cli(world).stderr.clone()).unwrap();
+    assert_eq!(err.lines().count(), 1, "{err:?}");
+    assert!(err.starts_with("kessel load: "), "{err:?}");
+    assert!(err.trim_end().len() > "kessel load: ".len());
+}
+
+#[when("a unit spice decoded is looked up in the byte store by its content hash")]
+fn looked_up(world: &mut World) {
+    let decoded = rows(
+        world,
+        "SELECT content FROM spice_unit WHERE tree IS NOT NULL AND tree != '' LIMIT 1",
+    );
+    decoded[0][0]
+        .as_str()
+        .unwrap()
+        .clone_into(&mut world.content);
+    world.unit = store(world).get(&world.content).unwrap();
+}
+
+#[then("the byte store returns bytes whose sha256 is that hash")]
+fn bytes_by_hash(world: &mut World) {
+    assert_eq!(sha256(&world.unit), world.content);
+    // The byte store is the one the settings file's byte_store_root names.
+    let path = store(world).path(&world.content);
+    assert!(
+        path.starts_with(
+            world
+                .spice
+                .as_ref()
+                .unwrap()
+                .db
+                .with_file_name("root-from-settings")
+        )
+    );
+    assert!(path.exists());
+}
+
+#[when("the spice tables are read")]
+fn tables_read(world: &mut World) {
+    world.listed = rows(
+        world,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'spice\\_%' ESCAPE '\\'",
+    )
+    .into_iter()
+    .map(|r| r[0].clone())
+    .collect();
+    assert!(world.listed.len() > 10);
+}
+
+#[then("no row holds a unit's raw bytes")]
+fn no_raw_bytes(world: &mut World) {
+    let units: Vec<Vec<u8>> = rows(world, "SELECT content FROM spice_unit")
+        .iter()
+        .map(|r| store(world).get(r[0].as_str().unwrap()).unwrap())
+        .collect();
+    let conn = db(world);
+    for table in &world.listed {
+        let table = table.as_str().unwrap();
+        let mut statement = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+        let n = statement.column_count();
+        let mut each = statement.query([]).unwrap();
+        while let Some(row) = each.next().unwrap() {
+            for i in 0..n {
+                let (rusqlite::types::ValueRef::Blob(held) | rusqlite::types::ValueRef::Text(held)) =
+                    row.get_ref(i).unwrap()
+                else {
+                    continue;
+                };
+                assert!(
+                    !units.iter().any(|u| u.as_slice() == held),
+                    "{table} holds a unit's bytes"
+                );
+            }
+        }
+    }
+}
+
+#[given("the build's archives are no longer present")]
+fn archives_gone(world: &mut World) {
+    fs::remove_dir_all(&world.install).unwrap();
+    assert!(!world.install.exists());
+}
+
+#[when("one of its units is decoded again")]
+fn decoded_again(world: &mut World) {
+    let unit = rows(
+        world,
+        "SELECT content, tree FROM spice_unit WHERE kind = 'object' AND tree != '' LIMIT 1",
+    );
+    unit[0][0].as_str().unwrap().clone_into(&mut world.content);
+    world.before = Some(unit[0].clone());
+    let out = read(world, "decode_stream", &world.content, "object");
+    world.unit = out["tree"].as_str().unwrap().as_bytes().to_vec();
+}
+
+#[then("it decodes from the bytes the byte store holds")]
+fn decodes_from_the_store(world: &mut World) {
+    let tree = world.before.as_ref().unwrap()[1].as_str().unwrap();
+    assert_eq!(world.unit, tree.as_bytes());
 }
 
 scenarios!("tests/features", fixtures = [world: World]);
