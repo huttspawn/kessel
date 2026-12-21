@@ -15,7 +15,10 @@
 //! read step, which reads the entry from its archive and, when spice does not hold a file of its
 //! sha256, cuts, decodes and keeps it in one transaction. When two reads of `_events`, at least
 //! two heartbeats apart, find no event of the load lanes left to do, [`send_check`] sends the
-//! build's check event, which runs `check`.
+//! build's check event, which runs `check`. After it, each of the build's domain events
+//! (`eras`), then `ryll` and then `views` run in the default lane, each taking `{"build"}`: the
+//! domain steps record the build's decoded facts, ryll records what changed in them, and the views
+//! step writes the line's views file in the folder the registry is given.
 
 mod build;
 mod kinds;
@@ -42,6 +45,12 @@ pub mod ty {
     pub const READ: u16 = 2;
     /// The build's check event, `{"build"}`, sent once the load lanes have nothing left to do.
     pub const CHECK: u16 = 5;
+    /// The build's ryll event, `{"build"}`, sent once its domain events have their 2.
+    pub const RYLL: u16 = 20;
+    /// The build's views event, `{"build"}`, sent once its ryll event has its 2.
+    pub const VIEWS: u16 = 21;
+    /// The build's eras event, `{"build"}`, its first domain event, sent once the check has its 2.
+    pub const ERAS: u16 = 30;
 }
 
 /// The branch a build is loaded as.
@@ -118,12 +127,16 @@ const PROCESSORS: &[(&str, u16)] = &[
     ("build", ty::BUILD),
     ("read", ty::READ),
     ("check", ty::CHECK),
+    ("eras", ty::ERAS),
+    ("ryll", ty::RYLL),
+    ("views", ty::VIEWS),
 ];
 
 /// The app's processors, for rannoch: each kessel-proc processor registered under its name and
 /// the type of the events it runs. The read step reads the archives in `assets` and keeps units'
-/// bytes in `store`; each sends its rows to `rows`; the read step and the check read the spice
-/// database at `spice`.
+/// bytes in `store`, from which the eras step reads them; each sends its rows to `rows`; every step
+/// but the build event's reads the spice database at `spice`; the views step writes each line's
+/// views file in `views`.
 ///
 /// # Errors
 /// [`Error::Registry`] when kessel-proc has no processor of a name, or rannoch refuses one.
@@ -132,10 +145,11 @@ pub fn registry(
     store: &ByteStore,
     rows: &Arc<kessel_spice::Spice>,
     spice: &Path,
+    views: &Path,
 ) -> Result<Registry<u16>, Error> {
     let mut registry = Registry::default();
     for &(name, ty) in PROCESSORS {
-        let processor = kessel_proc::Processor::new(name, assets, store, rows, spice)
+        let processor = kessel_proc::Processor::new(name, assets, store, rows, spice, views)
             .ok_or_else(|| Error::Registry(format!("kessel-proc has no processor {name}")))?;
         registry
             .register(name, ty, processor)

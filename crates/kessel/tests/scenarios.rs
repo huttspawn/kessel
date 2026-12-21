@@ -1,7 +1,9 @@
 //! Runs the kessel app's scenarios from `tests/features/`: FR-KESSEL-027's byte store, FR-KESSEL-028's
 //! build, archive and file rows, FR-KESSEL-029's units and kinds, FR-KESSEL-030's read events,
 //! delta and check event, FR-KESSEL-032's and FR-KESSEL-039's read step, FR-KESSEL-041's load
-//! lanes, FR-KESSEL-043's `kessel load` and FR-KESSEL-048's rev 6 kinds kept.
+//! lanes, FR-KESSEL-043's `kessel load`, FR-KESSEL-048's rev 6 kinds kept, and FR-KESSEL-070 to
+//! 072's eras: decoded in the load's flows, compared by ryll and published in the live line's
+//! views file.
 //!
 //! The settings are the repository's kessel.toml, its flow folder named by its full path, loaded
 //! once for the process, so every scenario runs in the load lanes it names and rannoch reads the
@@ -47,6 +49,18 @@
 //!   20261211021423): `swtor_main_zed_1.tor`, its version.txt entry as it is, and
 //!   `swtor_main_global_1.tor`, the front of 248.bkt up to the codex entry
 //!   `cdx.locations.tython.jedi_temple` (its footer included), compressed anew.
+//! - `27318942/` and `26759779/`, cut on 2026-12-19 from the kept live 8.0 build 27318942
+//!   (~/swtor/builds/27318942/Assets, version.txt 3127.1.0 / 1079829 / 20261211021423) and live
+//!   7.9 build 26759779 (~/swtor/builds/26759779/Assets, 3106.1.2 / 1078953 / 20261107163121):
+//!   `swtor_main_zed_1.tor`, version.txt's entry as it is; `swtor_main_gamedata_1.tor`,
+//!   stb.manifest's entry as it is; `swtor_en-us_global_1.tor`, `gui/quest.stb`'s entry as it is;
+//!   and `swtor_main_global_1.tor`, one new bucket per bucket of the build that holds
+//!   qstErasPrototype or a mission, condition or codex entry it names, holding those objects'
+//!   bytes unchanged in their order (each followed, as the build's are, by the next object's
+//!   size), filed under that bucket's key and crc32 and compressed anew: 838 objects in 567
+//!   buckets for 8.0 and 828 in 563 for 7.9. The eras scenarios load them as `kessel load` does,
+//!   running the build's steps after the check, `--valid` 2026-11-19 for 7.9 and 2026-12-15 for
+//!   8.0.
 //!
 //! Neither install holds a zlib entry, so the zlib scenario writes one. The live install's one
 //! scan that reads text as a name (a '.' at byte 70,663 of bucket 755) lies in a zstd payload,
@@ -66,13 +80,13 @@ use std::time::Duration;
 
 use kessel::{Branch, Load, ty};
 use kessel_spice::ByteStore;
-use rannoch_core::{Config, LaneSettings, Rannoch, Sender};
+use rannoch_core::{Config, Event, LaneSettings, Rannoch, Sender, Status, clock};
 use rannoch_events::Events;
 use rannoch_flow::Wired;
 use rannoch_processor::Registry;
 use rannoch_queue::{Queue, Settings};
 use rstest_bdd_macros::{given, scenarios, then, when};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -125,6 +139,15 @@ struct World {
     lanes: Vec<(LaneSettings, Value)>,
     /// Whether the scenario's build is one whose check lists a missing prototype.
     missing: bool,
+    /// Whether the scenario's loads run the build's steps after the check, as `kessel load` does.
+    steps: bool,
+    /// What the views step wrote in each of the scenario's loads, in order.
+    written: Vec<Value>,
+    /// The rows of the live line's views file's `eras` and `era_mission` before the scenario's
+    /// step.
+    views_before: Option<[Vec<Vec<Value>>; 2]>,
+    /// The second views file a scenario writes.
+    second: Option<PathBuf>,
 }
 
 #[rstest::fixture]
@@ -148,6 +171,10 @@ fn world() -> World {
         check_sent: None,
         lanes: Vec::new(),
         missing: false,
+        steps: false,
+        written: Vec::new(),
+        views_before: None,
+        second: None,
     }
 }
 
@@ -486,9 +513,9 @@ struct Held {
 
 impl rannoch_processor::Processor for Held {
     type Input = Map<String, Value>;
-    type Output = ();
+    type Output = Value;
 
-    fn up(&self, input: Map<String, Value>, step: Uuid) -> Result<(), String> {
+    fn up(&self, input: Map<String, Value>, step: Uuid) -> Result<Value, String> {
         if input.get("key") == Some(&json!(key(VERSION))) {
             self.gate.wait();
         }
@@ -500,11 +527,12 @@ impl rannoch_processor::Processor for Held {
     }
 }
 
-/// A spice for one scenario: its byte store and its database, migrated as the app's build
-/// gathers rannoch's tables and spice's.
+/// A spice for one scenario: its byte store, its database, migrated as the app's build gathers
+/// rannoch's tables and spice's, and the folder the views step writes the lines' views files in.
 struct Spice {
     store: ByteStore,
     db: PathBuf,
+    views: PathBuf,
 }
 
 impl Spice {
@@ -526,9 +554,12 @@ impl Spice {
         conn.pragma_update(None, "journal_mode", "WAL").unwrap();
         let mut exec = migratr::RusqliteExecutor::new(conn);
         migratr::up(&mut exec, &migratr::load_dir(&gathered).unwrap(), None).unwrap();
+        let views = dir.join("views");
+        fs::create_dir_all(&views).unwrap();
         Self {
             store: ByteStore::new(dir.join("bytes")),
             db,
+            views,
         }
     }
 
@@ -541,7 +572,7 @@ impl Spice {
     /// the read step held at the gate on version.txt's read event.
     fn registry(&self, assets: &Path, gate: Option<&Arc<Gate>>) -> Registry<u16> {
         let rows = Arc::new(kessel_spice::Spice::new(self.conn()));
-        let app = kessel::registry(assets, &self.store, &rows, &self.db).unwrap();
+        let app = kessel::registry(assets, &self.store, &rows, &self.db, &self.views).unwrap();
         let Some(gate) = gate else {
             return app;
         };
@@ -549,12 +580,16 @@ impl Spice {
             ("build", ty::BUILD),
             ("read", ty::READ),
             ("check", ty::CHECK),
+            ("eras", ty::ERAS),
+            ("ryll", ty::RYLL),
+            ("views", ty::VIEWS),
         ];
         assert_eq!(app.tys().count(), named.len());
         let mut registry = Registry::default();
         for (name, ty) in named {
             assert_eq!(app.ty(name), Some(ty), "{name}");
-            let processor = kessel_proc::Processor::new(name, assets, &self.store, &rows, &self.db);
+            let (store, db, views) = (&self.store, &self.db, &self.views);
+            let processor = kessel_proc::Processor::new(name, assets, store, &rows, db, views);
             let processor = processor.unwrap();
             if ty == ty::READ {
                 let gate = Arc::clone(gate);
@@ -686,7 +721,7 @@ const LEFT: &str = "SELECT count(*) FROM _events e WHERE e.status = 0 AND NOT EX
 
 /// Loads the scenario's install into its spice, made fresh when it has none; a scenario whose
 /// load sends the check runs as `kessel load` does, sending the check once the producer is done
-/// and waiting for its 2.
+/// and waiting for its 2, and, when it runs the build's steps, running them after the check.
 fn load(world: &mut World) {
     let spice = world.spice.get_or_insert_with(Spice::new);
     world.since = spice
@@ -695,15 +730,15 @@ fn load(world: &mut World) {
             r.get(0)
         })
         .unwrap();
-    let check = world.check;
-    spice.load(
+    let (check, steps) = (world.check, world.steps);
+    let (_, written) = spice.load(
         &world.install,
         world.branch,
         &world.valid,
         None,
         |sender, reads| async move {
             if !check {
-                return;
+                return None;
             }
             let build: String = reads
                 .query_row(
@@ -712,6 +747,7 @@ fn load(world: &mut World) {
                     |r| r.get(0),
                 )
                 .unwrap();
+            let since = newest(&reads, ty::CHECK, &build);
             tokio::time::timeout(
                 Duration::from_secs(600),
                 kessel::send_check(&sender, &reads, &build),
@@ -719,8 +755,91 @@ fn load(world: &mut World) {
             .await
             .unwrap()
             .unwrap();
+            if !steps {
+                return None;
+            }
+            let run = run_steps(&sender, &reads, &build, &since);
+            Some(
+                tokio::time::timeout(Duration::from_secs(600), run)
+                    .await
+                    .unwrap(),
+            )
         },
     );
+    world.written.extend(written);
+}
+
+/// Runs the build's steps after its check, as `kessel load` does: waits for the check
+/// `send_check` sent, the build's check event whose id is greater than `since`, to have its 2,
+/// then sends each step's event, `{"build"}`, once the one before has its 2; gives the result the
+/// views step's 2 carries.
+async fn run_steps(
+    sender: &Sender<u16, Value>,
+    reads: &Connection,
+    build: &str,
+    since: &str,
+) -> Value {
+    ended(reads, since, ty::CHECK, build).await;
+    let mut written = Value::Null;
+    for ty in [ty::ERAS, ty::RYLL, ty::VIEWS] {
+        written = send_step(sender, reads, ty, build).await;
+    }
+    written
+}
+
+/// The greatest id of the events of type `ty` about `build`, or the empty text when there is none.
+/// Rannoch stamps each event it takes with an id greater than those of the events it took before,
+/// so an event sent after this read is the one of its type and build whose id is greater.
+fn newest(reads: &Connection, ty: u16, build: &str) -> String {
+    reads
+        .query_row(
+            "SELECT coalesce(max(id), '') FROM _events WHERE ty = ?1 AND source IS NULL \
+             AND json_extract(data, '$.build') = ?2",
+            rusqlite::params![ty, build],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// Sends the build's step event of type `ty`, `{"build"}`, and waits for its 2, giving the result
+/// it carries.
+async fn send_step(sender: &Sender<u16, Value>, reads: &Connection, ty: u16, build: &str) -> Value {
+    let since = newest(reads, ty, build);
+    sender
+        .send(Event {
+            id: clock::new_id(),
+            source: None,
+            ty,
+            data: json!({ "build": build }),
+            run_at: None,
+            status: Status::Added,
+        })
+        .unwrap();
+    ended(reads, &since, ty, build).await
+}
+
+/// Waits for the event of type `ty` about `build` whose id is greater than `since` to have its
+/// 2, and gives the result the 2 carries; a -1 fails the scenario with its reason.
+async fn ended(reads: &Connection, since: &str, ty: u16, build: &str) -> Value {
+    loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let ended: Option<(i64, String)> = reads
+            .query_row(
+                "SELECT s.status, s.data FROM _events s WHERE s.status IN (2, -1) AND s.source = \
+                 (SELECT e.id FROM _events e WHERE e.id > ?1 AND e.ty = ?2 AND e.source IS NULL \
+                 AND json_extract(e.data, '$.build') = ?3 ORDER BY e.id DESC LIMIT 1) \
+                 ORDER BY s.status LIMIT 1",
+                rusqlite::params![since, ty, build],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .unwrap();
+        match ended {
+            Some((2, data)) => return serde_json::from_str(&data).unwrap(),
+            Some((_, reason)) => panic!("the {ty} event of {build} ended with a -1: {reason}"),
+            None => {}
+        }
+    }
 }
 
 fn db(world: &World) -> Connection {
@@ -733,7 +852,11 @@ fn store(world: &World) -> &ByteStore {
 
 /// Every row of `sql`, each column as JSON.
 fn rows(world: &World, sql: &str) -> Vec<Vec<Value>> {
-    let conn = db(world);
+    rows_in(&db(world), sql)
+}
+
+/// Every row of `sql` on `conn`, each column as JSON.
+fn rows_in(conn: &Connection, sql: &str) -> Vec<Vec<Value>> {
     let mut statement = conn.prepare(sql).unwrap();
     let n = statement.column_count();
     let out = statement
@@ -2790,12 +2913,13 @@ fn log_off(world: &mut World) {
 // FR-KESSEL-027 and 043: kessel load, as kessel's agent runs it.
 
 /// Runs `kessel load` on the scenario's install as the live branch on the scenario's day, with a
-/// settings file of its own that names its own byte store root and spice database; the
-/// scenario's spice is the one it wrote.
+/// settings file of its own that names its own byte store root, spice database and views folder;
+/// the scenario's spice is the one it wrote.
 fn run_kessel_load(world: &mut World) {
     let dir = fresh_dir();
     let committed = settings_text();
     let (root, db) = (dir.join("root-from-settings"), dir.join("spice.sqlite"));
+    let views = dir.join("views-from-settings");
     let settings = committed
         .replace(
             "byte_store_root = \"data/bytes\"",
@@ -2804,8 +2928,12 @@ fn run_kessel_load(world: &mut World) {
         .replace(
             "spice_path = \"data/spice.sqlite\"",
             &format!("spice_path = \"{}\"", db.display()),
+        )
+        .replace(
+            "views_dir = \"./data/views\"",
+            &format!("views_dir = \"{}\"", views.display()),
         );
-    assert_ne!(settings, committed);
+    assert!(settings.contains(&format!("views_dir = \"{}\"", views.display())));
     fs::write(dir.join("settings.toml"), settings).unwrap();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_kessel"))
         .arg("load")
@@ -2818,6 +2946,7 @@ fn run_kessel_load(world: &mut World) {
     world.spice = Some(Spice {
         store: ByteStore::new(root),
         db,
+        views,
     });
     world.cli = Some(out);
 }
@@ -2942,8 +3071,27 @@ fn prints_the_summary(world: &mut World) {
         );
         assert!(lines.contains(&line.as_str()), "{line:?} not in {out}");
     }
-    // Every line is a row of the check, or a check's count of its per-item rows.
-    for line in &lines {
+    // Every line is a row of the check, or a check's count of its per-item rows, until the views
+    // lines that follow the summary: `views`, the branch, a table and its four counts.
+    let summary = lines
+        .iter()
+        .position(|l| l.starts_with("views\t"))
+        .unwrap_or(lines.len());
+    for line in &lines[summary..] {
+        let cells: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cells.len(), 7, "{line:?}");
+        assert_eq!(&cells[..2], ["views", "live"], "{line:?}");
+        assert!(
+            cells[3..].iter().all(|c| c.parse::<u64>().is_ok()),
+            "{line:?}"
+        );
+    }
+    let views: Vec<&str> = lines[summary..]
+        .iter()
+        .map(|l| l.split('\t').nth(2).unwrap())
+        .collect();
+    assert_eq!(views, ["eras", "era_mission"]);
+    for line in &lines[..summary] {
         let cells: Vec<&str> = line.split('\t').collect();
         let is_row = checks.iter().any(|r| {
             cells
@@ -3068,6 +3216,806 @@ fn decoded_again(world: &mut World) {
 fn decodes_from_the_store(world: &mut World) {
     let tree = world.before.as_ref().unwrap()[1].as_str().unwrap();
     assert_eq!(world.unit, tree.as_bytes());
+}
+
+// FR-KESSEL-070, 071 and 072: the eras, decoded in the load's flows, compared by ryll and
+// published in the live line's views file.
+
+/// A kept build's fixture: its folder under tests/fixtures/, the day it went live on the live line
+/// as `--valid` gives it, and its spice build key.
+type Kept = (&'static str, &'static str, &'static str);
+
+/// The live 7.9 build 26759779, as Sean agreed its day on 2026-12-05.
+const LIVE_79: Kept = ("26759779", "2026-11-19", "live:1078953:20261107163121");
+/// The live 8.0 build 27318942, on its Steam manifest's `LastUpdated` day.
+const LIVE_80: Kept = ("27318942", "2026-12-15", "live:1079829:20261211021423");
+
+/// The row names of the era specs the scenarios name.
+const JEDI_KNIGHT: &str = "qstErasPrototype#400000459584dda3#16458619158024900853";
+const INTERLUDE: &str = "qstErasPrototype#400000459584dda3#16853832845285691848";
+const KOTFE: &str = "qstErasPrototype#400000459584dda3#10186152478970502608";
+const MOTF: &str = "qstErasPrototype#400000459584dda3#5623601407617973167";
+const LOTS_IMPERIAL: &str = "qstErasPrototype#400000459584dda3#2733143729915639028";
+const LOTS_REPUBLIC: &str = "qstErasPrototype#400000459584dda3#14201334780203198517";
+/// The era specs whose position lists its two missions in the other order in 8.0 than in 7.9,
+/// each with that position.
+const SWAPPED: [(&str, i64); 3] = [
+    ("qstErasPrototype#400000459584dda3#11661607608961078415", 19),
+    ("qstErasPrototype#400000459584dda3#16151398470398409866", 19),
+    ("qstErasPrototype#400000459584dda3#2191632653863256112", 68),
+];
+
+/// The views file's tables and their columns, in order.
+const ERAS_COLUMNS: [&str; 9] = [
+    "era",
+    "name",
+    "era_order",
+    "visibility",
+    "requirement",
+    "recap_overview",
+    "recap_in_progress",
+    "recap_completed",
+    "changed_in",
+];
+const ERA_MISSION_COLUMNS: [&str; 5] = ["era", "position", "mission", "rank", "changed_in"];
+
+/// The scenario loads `build`'s fixture next, as `kessel load` does: the check, then the build's
+/// steps.
+fn kept_fixture(world: &mut World, build: Kept) {
+    world.install = fixtures(build.0);
+    world.branch = Branch::Live;
+    build.1.clone_into(&mut world.valid);
+    world.check = true;
+    world.steps = true;
+}
+
+/// The live line's views file the scenario's loads wrote.
+fn live_views(world: &World) -> PathBuf {
+    world.spice.as_ref().unwrap().views.join("live.sqlite")
+}
+
+/// Every row of the views file `file`'s `eras` and `era_mission` tables, by key.
+fn view_rows(file: &Path) -> [Vec<Vec<Value>>; 2] {
+    let conn =
+        Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    [
+        rows_in(&conn, "SELECT * FROM eras ORDER BY era"),
+        rows_in(
+            &conn,
+            "SELECT * FROM era_mission ORDER BY era, position, mission",
+        ),
+    ]
+}
+
+/// The live line's eras row `era`, its columns by name.
+fn eras_row(world: &World, era: &str) -> Map<String, Value> {
+    let [eras, _] = view_rows(&live_views(world));
+    let row = eras
+        .into_iter()
+        .find(|r| r[0] == json!(era))
+        .unwrap_or_else(|| panic!("no eras row {era}"));
+    ERAS_COLUMNS
+        .iter()
+        .map(|c| (*c).to_owned())
+        .zip(row)
+        .collect()
+}
+
+/// The live line's `era_mission` rows of `era`, as (position, mission, rank), by position and
+/// mission.
+fn era_missions(world: &World, era: &str) -> Vec<(i64, String, i64)> {
+    let [_, missions] = view_rows(&live_views(world));
+    missions
+        .into_iter()
+        .filter(|r| r[0] == json!(era))
+        .map(|r| {
+            let text = r[2].as_str().unwrap().to_owned();
+            (r[1].as_i64().unwrap(), text, r[3].as_i64().unwrap())
+        })
+        .collect()
+}
+
+/// The `ryll_change` rows of the 8.0 build about `thing`, by name: its change, before and after.
+fn ryll_changes(world: &World, thing: &str) -> Vec<(String, String, Value, Value)> {
+    rows(
+        world,
+        &format!(
+            "SELECT name, change, before, after FROM ryll_change WHERE build = '{}' \
+             AND thing = '{thing}' ORDER BY name",
+            LIVE_80.2
+        ),
+    )
+    .into_iter()
+    .map(|r| {
+        let (name, change) = (r[0].as_str().unwrap(), r[1].as_str().unwrap());
+        (
+            name.to_owned(),
+            change.to_owned(),
+            r[2].clone(),
+            r[3].clone(),
+        )
+    })
+    .collect()
+}
+
+#[given(
+    "kessel has loaded a fixture cut from the live 7.9 build 26759779 (~/swtor/builds/26759779/Assets) holding qstErasPrototype"
+)]
+#[given(
+    "kessel has loaded a fixture cut from the live 7.9 build 26759779 (~/swtor/builds/26759779/Assets) holding qstErasPrototype and the conditions, codex entries and missions it names"
+)]
+#[given(
+    "kessel has written the live line's views file from a fixture cut from the live 7.9 build 26759779 (~/swtor/builds/26759779/Assets) holding qstErasPrototype and the conditions, codex entries and missions it names"
+)]
+fn loaded_live_79(world: &mut World) {
+    kept_fixture(world, LIVE_79);
+    load(world);
+    world.views_before = Some(view_rows(&live_views(world)));
+}
+
+#[given(
+    "kessel has written the live line's views file from a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qstErasPrototype and what it names"
+)]
+fn loaded_live_80(world: &mut World) {
+    kept_fixture(world, LIVE_80);
+    load(world);
+    world.views_before = Some(view_rows(&live_views(world)));
+}
+
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qstErasPrototype"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qstErasPrototype and the conditions, codex entries and missions it names"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qstErasPrototype and the conditions and codex entries it names"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qstErasPrototype and the missions The Jedi Knight's Journey names"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qstErasPrototype and the 66 missions the Jedi Knight's era spec names"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qstErasPrototype and its strings"
+)]
+fn the_live_80_fixture(world: &mut World) {
+    kept_fixture(world, LIVE_80);
+}
+
+#[when(
+    "kessel loads a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qstErasPrototype"
+)]
+#[when(
+    "kessel loads a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding the same objects"
+)]
+#[when(
+    "kessel loads a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding the same objects, and publishes the live line's views file"
+)]
+#[when("kessel loads the same fixture again and publishes the views file")]
+fn loads_live_80(world: &mut World) {
+    kept_fixture(world, LIVE_80);
+    load(world);
+}
+
+#[when("kessel loads the fixture")]
+#[when("kessel loads the fixture and publishes the live line's views file")]
+fn loads_and_publishes(world: &mut World) {
+    load(world);
+}
+
+#[when(
+    "kessel writes the 8.0 build's views in full, from the same store, into a second views file"
+)]
+fn writes_a_second_views_file(world: &mut World) {
+    let second = fresh_dir();
+    let spice = world.spice.as_ref().unwrap();
+    // The same store and byte store, the views step writing in the empty folder `second`.
+    let same = Spice {
+        store: spice.store.clone(),
+        db: spice.db.clone(),
+        views: second.clone(),
+    };
+    let ((), written) = same.session(
+        &world.install,
+        None,
+        |_| {},
+        |sender, reads| async move {
+            let write = send_step(&sender, &reads, ty::VIEWS, LIVE_80.2);
+            tokio::time::timeout(Duration::from_secs(600), write)
+                .await
+                .unwrap()
+        },
+    );
+    // A full write into an empty folder adds every row and rewrites none.
+    for table in ["eras", "era_mission"] {
+        assert_eq!(written[table]["added"], written[table]["rows"], "{written}");
+        assert_eq!(written[table]["rewritten"], json!(0), "{written}");
+    }
+    world.second = Some(second.join("live.sqlite"));
+}
+
+#[then(
+    "ryll records, for the 8.0 build, the era spec qstErasPrototype#400000459584dda3#5623601407617973167 as added, with its name \"Masters of the Force\" and its order 10"
+)]
+fn motf_added(world: &mut World) {
+    let changes = ryll_changes(world, MOTF);
+    assert!(!changes.is_empty());
+    assert!(
+        changes
+            .iter()
+            .all(|c| c.1 == "added" && c.2.is_null() && c.3.is_string()),
+        "{changes:?}"
+    );
+    let after = |name: &str| {
+        let change = changes.iter().find(|c| c.0 == name).unwrap();
+        serde_json::from_str::<Value>(change.3.as_str().unwrap()).unwrap()
+    };
+    assert_eq!(after("name"), json!("Masters of the Force"));
+    assert_eq!(after("order"), json!(10));
+}
+
+#[then(
+    "it records the completed codex recap of qstErasPrototype#400000459584dda3#2733143729915639028 as changed from cdx.blurb.storytracker.legacy_of_the_sith.imperial.era_legacy_of_the_sith_imperial_completed to cdx.blurb.storytracker.legacy_of_the_sith.era_lots_completed"
+)]
+fn lots_recap_changed(world: &mut World) {
+    let changes = ryll_changes(world, LOTS_IMPERIAL);
+    let text = |fqn: &str| json!(json!(fqn).to_string());
+    assert_eq!(
+        changes,
+        [(
+            "recap_completed".to_owned(),
+            "changed".to_owned(),
+            text(
+                "cdx.blurb.storytracker.legacy_of_the_sith.imperial.era_legacy_of_the_sith_imperial_completed"
+            ),
+            text("cdx.blurb.storytracker.legacy_of_the_sith.era_lots_completed"),
+        )]
+    );
+}
+
+#[then(
+    "the decoded facts kessel recorded for the 8.0 build hold, under qstErasPrototype#400000459584dda3#16458619158024900853, the era's name \"The Jedi Knight's Journey\", its order 1, its visibility condition cnd.global.is_knight and its codex recaps cdx.blurb.storytracker.origin.jk.era_origin_jk_overview, era_origin_jk_inprogress and era_origin_jk_completed, each under the name of what it decodes"
+)]
+fn jedi_knight_facts(world: &mut World) {
+    let facts: Map<String, Value> = rows(
+        world,
+        &format!(
+            "SELECT name, value FROM spice_named_fact WHERE build = '{}' AND thing = '{JEDI_KNIGHT}' \
+             AND name NOT LIKE 'position.%'",
+            LIVE_80.2
+        ),
+    )
+    .into_iter()
+    .map(|r| {
+        let value = serde_json::from_str(r[1].as_str().unwrap()).unwrap();
+        (r[0].as_str().unwrap().to_owned(), value)
+    })
+    .collect();
+    let recap = |end: &str| {
+        json!(format!(
+            "cdx.blurb.storytracker.origin.jk.era_origin_jk_{end}"
+        ))
+    };
+    let expected: Map<String, Value> = [
+        ("name", json!("The Jedi Knight's Journey")),
+        ("order", json!(1)),
+        ("visibility", json!("cnd.global.is_knight")),
+        ("recap_overview", recap("overview")),
+        ("recap_in_progress", recap("inprogress")),
+        ("recap_completed", recap("completed")),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect();
+    assert_eq!(facts, expected);
+}
+
+#[then(
+    "ryll records no change for qstErasPrototype#400000459584dda3#16458619158024900853, though the singleton holding it differs between the builds, 6,864 bytes in 7.9 and 6,974 in 8.0"
+)]
+fn jedi_knight_unchanged(world: &mut World) {
+    assert_eq!(ryll_changes(world, JEDI_KNIGHT), []);
+    // Ryll compared the 8.0 build: it recorded the specs that did change.
+    assert!(!ryll_changes(world, MOTF).is_empty());
+    let singleton = |build: &str| {
+        rows(
+            world,
+            &format!(
+                "SELECT u.content, u.size FROM spice_object o JOIN spice_unit u ON u.content = o.content \
+                 WHERE o.fqn = 'qstErasPrototype' AND o.content IN (SELECT i.unit FROM spice_file f \
+                 JOIN spice_unit_in i ON i.file = f.content WHERE f.build = '{build}')"
+            ),
+        )
+    };
+    let (old, new) = (singleton(LIVE_79.2), singleton(LIVE_80.2));
+    assert_eq!((old.len(), new.len()), (1, 1));
+    assert_ne!(old[0][0], new[0][0]);
+    assert_eq!(
+        (old[0][1].clone(), new[0][1].clone()),
+        (json!(6_864), json!(6_974))
+    );
+}
+
+#[then(
+    "the load's record of the build counts, under era specs, the fields the eras processor does not decode: 4000004596f3d6f0, 40000045a3fe9d85 and 400003d349287981 on 23 specs, 400003d349287982 on 22 and 400000459584dda8 on 9"
+)]
+fn undecoded_fields_counted(world: &mut World) {
+    let counted = rows(
+        world,
+        &format!(
+            "SELECT subject, expected, found, missing FROM spice_check WHERE build = '{}' \
+             AND \"check\" = 'undecoded_field' ORDER BY subject",
+            LIVE_80.2
+        ),
+    );
+    let field = |id: &str, specs: i64| {
+        vec![
+            json!(format!("era specs {id}")),
+            Value::Null,
+            json!(specs),
+            Value::Null,
+        ]
+    };
+    assert_eq!(
+        counted,
+        [
+            field("400000459584dda8", 9),
+            field("4000004596f3d6f0", 23),
+            field("40000045a3fe9d85", 23),
+            field("400003d349287981", 23),
+            field("400003d349287982", 22),
+        ]
+    );
+    let decoded = rows(
+        world,
+        &format!(
+            "SELECT expected, found, missing FROM spice_check WHERE build = '{}' \
+             AND \"check\" = 'decode_errors' AND subject = 'era specs'",
+            LIVE_80.2
+        ),
+    );
+    assert_eq!(decoded, [[json!(23), json!(23), json!(0)]]);
+}
+
+#[then("the live line's views file holds the tables eras and era_mission")]
+fn the_eras_tables(world: &mut World) {
+    let conn = Connection::open(live_views(world)).unwrap();
+    let tables = rows_in(
+        &conn,
+        "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
+    );
+    assert_eq!(tables, [[json!("era_mission")], [json!("eras")]]);
+}
+
+/// The columns of the live line's views file's `table`, in order.
+fn columns(world: &World, table: &str) -> Vec<Value> {
+    let conn = Connection::open(live_views(world)).unwrap();
+    rows_in(
+        &conn,
+        &format!("SELECT name FROM pragma_table_info('{table}') ORDER BY cid"),
+    )
+    .into_iter()
+    .map(|r| r[0].clone())
+    .collect()
+}
+
+#[then(
+    "eras has a column for each fact FR-KESSEL-072 gives an era spec, and era_mission one for each fact it gives a mission at an era position"
+)]
+fn the_eras_columns(world: &mut World) {
+    // FR-KESSEL-072: an era spec's row name, name, order, visibility and requirement conditions
+    // and three codex recaps; a mission's era, stored position, FQN and rank; and FR-KESSEL-071's
+    // build.
+    assert_eq!(columns(world, "eras"), ERAS_COLUMNS.map(|c| json!(c)));
+    assert_eq!(
+        columns(world, "era_mission"),
+        ERA_MISSION_COLUMNS.map(|c| json!(c))
+    );
+}
+
+#[then(
+    "eras holds 23 rows, each keyed qstErasPrototype#400000459584dda3# followed by its spec's key"
+)]
+fn twenty_three_eras_by_row_name(world: &mut World) {
+    let [eras, _] = view_rows(&live_views(world));
+    let keys: Vec<String> = eras
+        .iter()
+        .map(|r| r[0].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(keys.len(), 23);
+    // The singleton's own spec keys, as kessel-decode reads them from its bytes in the byte store.
+    let content = rows(
+        world,
+        "SELECT content FROM spice_object WHERE fqn = 'qstErasPrototype'",
+    );
+    let bytes = store(world).get(content[0][0].as_str().unwrap()).unwrap();
+    let mut specs: Vec<String> = kessel_decode::eras(&bytes)
+        .unwrap()
+        .facts
+        .into_iter()
+        .map(|f| f.thing)
+        .collect();
+    specs.sort();
+    specs.dedup();
+    let mut keyed = keys.clone();
+    keyed.sort();
+    assert_eq!(keyed, specs);
+    for key in &keys {
+        let spec = key
+            .strip_prefix("qstErasPrototype#400000459584dda3#")
+            .unwrap();
+        assert_eq!(spec.parse::<u64>().unwrap().to_string(), spec);
+    }
+}
+
+#[then(
+    "The Jedi Knight's Journey is keyed qstErasPrototype#400000459584dda3#16458619158024900853 and Masters of the Force qstErasPrototype#400000459584dda3#5623601407617973167"
+)]
+fn eras_keyed_by_name(world: &mut World) {
+    assert_eq!(
+        eras_row(world, JEDI_KNIGHT)["name"],
+        json!("The Jedi Knight's Journey")
+    );
+    assert_eq!(eras_row(world, MOTF)["name"], json!("Masters of the Force"));
+}
+
+#[then(
+    "era_mission holds a row keyed (qstErasPrototype#400000459584dda3#16458619158024900853, 17, qst.location.taris.class.jedi_knight.a_more_immediate_concern) and one keyed (qstErasPrototype#400000459584dda3#16458619158024900853, 17, qst.location.taris.class.jedi_knight.an_opportunity_too_good_to_pass_up)"
+)]
+#[then("no other row has either key")]
+fn position_17_keyed(world: &mut World) {
+    let [_, missions] = view_rows(&live_views(world));
+    for mission in [
+        "qst.location.taris.class.jedi_knight.a_more_immediate_concern",
+        "qst.location.taris.class.jedi_knight.an_opportunity_too_good_to_pass_up",
+    ] {
+        let keyed = missions
+            .iter()
+            .filter(|r| r[0] == json!(JEDI_KNIGHT) && r[1] == json!(17) && r[2] == json!(mission))
+            .count();
+        assert_eq!(keyed, 1, "{mission}");
+    }
+}
+
+#[then(
+    "the eras row qstErasPrototype#400000459584dda3#5623601407617973167 and the rows qstErasPrototype#400000459584dda3#2733143729915639028 and qstErasPrototype#400000459584dda3#14201334780203198517 carry the 8.0 build as the one they last changed in"
+)]
+fn changed_in_80(world: &mut World) {
+    for era in [MOTF, LOTS_IMPERIAL, LOTS_REPUBLIC] {
+        assert_eq!(
+            eras_row(world, era)["changed_in"],
+            json!(LIVE_80.2),
+            "{era}"
+        );
+    }
+}
+
+#[then("the row qstErasPrototype#400000459584dda3#16458619158024900853 carries the 7.9 build")]
+fn changed_in_79(world: &mut World) {
+    assert_eq!(eras_row(world, JEDI_KNIGHT)["changed_in"], json!(LIVE_79.2));
+}
+
+#[then(
+    "the eras row qstErasPrototype#400000459584dda3#16458619158024900853 gives the name \"The Jedi Knight's Journey\", the en-us text of str.gui.quest#836109873447202"
+)]
+fn jedi_knight_named(world: &mut World) {
+    let id: i64 = 836_109_873_447_202;
+    let text = rows(
+        world,
+        &format!(
+            "SELECT s.text FROM spice_string s JOIN spice_stb t ON t.content = s.content \
+             WHERE t.table_name = 'str.gui.quest' AND t.locale = 'en-us' AND s.kind = 65 \
+             AND s.id1 = {} AND s.id2 = {}",
+            id & 0xFFFF_FFFF,
+            id >> 32
+        ),
+    );
+    assert_eq!(text, [[json!("The Jedi Knight's Journey")]]);
+    assert_eq!(eras_row(world, JEDI_KNIGHT)["name"], text[0][0]);
+}
+
+#[then(
+    "the row qstErasPrototype#400000459584dda3#5623601407617973167 gives the name \"Masters of the Force\""
+)]
+fn motf_named(world: &mut World) {
+    assert_eq!(eras_row(world, MOTF)["name"], json!("Masters of the Force"));
+}
+
+#[then("every row of eras and era_mission is as it was, byte for byte, and none was rewritten")]
+fn nothing_rewritten(world: &mut World) {
+    assert_eq!(
+        &view_rows(&live_views(world)),
+        world.views_before.as_ref().unwrap()
+    );
+    let written = world.written.last().unwrap();
+    for table in ["eras", "era_mission"] {
+        for count in ["added", "rewritten", "removed"] {
+            assert_eq!(
+                written[table][count],
+                json!(0),
+                "{table} {count}: {written}"
+            );
+        }
+    }
+}
+
+#[then(
+    "eras gains the row qstErasPrototype#400000459584dda3#5623601407617973167, \"Masters of the Force\", order 10, requirement condition cnd.quests.eras.restrictions.motf, and era_mission gains its 6 rows"
+)]
+fn motf_gained(world: &mut World) {
+    let [eras, missions] = world.views_before.as_ref().unwrap();
+    assert!(!eras.iter().any(|r| r[0] == json!(MOTF)));
+    assert!(!missions.iter().any(|r| r[0] == json!(MOTF)));
+    let row = eras_row(world, MOTF);
+    assert_eq!(row["name"], json!("Masters of the Force"));
+    assert_eq!(row["era_order"], json!(10));
+    assert_eq!(
+        row["requirement"],
+        json!("cnd.quests.eras.restrictions.motf")
+    );
+    assert_eq!(era_missions(world, MOTF).len(), 6);
+}
+
+#[then(
+    "the rows qstErasPrototype#400000459584dda3#2733143729915639028 and qstErasPrototype#400000459584dda3#14201334780203198517 are rewritten, each giving the completed recap cdx.blurb.storytracker.legacy_of_the_sith.era_lots_completed"
+)]
+fn lots_rewritten(world: &mut World) {
+    let [eras, _] = world.views_before.as_ref().unwrap();
+    for era in [LOTS_IMPERIAL, LOTS_REPUBLIC] {
+        let before = eras.iter().find(|r| r[0] == json!(era)).unwrap();
+        let row = eras_row(world, era);
+        assert_ne!(row.values().cloned().collect::<Vec<_>>(), *before, "{era}");
+        assert_eq!(
+            row["recap_completed"],
+            json!("cdx.blurb.storytracker.legacy_of_the_sith.era_lots_completed")
+        );
+    }
+}
+
+#[then(
+    "the era_mission rows at position 19 of qstErasPrototype#400000459584dda3#11661607608961078415 and of qstErasPrototype#400000459584dda3#16151398470398409866, and at position 68 of qstErasPrototype#400000459584dda3#2191632653863256112, are rewritten, each position's two missions with their ranks exchanged"
+)]
+fn ranks_exchanged(world: &mut World) {
+    let [_, before] = world.views_before.as_ref().unwrap();
+    for (era, position) in SWAPPED {
+        let ranks = |rows: Vec<(i64, String, i64)>| {
+            let mut at: Vec<(String, i64)> = rows
+                .into_iter()
+                .filter(|r| r.0 == position)
+                .map(|r| (r.1, r.2))
+                .collect();
+            at.sort();
+            at
+        };
+        let was = ranks(
+            before
+                .iter()
+                .filter(|r| r[0] == json!(era))
+                .map(|r| {
+                    let mission = r[2].as_str().unwrap().to_owned();
+                    (r[1].as_i64().unwrap(), mission, r[3].as_i64().unwrap())
+                })
+                .collect(),
+        );
+        let is = ranks(era_missions(world, era));
+        assert_eq!(was.len(), 2, "{era}");
+        let exchanged: Vec<(String, i64)> = was.iter().map(|(m, r)| (m.clone(), 3 - r)).collect();
+        assert_eq!(is, exchanged, "{era} position {position}");
+    }
+}
+
+#[then("every other row of eras and era_mission is left as it was, byte for byte")]
+fn the_rest_unchanged(world: &mut World) {
+    let [eras_before, missions_before] = world.views_before.clone().unwrap();
+    let [eras, missions] = view_rows(&live_views(world));
+    let touched_era = |r: &Vec<Value>| {
+        [MOTF, LOTS_IMPERIAL, LOTS_REPUBLIC]
+            .iter()
+            .any(|e| r[0] == json!(e))
+    };
+    let touched_mission = |r: &Vec<Value>| {
+        r[0] == json!(MOTF)
+            || SWAPPED
+                .iter()
+                .any(|(era, position)| r[0] == json!(era) && r[1] == json!(position))
+    };
+    let kept = |rows: &[Vec<Value>], touched: &dyn Fn(&Vec<Value>) -> bool| {
+        rows.iter()
+            .filter(|r| !touched(r))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kept(&eras, &touched_era), kept(&eras_before, &touched_era));
+    assert_eq!(
+        kept(&missions, &touched_mission),
+        kept(&missions_before, &touched_mission)
+    );
+    // The views step rewrote exactly those rows and added the new ones.
+    let written = world.written.last().unwrap();
+    assert_eq!(
+        written,
+        &json!({
+            "eras": { "rows": 23, "added": 1, "rewritten": 2, "removed": 0 },
+            "era_mission": { "rows": 795, "added": 6, "rewritten": 6, "removed": 0 },
+        })
+    );
+}
+
+#[then("the two files' eras and era_mission tables hold the same rows, byte for byte")]
+fn the_same_rows(world: &mut World) {
+    let updated = view_rows(&live_views(world));
+    let full = view_rows(world.second.as_ref().unwrap());
+    assert_eq!(updated, full);
+    assert_eq!((updated[0].len(), updated[1].len()), (23, 795));
+}
+
+#[then("eras holds 23 rows, over orders 1 to 10")]
+fn eras_over_orders(world: &mut World) {
+    let [eras, _] = view_rows(&live_views(world));
+    assert_eq!(eras.len(), 23);
+    let mut orders: Vec<i64> = eras.iter().map(|r| r[2].as_i64().unwrap()).collect();
+    orders.sort_unstable();
+    orders.dedup();
+    assert_eq!(orders, (1..=10).collect::<Vec<i64>>());
+}
+
+/// The eras row `era` as the scenario reads it: name, order, visibility, requirement and recaps.
+fn era_reads(world: &World, era: &str) -> Vec<Value> {
+    let row = eras_row(world, era);
+    ERAS_COLUMNS[1..8].iter().map(|c| row[*c].clone()).collect()
+}
+
+#[then(
+    "the row keyed qstErasPrototype#400000459584dda3#16458619158024900853 is \"The Jedi Knight's Journey\", order 1, visibility condition cnd.global.is_knight, no requirement condition, codex recaps cdx.blurb.storytracker.origin.jk.era_origin_jk_overview, cdx.blurb.storytracker.origin.jk.era_origin_jk_inprogress and cdx.blurb.storytracker.origin.jk.era_origin_jk_completed"
+)]
+fn jedi_knight_row(world: &mut World) {
+    assert_eq!(
+        era_reads(world, JEDI_KNIGHT),
+        [
+            json!("The Jedi Knight's Journey"),
+            json!(1),
+            json!("cnd.global.is_knight"),
+            Value::Null,
+            json!("cdx.blurb.storytracker.origin.jk.era_origin_jk_overview"),
+            json!("cdx.blurb.storytracker.origin.jk.era_origin_jk_inprogress"),
+            json!("cdx.blurb.storytracker.origin.jk.era_origin_jk_completed"),
+        ]
+    );
+}
+
+#[then(
+    "the row keyed qstErasPrototype#400000459584dda3#16853832845285691848 is \"Interlude\", order 2, visibility condition cnd.global.is_rep, requirement condition cnd.quests.eras.restrictions.pre_rothc_interlude, codex recaps cdx.blurb.storytracker.interlude.republic.era_interlude_republic_overview, era_interlude_republic_inprogress and era_interlude_republic_completed"
+)]
+fn interlude_row(world: &mut World) {
+    let recap = |end: &str| {
+        json!(format!(
+            "cdx.blurb.storytracker.interlude.republic.era_interlude_republic_{end}"
+        ))
+    };
+    assert_eq!(
+        era_reads(world, INTERLUDE),
+        [
+            json!("Interlude"),
+            json!(2),
+            json!("cnd.global.is_rep"),
+            json!("cnd.quests.eras.restrictions.pre_rothc_interlude"),
+            recap("overview"),
+            recap("inprogress"),
+            recap("completed"),
+        ]
+    );
+}
+
+#[then(
+    "the row keyed qstErasPrototype#400000459584dda3#10186152478970502608 is \"Knights of the Fallen Empire\", order 5, no visibility condition, requirement condition cnd.quests.eras.restrictions.kotfe"
+)]
+fn kotfe_row(world: &mut World) {
+    let row = era_reads(world, KOTFE);
+    assert_eq!(
+        row[..4],
+        [
+            json!("Knights of the Fallen Empire"),
+            json!(5),
+            Value::Null,
+            json!("cnd.quests.eras.restrictions.kotfe"),
+        ]
+    );
+}
+
+#[then(
+    "the row keyed qstErasPrototype#400000459584dda3#5623601407617973167 is \"Masters of the Force\", order 10, no visibility condition, requirement condition cnd.quests.eras.restrictions.motf"
+)]
+fn motf_row(world: &mut World) {
+    let row = era_reads(world, MOTF);
+    assert_eq!(
+        row[..4],
+        [
+            json!("Masters of the Force"),
+            json!(10),
+            Value::Null,
+            json!("cnd.quests.eras.restrictions.motf"),
+        ]
+    );
+}
+
+#[then(
+    "era_mission holds 66 rows for qstErasPrototype#400000459584dda3#16458619158024900853, over positions 1 to 65"
+)]
+fn jedi_knight_missions(world: &mut World) {
+    let missions = era_missions(world, JEDI_KNIGHT);
+    assert_eq!(missions.len(), 66);
+    let mut positions: Vec<i64> = missions.iter().map(|m| m.0).collect();
+    positions.dedup();
+    assert_eq!(positions, (1..=65).collect::<Vec<i64>>());
+}
+
+#[then(
+    "positions 1, 2 and 3 hold qst.location.tython.class.jedi_knight.attack_of_the_flesh_raiders, qst.location.tython.class.jedi_knight.high_tech_savages and qst.location.tython.class.jedi_knight.enemy_force, each at rank 1"
+)]
+fn first_three_positions(world: &mut World) {
+    let missions = era_missions(world, JEDI_KNIGHT);
+    let at = |p: i64| {
+        missions
+            .iter()
+            .filter(|m| m.0 == p)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let tython = |name: &str| format!("qst.location.tython.class.jedi_knight.{name}");
+    assert_eq!(at(1), [(1, tython("attack_of_the_flesh_raiders"), 1)]);
+    assert_eq!(at(2), [(2, tython("high_tech_savages"), 1)]);
+    assert_eq!(at(3), [(3, tython("enemy_force"), 1)]);
+}
+
+#[then(
+    "position 17 holds qst.location.taris.class.jedi_knight.a_more_immediate_concern at rank 1 and qst.location.taris.class.jedi_knight.an_opportunity_too_good_to_pass_up at rank 2"
+)]
+fn position_17(world: &mut World) {
+    let mut at: Vec<(i64, String, i64)> = era_missions(world, JEDI_KNIGHT)
+        .into_iter()
+        .filter(|m| m.0 == 17)
+        .collect();
+    at.sort_by_key(|m| m.2);
+    let taris = |name: &str| format!("qst.location.taris.class.jedi_knight.{name}");
+    assert_eq!(
+        at,
+        [
+            (17, taris("a_more_immediate_concern"), 1),
+            (17, taris("an_opportunity_too_good_to_pass_up"), 2),
+        ]
+    );
+}
+
+#[then("position 65 holds qst.location.open_world.republic.act_3.jedi_knight.doomsday")]
+fn position_65(world: &mut World) {
+    let at: Vec<(i64, String, i64)> = era_missions(world, JEDI_KNIGHT)
+        .into_iter()
+        .filter(|m| m.0 == 65)
+        .collect();
+    assert_eq!(
+        at,
+        [(
+            65,
+            "qst.location.open_world.republic.act_3.jedi_knight.doomsday".to_owned(),
+            1
+        )]
+    );
+}
+
+#[then(
+    "eras has no column for an era's state, and the row qstErasPrototype#400000459584dda3#16458619158024900853 gives no completion state"
+)]
+fn no_era_state(world: &mut World) {
+    // The ledger's S8: an era's state is the server's. The table's columns are exactly the facts
+    // FR-KESSEL-072 gives an era spec and the build it last changed in.
+    assert_eq!(columns(world, "eras"), ERAS_COLUMNS.map(|c| json!(c)));
+    let row = eras_row(world, JEDI_KNIGHT);
+    let named: Vec<&str> = row.keys().map(String::as_str).collect();
+    let mut expected = ERAS_COLUMNS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(named, expected);
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

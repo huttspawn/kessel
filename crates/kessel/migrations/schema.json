@@ -1,5 +1,5 @@
 {
-  "version": 20261205000001,
+  "version": 20261219000001,
   "objects": [
     {
       "type": "index",
@@ -30,6 +30,11 @@
       "type": "table",
       "name": "_events",
       "sql": "CREATE TABLE \"_events\" (\"id\" TEXT, \"source\" TEXT, \"ty\" INTEGER NOT NULL, \"data\" TEXT NOT NULL, \"run_at\" TEXT, \"status\" INTEGER NOT NULL CHECK (status IN (-1, 0, 1, 2)), PRIMARY KEY (\"id\"))"
+    },
+    {
+      "type": "table",
+      "name": "ryll_change",
+      "sql": "CREATE TABLE \"ryll_change\" (\"build\" TEXT NOT NULL, \"thing\" TEXT NOT NULL, \"name\" TEXT NOT NULL, \"change\" TEXT NOT NULL, \"before\" TEXT, \"after\" TEXT, \"recorded_ms\" INTEGER NOT NULL, PRIMARY KEY (\"build\", \"thing\", \"name\"))"
     },
     {
       "type": "table",
@@ -85,6 +90,11 @@
       "type": "table",
       "name": "spice_label",
       "sql": "CREATE TABLE \"spice_label\" (\"id\" INTEGER NOT NULL, \"of\" TEXT NOT NULL, \"name\" TEXT, \"hash\" INTEGER, \"status\" TEXT, \"proved_by\" TEXT, \"source\" TEXT, \"reason\" TEXT, PRIMARY KEY (\"id\", \"of\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_named_fact",
+      "sql": "CREATE TABLE \"spice_named_fact\" (\"build\" TEXT NOT NULL, \"thing\" TEXT NOT NULL, \"name\" TEXT NOT NULL, \"value\" TEXT NOT NULL, PRIMARY KEY (\"build\", \"thing\", \"name\"))"
     },
     {
       "type": "table",

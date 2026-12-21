@@ -15,11 +15,23 @@
 //! - `check` reads spice through a read-only connection of its own and sends the build's
 //!   `spice_check` rows.
 //!
+//! After the check, three steps take a build (`{"build": <spice build key>}`):
+//! - `eras` decodes the build's era specs into `spice_named_fact` rows, with its `spice_check`
+//!   record of the fields it left and the specs it could not decode.
+//! - `ryll` compares the build's decoded facts with those of the line's build before it and sends
+//!   what changed as `ryll_change` rows.
+//! - `views` writes the line's views file from the latest build's decoded facts, through a
+//!   connection of its own to that file, and gives what it wrote as its output.
+//!
 //! A processor's down takes back nothing: an up writes all or nothing, and the same up again
-//! writes the same rows, which kessel-spice ignores.
+//! writes the same rows, which kessel-spice ignores, or for `views` the same file. Every
+//! processor's output is null but that of `views`.
 
 mod check;
+mod eras;
 mod lookup3;
+mod ryll;
+mod views;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -44,6 +56,12 @@ enum Run {
     Read(Box<Read>),
     /// Sends the build's `spice_check` rows.
     Check,
+    /// Sends the build's era specs' decoded facts and their record.
+    Eras,
+    /// Sends what changed in the build's decoded facts since the line's build before it.
+    Ryll,
+    /// Writes the line's views file and gives what it wrote.
+    Views,
 }
 
 /// What the read step keeps for the load: the archives it has opened, the byte store and its
@@ -63,20 +81,23 @@ struct Indexed {
     by_key: HashMap<u64, usize>,
 }
 
-/// A kessel-proc processor: the one step of the build event's, a read event's or the check
-/// event's flow.
+/// A kessel-proc processor: the one step of the build event's, a read event's, the check
+/// event's, or a build step's flow after the check.
 #[derive(Debug)]
 pub struct Processor {
     name: String,
     run: Run,
+    store: ByteStore,
     spice: Arc<Spice>,
     path: PathBuf,
+    views: PathBuf,
 }
 
 impl Processor {
     /// The processor registered under `name`: `read` reads the archives in `assets` and keeps
-    /// units' bytes in `store`; each sends its rows to `spice`; `read` and `check` read the spice
-    /// database at `path`. `None` when kessel-proc has no processor of that name.
+    /// units' bytes in `store`, from which `eras` reads them; each sends its rows to `spice`;
+    /// every one but `build` reads the spice database at `path`; `views` writes each line's views
+    /// file in `views`. `None` when kessel-proc has no processor of that name.
     #[must_use]
     pub fn new(
         name: &str,
@@ -84,6 +105,7 @@ impl Processor {
         store: &ByteStore,
         spice: &Arc<Spice>,
         path: &Path,
+        views: &Path,
     ) -> Option<Self> {
         let run = match name {
             "build" => Run::Build,
@@ -94,18 +116,24 @@ impl Processor {
                 reads: Mutex::default(),
             })),
             "check" => Run::Check,
+            "eras" => Run::Eras,
+            "ryll" => Run::Ryll,
+            "views" => Run::Views,
             _ => return None,
         };
         Some(Self {
             name: name.to_owned(),
             run,
+            store: store.clone(),
             spice: Arc::clone(spice),
             path: path.to_owned(),
+            views: views.to_owned(),
         })
     }
 
-    /// Every row the event `input` yields, by table: a row or a list of rows each.
-    fn rows(&self, input: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    /// Every row the event `input`, run by the step `step`, yields, by table: a row or a list of
+    /// rows each.
+    fn rows(&self, input: &Map<String, Value>, step: Uuid) -> Result<Map<String, Value>, String> {
         match &self.run {
             Run::Build => ["spice_build", "spice_archive"]
                 .into_iter()
@@ -116,19 +144,26 @@ impl Processor {
                 .collect(),
             Run::Read(read) => read.rows(&self.path, input),
             Run::Check => check::check(&self.path, input),
+            Run::Eras => eras::eras(&self.store, &self.path, input),
+            Run::Ryll => ryll::ryll(&self.path, input, step),
+            Run::Views => Ok(Map::new()),
         }
     }
 }
 
 impl rannoch_processor::Processor for Processor {
     type Input = Map<String, Value>;
-    type Output = ();
+    type Output = Value;
 
-    fn up(&self, input: Map<String, Value>, _: Uuid) -> Result<(), String> {
-        let rows = self.rows(&input)?;
+    fn up(&self, input: Map<String, Value>, step: Uuid) -> Result<Value, String> {
+        if let Run::Views = self.run {
+            return views::views(&self.path, &self.views, &input);
+        }
+        let rows = self.rows(&input, step)?;
         self.spice
             .write(&rows)
-            .map_err(|e| format!("{}: {e}", self.name))
+            .map_err(|e| format!("{}: {e}", self.name))?;
+        Ok(Value::Null)
     }
 
     fn down(&self, _: Map<String, Value>, _: Uuid) -> Result<(), String> {

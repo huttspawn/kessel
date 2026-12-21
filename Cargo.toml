@@ -16,3 +16,8 @@ missing_debug_implementations = "warn"
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 expect_used = "warn"
+
+# The bundled SQLite, compiled with optimisation in dev and test builds: a scenario that loads a
+# fixture writes over a million rows through it (#464).
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
