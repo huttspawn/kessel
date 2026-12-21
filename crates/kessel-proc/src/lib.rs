@@ -15,11 +15,15 @@
 //! - `check` reads spice through a read-only connection of its own and sends the build's
 //!   `spice_check` rows.
 //!
-//! After the check, three steps take a build (`{"build": <spice build key>}`):
+//! After the check, four steps take a build (`{"build": <spice build key>}`):
 //! - `eras` decodes the build's era specs into `spice_named_fact` rows, with its `spice_check`
 //!   record of the fields it left and the specs it could not decode.
+//! - `graph` decodes every thing's `type` and its references in the fields the edge list proves
+//!   into `spice_named_fact` rows, with its `spice_check` record of the objects it could not
+//!   decode.
 //! - `ryll` compares the build's decoded facts with those of the line's build before it and sends
-//!   what changed as `ryll_change` rows.
+//!   what changed as `ryll_change` rows, and the nodes and edges the build adds or no longer holds
+//!   as `ryll_node` and `ryll_edge` rows.
 //! - `views` writes the line's views file from the latest build's decoded facts, through a
 //!   connection of its own to that file, and gives what it wrote as its output.
 //!
@@ -29,6 +33,7 @@
 
 mod check;
 mod eras;
+mod graph;
 mod lookup3;
 mod ryll;
 mod views;
@@ -58,6 +63,8 @@ enum Run {
     Check,
     /// Sends the build's era specs' decoded facts and their record.
     Eras,
+    /// Sends the build's things' types and references as decoded facts, and their record.
+    Graph,
     /// Sends what changed in the build's decoded facts since the line's build before it.
     Ryll,
     /// Writes the line's views file and gives what it wrote.
@@ -95,7 +102,7 @@ pub struct Processor {
 
 impl Processor {
     /// The processor registered under `name`: `read` reads the archives in `assets` and keeps
-    /// units' bytes in `store`, from which `eras` reads them; each sends its rows to `spice`;
+    /// units' bytes in `store`, from which `eras` and `graph` read them; each sends its rows to `spice`;
     /// every one but `build` reads the spice database at `path`; `views` writes each line's views
     /// file in `views`. `None` when kessel-proc has no processor of that name.
     #[must_use]
@@ -117,6 +124,7 @@ impl Processor {
             })),
             "check" => Run::Check,
             "eras" => Run::Eras,
+            "graph" => Run::Graph,
             "ryll" => Run::Ryll,
             "views" => Run::Views,
             _ => return None,
@@ -145,6 +153,7 @@ impl Processor {
             Run::Read(read) => read.rows(&self.path, input),
             Run::Check => check::check(&self.path, input),
             Run::Eras => eras::eras(&self.store, &self.path, input),
+            Run::Graph => graph::graph(&self.store, &self.path, input),
             Run::Ryll => ryll::ryll(&self.path, input, step),
             Run::Views => Ok(Map::new()),
         }

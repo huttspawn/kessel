@@ -7,6 +7,13 @@
 //! no value on the side where the fact is absent. A line's first build adds everything, and a
 //! build where nothing changed gives no row. Each row carries the time of the step's id, a
 //! `UUIDv7`, as `recorded_ms`; kessel-spice keeps the first row written under a key.
+//!
+//! In the same step it writes ryll's graph by change (FR-KESSEL-078, FR-KESSEL-079), at the
+//! build's `valid_ms`: a `ryll_node` row per thing and its `type` fact's value, and a `ryll_edge`
+//! row per reference of a fact named on kessel-decode's edge list, from the thing to the
+//! reference, named by the fact's name; weight 1 for one the build holds and the build before it
+//! did not, and -1 for one the build before it held and the build does not. A type that changes
+//! ends the old node row and writes the new one; one both builds hold writes nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -90,7 +97,79 @@ pub(crate) fn ryll(
             (None, None) => {}
         }
     }
-    Ok(gives([("ryll_change", Value::Array(rows))]))
+    let valid_ms: i64 = conn
+        .query_row(
+            "SELECT valid_ms FROM spice_build WHERE build = ?1",
+            [build],
+            |r| r.get(0),
+        )
+        .map_err(failed)?;
+    let nodes = by_change(&nodes(&before), &nodes(&now), |(thing, ty), weight| {
+        row([
+            ("thing", json!(thing)),
+            ("type", json!(ty)),
+            ("valid_ms", json!(valid_ms)),
+            ("weight", json!(weight)),
+        ])
+    });
+    let edges = by_change(&edges(&before), &edges(&now), |(src, dst, name), weight| {
+        row([
+            ("src", json!(src)),
+            ("dst", json!(dst)),
+            ("name", json!(name)),
+            ("valid_ms", json!(valid_ms)),
+            ("weight", json!(weight)),
+        ])
+    });
+    Ok(gives([
+        ("ryll_change", Value::Array(rows)),
+        ("ryll_node", Value::Array(nodes)),
+        ("ryll_edge", Value::Array(edges)),
+    ]))
+}
+
+/// A row of weight 1 for each of `now` that `before` lacks, and of weight -1 for each of
+/// `before` that `now` lacks.
+fn by_change<T: Ord>(
+    before: &BTreeSet<T>,
+    now: &BTreeSet<T>,
+    row: impl Fn(&T, i64) -> Value,
+) -> Vec<Value> {
+    let added = now.difference(before).map(|t| row(t, 1));
+    added
+        .chain(before.difference(now).map(|t| row(t, -1)))
+        .collect()
+}
+
+/// Each thing with a `type` fact, and that type.
+fn nodes(facts: &Facts) -> BTreeSet<(&str, String)> {
+    facts
+        .iter()
+        .filter_map(|(thing, names)| {
+            let ty = serde_json::from_str::<Value>(names.get("type")?).ok()?;
+            Some((thing.as_str(), ty.as_str()?.to_owned()))
+        })
+        .collect()
+}
+
+/// Each reference of a fact named on the edge list: the thing, the thing it names, and the
+/// fact's name.
+fn edges(facts: &Facts) -> BTreeSet<(&str, String, &str)> {
+    let mut out = BTreeSet::new();
+    for (thing, names) in facts {
+        for (name, value) in names {
+            if !kessel_decode::on_edge_list(name) {
+                continue;
+            }
+            let Ok(Value::Array(refs)) = serde_json::from_str::<Value>(value) else {
+                continue;
+            };
+            for target in refs.iter().filter_map(|r| r.get("ref")?.as_str()) {
+                out.insert((thing.as_str(), target.to_owned(), name.as_str()));
+            }
+        }
+    }
+    out
 }
 
 /// Every decoded fact of `build`, by thing and name.
@@ -126,5 +205,49 @@ mod tests {
         let step = Uuid::parse_str("01a29027-6d84-7971-ad62-c559d2281f3c").unwrap();
         assert_eq!(recorded_ms(step), Some(0x01a2_9027_6d84));
         assert_eq!(recorded_ms(Uuid::nil()), None);
+    }
+
+    fn facts(rows: &[(&str, &str, &str)]) -> Facts {
+        let mut out = Facts::new();
+        for (thing, name, value) in rows {
+            out.entry((*thing).to_owned())
+                .or_default()
+                .insert((*name).to_owned(), (*value).to_owned());
+        }
+        out
+    }
+
+    #[test]
+    fn a_type_and_a_listed_facts_references_are_a_node_and_its_edges() {
+        let refs = r#"[{"ref":"mpn.a"},{"ref":"mpn.b"}]"#;
+        let built = facts(&[
+            ("qst.x", "type", r#""qstQuestDefinition""#),
+            ("qst.x", "qstTaskMapNoteList", refs),
+            ("qst.x", "order", "1"),
+            ("qst.y", "name", r#""no type""#),
+        ]);
+        assert_eq!(
+            nodes(&built).into_iter().collect::<Vec<_>>(),
+            [("qst.x", "qstQuestDefinition".to_owned())]
+        );
+        assert_eq!(
+            edges(&built).into_iter().collect::<Vec<_>>(),
+            [
+                ("qst.x", "mpn.a".to_owned(), "qstTaskMapNoteList"),
+                ("qst.x", "mpn.b".to_owned(), "qstTaskMapNoteList"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_change_is_weight_1_for_what_is_added_and_minus_1_for_what_ends() {
+        let before: BTreeSet<&str> = ["held", "ended"].into();
+        let now: BTreeSet<&str> = ["held", "added"].into();
+        let rows = by_change(&before, &now, |t, w| json!([t, w]));
+        assert_eq!(rows, [json!(["added", 1]), json!(["ended", -1])]);
+        assert_eq!(
+            by_change(&now, &now, |t, w| json!([t, w])),
+            Vec::<Value>::new()
+        );
     }
 }
