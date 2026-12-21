@@ -86,7 +86,7 @@ use rannoch_flow::Wired;
 use rannoch_processor::Registry;
 use rannoch_queue::{Queue, Settings};
 use rstest_bdd_macros::{given, scenarios, then, when};
-use rusqlite::{Connection, OptionalExtension as _};
+use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -747,7 +747,7 @@ fn load(world: &mut World) {
                     |r| r.get(0),
                 )
                 .unwrap();
-            let since = newest(&reads, ty::CHECK, &build);
+            let since = clock::new_id().to_string();
             tokio::time::timeout(
                 Duration::from_secs(600),
                 kessel::send_check(&sender, &reads, &build),
@@ -770,16 +770,15 @@ fn load(world: &mut World) {
 }
 
 /// Runs the build's steps after its check, as `kessel load` does: waits for the check
-/// `send_check` sent, the build's check event whose id is greater than `since`, to have its 2,
-/// then sends each step's event, `{"build"}`, once the one before has its 2; gives the result the
-/// views step's 2 carries.
+/// `send_check` sent after the id `since` to have its 2, then sends each step's event,
+/// `{"build"}`, once the one before has its 2; gives the result the views step's 2 carries.
 async fn run_steps(
     sender: &Sender<u16, Value>,
     reads: &Connection,
     build: &str,
     since: &str,
 ) -> Value {
-    ended(reads, since, ty::CHECK, build).await;
+    kessel::ended(reads, since, ty::CHECK, build).await.unwrap();
     let mut written = Value::Null;
     for ty in [ty::ERAS, ty::RYLL, ty::VIEWS] {
         written = send_step(sender, reads, ty, build).await;
@@ -787,24 +786,10 @@ async fn run_steps(
     written
 }
 
-/// The greatest id of the events of type `ty` about `build`, or the empty text when there is none.
-/// Rannoch stamps each event it takes with an id greater than those of the events it took before,
-/// so an event sent after this read is the one of its type and build whose id is greater.
-fn newest(reads: &Connection, ty: u16, build: &str) -> String {
-    reads
-        .query_row(
-            "SELECT coalesce(max(id), '') FROM _events WHERE ty = ?1 AND source IS NULL \
-             AND json_extract(data, '$.build') = ?2",
-            rusqlite::params![ty, build],
-            |r| r.get(0),
-        )
-        .unwrap()
-}
-
-/// Sends the build's step event of type `ty`, `{"build"}`, and waits for its 2, giving the result
-/// it carries.
+/// Sends the build's step event of type `ty`, `{"build"}`, and waits through `kessel::ended` for
+/// its 2, giving the result it carries; a -1 fails the scenario with its reason.
 async fn send_step(sender: &Sender<u16, Value>, reads: &Connection, ty: u16, build: &str) -> Value {
-    let since = newest(reads, ty, build);
+    let since = clock::new_id().to_string();
     sender
         .send(Event {
             id: clock::new_id(),
@@ -815,31 +800,9 @@ async fn send_step(sender: &Sender<u16, Value>, reads: &Connection, ty: u16, bui
             status: Status::Added,
         })
         .unwrap();
-    ended(reads, &since, ty, build).await
-}
-
-/// Waits for the event of type `ty` about `build` whose id is greater than `since` to have its
-/// 2, and gives the result the 2 carries; a -1 fails the scenario with its reason.
-async fn ended(reads: &Connection, since: &str, ty: u16, build: &str) -> Value {
-    loop {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let ended: Option<(i64, String)> = reads
-            .query_row(
-                "SELECT s.status, s.data FROM _events s WHERE s.status IN (2, -1) AND s.source = \
-                 (SELECT e.id FROM _events e WHERE e.id > ?1 AND e.ty = ?2 AND e.source IS NULL \
-                 AND json_extract(e.data, '$.build') = ?3 ORDER BY e.id DESC LIMIT 1) \
-                 ORDER BY s.status LIMIT 1",
-                rusqlite::params![since, ty, build],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .unwrap();
-        match ended {
-            Some((2, data)) => return serde_json::from_str(&data).unwrap(),
-            Some((_, reason)) => panic!("the {ty} event of {build} ended with a -1: {reason}"),
-            None => {}
-        }
-    }
+    kessel::ended(reads, &since, ty, build)
+        .await
+        .unwrap_or_else(|e| panic!("the {ty} event of {build}: {e}"))
 }
 
 fn db(world: &World) -> Connection {
@@ -3766,7 +3729,8 @@ fn lots_rewritten(world: &mut World) {
     for era in [LOTS_IMPERIAL, LOTS_REPUBLIC] {
         let before = eras.iter().find(|r| r[0] == json!(era)).unwrap();
         let row = eras_row(world, era);
-        assert_ne!(row.values().cloned().collect::<Vec<_>>(), *before, "{era}");
+        let in_order: Vec<Value> = ERAS_COLUMNS.iter().map(|c| row[*c].clone()).collect();
+        assert_ne!(in_order, *before, "{era}");
         assert_eq!(
             row["recap_completed"],
             json!("cdx.blurb.storytracker.legacy_of_the_sith.era_lots_completed")

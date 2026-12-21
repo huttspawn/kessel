@@ -8,9 +8,10 @@
 //! absent fact is NULL, and an id the build could not resolve is the text
 //! `not in the build: <raw value>`. Each
 //! row carries in `changed_in` the build its content last changed in: a row whose content equals
-//! its content in the line's previous build keeps the file's `changed_in` when the file holds it,
-//! and otherwise takes the oldest of the line's builds back from this one that all give it that
-//! content; a new or changed row takes this build. In one transaction the step inserts the rows
+//! its content in the line's previous build keeps the file's `changed_in` when the file holds it
+//! with that same content, and otherwise takes the oldest of the line's builds back from this one
+//! that all give it that content; a new or changed row takes this build. A fact whose value is not
+//! JSON fails the step, naming the build, the thing and the fact. In one transaction the step inserts the rows
 //! the file lacks, updates those whose columns differ and deletes those the build no longer
 //! holds, and gives, per table, its rows and how many it added, rewrote and removed.
 
@@ -202,7 +203,7 @@ struct Builds<'c> {
 
 impl Builds<'_> {
     /// The rows of table `n` of `build`.
-    fn rows(&mut self, build: &str, n: usize) -> rusqlite::Result<&Rows> {
+    fn rows(&mut self, build: &str, n: usize) -> Result<&Rows, String> {
         if !self.rows.contains_key(build) {
             let computed = rows(self.conn, build)?;
             self.rows.insert(build.to_owned(), computed);
@@ -219,14 +220,16 @@ impl Builds<'_> {
         key: &[Cell],
         row: &[Cell],
         file: &Dated,
-    ) -> rusqlite::Result<String> {
+    ) -> Result<String, String> {
         let Some(previous) = line.get(1) else {
             return Ok(line[0].clone());
         };
         if self.rows(previous, n)?.get(key).map(Vec::as_slice) != Some(row) {
             return Ok(line[0].clone());
         }
-        if let Some((_, changed_in)) = file.get(key) {
+        if let Some((had, changed_in)) = file.get(key)
+            && had.as_slice() == row
+        {
             return Ok(changed_in.clone());
         }
         let mut since = previous.clone();
@@ -240,19 +243,28 @@ impl Builds<'_> {
     }
 }
 
-/// Every row of `build`, per table, from its decoded facts about era specs.
-fn rows(conn: &Connection, build: &str) -> rusqlite::Result<[Rows; 2]> {
+/// Every row of `build`, per table, from its decoded facts about era specs. Fails, naming the
+/// build, the thing and the fact, on a fact whose value is not JSON.
+fn rows(conn: &Connection, build: &str) -> Result<[Rows; 2], String> {
     let mut eras = Rows::new();
     let mut missions = Rows::new();
-    let mut statement =
-        conn.prepare("SELECT thing, name, value FROM spice_named_fact WHERE build = ?1")?;
-    let mut facts = statement.query([build])?;
-    while let Some(r) = facts.next()? {
-        let (thing, name, value): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+    let sql = |e: rusqlite::Error| e.to_string();
+    let mut statement = conn
+        .prepare("SELECT thing, name, value FROM spice_named_fact WHERE build = ?1")
+        .map_err(sql)?;
+    let mut facts = statement.query([build]).map_err(sql)?;
+    while let Some(r) = facts.next().map_err(sql)? {
+        let (thing, name, value): (String, String, String) = (
+            r.get(0).map_err(sql)?,
+            r.get(1).map_err(sql)?,
+            r.get(2).map_err(sql)?,
+        );
         if !thing.starts_with(ERA) {
             continue;
         }
-        let value: Value = serde_json::from_str(&value).unwrap_or(Value::String(value));
+        let value: Value = serde_json::from_str(&value).map_err(|e| {
+            format!("the fact {name} of {thing} in {build} is not JSON ({value:?}): {e}")
+        })?;
         let era = Cell::Text(thing);
         let row = eras.entry(vec![era.clone()]).or_insert_with(|| {
             let mut row = vec![Cell::Null; ERAS.columns.len()];

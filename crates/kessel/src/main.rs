@@ -29,7 +29,7 @@ use rannoch_events_trim::Trimmed;
 use rannoch_flow::Wired;
 use rannoch_queue::{Queue, Settings};
 use rannoch_store::{Opened, Store};
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 const USAGE: &str = "usage: kessel load <assets dir> --branch live|pts --valid <YYYY-MM-DD>";
@@ -52,9 +52,6 @@ enum Fail {
     /// The producer could not finish.
     #[error(transparent)]
     Load(#[from] kessel::Error),
-    /// The check failed.
-    #[error("the check: {0}")]
-    Check(String),
     /// A build step after the check failed.
     #[error("{0}: {1}")]
     Step(&'static str, String),
@@ -219,7 +216,7 @@ async fn run() -> Result<String, Fail> {
         .map_err(|e| Fail::Rannoch(e.to_string()))?;
     let (build, written) = done?;
     let mut out = summary(&ready(&spice)?, &build)?;
-    out.push_str(&views_lines(args.branch, &written));
+    out.push_str(&views_lines(args.branch, &written)?);
     Ok(out)
 }
 
@@ -247,9 +244,9 @@ async fn load_and_check(
     .await
     .map_err(|e| Fail::Rannoch(e.to_string()))??;
     let reads = ready(spice)?;
-    let since = rannoch_core::clock::new_id().to_string();
+    let since = clock::new_id().to_string();
     kessel::send_check(&sender, &reads, &build).await?;
-    checked(&reads, &since, &build).await?;
+    wait(&reads, &since, "the check", ty::CHECK, &build).await?;
     for (name, ty) in STEPS {
         step(rannoch, &reads, name, ty, &build).await?;
     }
@@ -262,9 +259,7 @@ async fn load_and_check(
 const STEPS: [(&str, u16); 2] = [("eras", ty::ERAS), ("ryll", ty::RYLL)];
 
 /// Sends the build's event of type `ty`, `{"build"}`, and waits for its 2, giving the result it
-/// carries; fails, naming the step `name`, on a -1 about it. Rannoch stamps each event it takes
-/// with an id greater than those of the events it took before, so the event sent is the one of
-/// its type and build whose id is greater than that of every such event before it.
+/// carries; fails, naming the step `name`, on a -1 about it.
 async fn step(
     rannoch: &Rannoch<u16, Value>,
     reads: &Connection,
@@ -272,12 +267,7 @@ async fn step(
     ty: u16,
     build: &str,
 ) -> Result<Value, Fail> {
-    let since: String = reads.query_row(
-        "SELECT coalesce(max(id), '') FROM _events WHERE ty = ?1 AND source IS NULL \
-         AND json_extract(data, '$.build') = ?2",
-        params![ty, build],
-        |r| r.get(0),
-    )?;
+    let since = clock::new_id().to_string();
     rannoch
         .sender()
         .send(Event {
@@ -289,38 +279,38 @@ async fn step(
             status: Status::Added,
         })
         .map_err(|e| Fail::Rannoch(e.to_string()))?;
-    loop {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let ended: Option<(i64, String)> = reads
-            .query_row(
-                "SELECT s.status, s.data FROM _events e JOIN _events s ON s.source = e.id \
-                 WHERE e.id > ?1 AND e.ty = ?2 AND e.source IS NULL \
-                 AND json_extract(e.data, '$.build') = ?3 AND s.status IN (2, -1) \
-                 ORDER BY s.status LIMIT 1",
-                params![since, ty, build],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((status, data)) = ended else {
-            continue;
-        };
-        let data: Value = serde_json::from_str(&data).unwrap_or(Value::String(data));
-        if status == 2 {
-            return Ok(data);
-        }
-        let reason = data
-            .as_str()
-            .map_or_else(|| data.to_string(), str::to_owned);
-        return Err(Fail::Step(name, reason));
-    }
+    wait(reads, &since, name, ty, build).await
+}
+
+/// Waits, through [`kessel::ended`], for the event of type `ty` about `build` sent after the id
+/// `since` to have its 2, giving the result it carries; fails, naming the step `name`, on a -1
+/// about it or a result that is not JSON.
+async fn wait(
+    reads: &Connection,
+    since: &str,
+    name: &'static str,
+    ty: u16,
+    build: &str,
+) -> Result<Value, Fail> {
+    kessel::ended(reads, since, ty, build)
+        .await
+        .map_err(|e| match e {
+            kessel::Error::Ended(reason) => Fail::Step(name, reason),
+            kessel::Error::Result(_) => Fail::Step(name, e.to_string()),
+            other => Fail::Load(other),
+        })
 }
 
 /// The tables the views step writes, in the order `kessel load` prints them.
 const VIEW_TABLES: [&str; 2] = ["eras", "era_mission"];
 
+/// The counts each views line gives, in order.
+const VIEW_COUNTS: [&str; 4] = ["rows", "added", "rewritten", "removed"];
+
 /// One tab-separated line per table the views step wrote (`views`, branch, table, rows, added,
-/// rewritten, removed); none when it wrote nothing.
-fn views_lines(branch: Branch, written: &Value) -> String {
+/// rewritten, removed); none when it wrote nothing. Fails when the result names a table without
+/// one of its counts.
+fn views_lines(branch: Branch, written: &Value) -> Result<String, Fail> {
     let branch = match branch {
         Branch::Live => "live",
         Branch::Pts => "pts",
@@ -330,42 +320,19 @@ fn views_lines(branch: Branch, written: &Value) -> String {
         let Some(counts) = written.get(table) else {
             continue;
         };
-        let count = |c: &str| counts[c].as_u64().unwrap_or_default();
-        let _ = writeln!(
-            out,
-            "views\t{branch}\t{table}\t{}\t{}\t{}\t{}",
-            count("rows"),
-            count("added"),
-            count("rewritten"),
-            count("removed")
-        );
-    }
-    out
-}
-
-/// Waits until the build's check event whose id comes after `since` has its 2, by which its rows
-/// are written; fails on a -1 about it. An earlier run's check event of the same build is not
-/// this one. Ids are `UUIDv7`, so they order by time; rowids do not, since a trimmed lane deletes
-/// rows and SQLite gives a later row a rowid freed below the highest one seen.
-async fn checked(reads: &Connection, since: &str, build: &str) -> Result<(), Fail> {
-    loop {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let ended: Option<(i64, String)> = reads
-            .query_row(
-                "SELECT s.status, s.data FROM _events e JOIN _events s ON s.source = e.id \
-                 WHERE e.id > ?3 AND e.ty = ?1 AND e.status = 0 AND e.source IS NULL \
-                 AND json_extract(e.data, '$.build') = ?2 AND s.status IN (2, -1) \
-                 ORDER BY s.status LIMIT 1",
-                params![ty::CHECK, build, since],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        match ended {
-            Some((2, _)) => return Ok(()),
-            Some((_, reason)) => return Err(Fail::Check(reason)),
-            None => {}
+        let _ = write!(out, "views\t{branch}\t{table}");
+        for count in VIEW_COUNTS {
+            let n = counts.get(count).and_then(Value::as_u64).ok_or_else(|| {
+                Fail::Step(
+                    "views",
+                    format!("its 2 gives no {count} for {table}: {written}"),
+                )
+            })?;
+            let _ = write!(out, "\t{n}");
         }
+        out.push('\n');
     }
+    Ok(out)
 }
 
 /// The checks whose rows name one item each beyond their `all` row.

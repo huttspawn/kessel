@@ -113,6 +113,12 @@ pub enum Error {
     /// The build event ended with a -1.
     #[error("the build event: {0}")]
     Build(String),
+    /// An event [`ended`] waits for ended with a -1, for the reason it gives.
+    #[error("{0}")]
+    Ended(String),
+    /// An event [`ended`] waits for ended with a 2 whose result is not JSON.
+    #[error("its 2 carries {0:?}, which is not JSON")]
+    Result(String),
     /// Rannoch refused an event.
     #[error("rannoch: {0}")]
     Send(rannoch_core::Error),
@@ -280,6 +286,37 @@ pub async fn send_check(
     until_quiet(Duration::from_millis(heartbeat), left).await?;
     send(sender, ty::CHECK, json!({ "build": build }))
 }
+
+/// Waits until the event of type `ty` about `build` whose id comes after `since`, an id taken
+/// before that event was sent, has its 2 or its -1, and gives the result its 2 carries. An event
+/// of the same type and build sent before `since` is not this one. Ids are `UUIDv7`, so they order
+/// by time; rowids do not, since a trimmed lane deletes rows and SQLite gives a later row a rowid
+/// freed below the highest one seen.
+///
+/// # Errors
+/// [`Error::Ended`] with the -1's reason when the event ends with a -1, [`Error::Result`] when
+/// its 2 carries a result that is not JSON, and [`Error::Spice`] when `_events` cannot be read.
+pub async fn ended(reads: &Connection, since: &str, ty: u16, build: &str) -> Result<Value, Error> {
+    loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let ended: Option<(i64, String)> = reads
+            .query_row(ENDED, rusqlite::params![since, ty, build], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        match ended {
+            Some((2, data)) => return serde_json::from_str(&data).map_err(|_| Error::Result(data)),
+            Some((_, reason)) => return Err(Error::Ended(reason)),
+            None => {}
+        }
+    }
+}
+
+/// The status and data of the 2 or -1 of an event of type `?2` about the build `?3` whose id
+/// comes after `?1`, a -1 first.
+const ENDED: &str = "SELECT s.status, s.data FROM _events e JOIN _events s ON s.source = e.id \
+    WHERE e.id > ?1 AND e.ty = ?2 AND e.status = 0 AND e.source IS NULL \
+    AND json_extract(e.data, '$.build') = ?3 AND s.status IN (2, -1) ORDER BY s.status LIMIT 1";
 
 /// Returns once two calls of `left`, at least two heartbeats apart, find nothing left to do.
 async fn until_quiet(
