@@ -1,9 +1,10 @@
 //! `kessel load <assets dir> --branch live|pts --valid <YYYY-MM-DD>`: loads the build in the
 //! assets directory into spice as the branch given, sends its check once the load lanes have
-//! nothing left to do, and once the check has its 2 sends the build's domain events (`eras`),
-//! then `ryll`, then `views`, each when the one before has its 2. It then prints the check's
-//! summary and, after it, one tab-separated line per table the views step wrote: `views`, the
-//! branch, the table, its rows, and the rows the step added, rewrote and removed.
+//! nothing left to do, and once the check has its 2 sends the build's domain events (`eras`,
+//! then `missions`), then `ryll`, then `views`, each when the one before has its 2. It then
+//! prints the check's summary and, after it, one tab-separated line per table the views step
+//! wrote: `views`, the branch, the table, its rows, and the rows the step added, rewrote and
+//! removed.
 //!
 //! The settings are one rannoch settings file: `./kessel.toml`, or the file `KESSEL_SETTINGS`
 //! names. Its `[kessel]` section names the byte store's root (`byte_store_root`), the spice
@@ -256,7 +257,11 @@ async fn load_and_check(
 
 /// The build's steps after the check and before the views, in the order they run: its domain
 /// events, then ryll.
-const STEPS: [(&str, u16); 2] = [("eras", ty::ERAS), ("ryll", ty::RYLL)];
+const STEPS: [(&str, u16); 3] = [
+    ("eras", ty::ERAS),
+    ("missions", ty::MISSIONS),
+    ("ryll", ty::RYLL),
+];
 
 /// Sends the build's event of type `ty`, `{"build"}`, and waits for its 2, giving the result it
 /// carries; fails, naming the step `name`, on a -1 about it.
@@ -302,7 +307,7 @@ async fn wait(
 }
 
 /// The tables the views step writes, in the order `kessel load` prints them.
-const VIEW_TABLES: [&str; 2] = ["eras", "era_mission"];
+const VIEW_TABLES: [&str; 3] = ["eras", "era_mission", "missions"];
 
 /// The counts each views line gives, in order.
 const VIEW_COUNTS: [&str; 4] = ["rows", "added", "rewritten", "removed"];

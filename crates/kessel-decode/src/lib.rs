@@ -24,7 +24,9 @@
 //! A domain decoder turns a unit's bytes into the domain's named facts, each a [`Fact`] about a
 //! thing (an object's FQN or a singleton row's row name) with its raw value, and says in its
 //! [`Decoded`] which fields it left undecoded and which things it could not decode: [`eras`] reads
-//! the era specs of the singleton qstErasPrototype.
+//! the era specs of the singleton qstErasPrototype; [`missions`] a quest object,
+//! [`mission_rewards`] the reward map of the singleton qstRewardsInfoPrototype, and
+//! [`mission_conversations`] the quests a conversation grants, ends, progresses or changes.
 
 mod acb;
 mod amx;
@@ -39,6 +41,7 @@ mod eras;
 mod facefx;
 mod gr2;
 mod jba;
+mod missions;
 mod mph;
 mod myp;
 mod object;
@@ -67,6 +70,7 @@ pub use eras::eras;
 pub use facefx::read_facefx;
 pub use gr2::read_gr2;
 pub use jba::read_jba;
+pub use missions::{mission_conversations, mission_rewards, missions};
 pub use mph::read_mph;
 pub use myp::{Archive, Entry};
 pub use object::{read_header, read_prot};

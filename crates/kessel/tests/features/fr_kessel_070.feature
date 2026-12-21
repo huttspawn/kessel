@@ -3,6 +3,7 @@
 # its version.txt: apesVersion=3127.1.0, codeChangelist=1079829, dbVersion=20261211021423;
 # tests/fixtures/26759779/, cut from the live 7.9 build 26759779 (~/swtor/builds/26759779/Assets) on 2026-12-19;
 # its version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121.
+# tests/fixtures/27318942-missions/ and tests/fixtures/27318942-two-missions/, cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) on 2026-12-21; their version.txt as tests/fixtures/27318942/'s.
 Feature: Kessel's decoding is one crate anyone can take alone, and each domain is decoded through it in the load's flows, as the team's proven decoder for it decodes it
 
   @criterion-01a28d2f-7f4f-71a4-96bc-e19d6e96ef17
@@ -33,3 +34,18 @@ Feature: Kessel's decoding is one crate anyone can take alone, and each domain i
     Given a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qstErasPrototype
     When kessel loads the fixture
     Then the load's record of the build counts, under era specs, the fields the eras processor does not decode: 4000004596f3d6f0, 40000045a3fe9d85 and 400003d349287981 on 23 specs, 400003d349287982 on 22 and 400000459584dda8 on 9
+
+  @criterion-01a28d84-d07e-7550-8301-821f028ca7d9
+  # crate: the kessel app
+  Scenario: Enemy Force's difficulty is named from the build's enum
+    Given a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.tython.class.jedi_knight.enemy_force and the build's client.gom, whose qstDifficulty enum lists qstDifficultyNoExp, qstDifficultyChainStep, qstDifficultyEasy, qstDifficultyNormal and five more, in that order
+    When kessel loads the fixture and publishes the live line's views file
+    Then the missions row keyed qst.location.tython.class.jedi_knight.enemy_force gives its difficulty as qstDifficultyNormal, the member at index 3, for the value 4 its bytes store
+
+  @criterion-01a28d84-d07e-7550-8301-82208bc021fe
+  # crate: the kessel app
+  Scenario: A reward mission's row leaves out what its bytes lack
+    Given a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.tython.class.jedi_knight.reward_weapon_of_the_jedi_light
+    When kessel loads the fixture and publishes the live line's views file
+    Then its missions row, named "Weapon of the Light Jedi", gives Command XP 600
+    And it gives its minimum level and its difficulty as absent, because its bytes carry neither

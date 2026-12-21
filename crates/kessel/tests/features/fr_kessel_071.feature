@@ -3,6 +3,7 @@
 # its version.txt: apesVersion=3127.1.0, codeChangelist=1079829, dbVersion=20261211021423;
 # tests/fixtures/26759779/, cut from the live 7.9 build 26759779 (~/swtor/builds/26759779/Assets) on 2026-12-19;
 # its version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121.
+# tests/fixtures/27318942-missions/ and tests/fixtures/27318942-two-missions/, cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) on 2026-12-21; their version.txt as tests/fixtures/27318942/'s.
 Feature: Each line's latest build is published as one views file, arranged from decoded facts
 
   @criterion-01a28d84-d07e-7550-8301-8222141ab5a8
@@ -12,6 +13,13 @@ Feature: Each line's latest build is published as one views file, arranged from 
     When kessel loads the fixture and publishes the live line's views file
     Then the live line's views file holds the tables eras and era_mission
     And eras has a column for each fact FR-KESSEL-072 gives an era spec, and era_mission one for each fact it gives a mission at an era position
+
+  @criterion-01a28d2f-7f50-77da-b315-a186b1b65e89
+  # crate: the kessel app
+  Scenario: Each mission's row is keyed by its FQN
+    Given a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.tython.class.jedi_knight.enemy_force and qst.location.tython.class.jedi_knight.attack_of_the_flesh_raiders
+    When kessel loads the fixture and publishes the live line's views file
+    Then missions holds exactly two rows, keyed qst.location.tython.class.jedi_knight.enemy_force and qst.location.tython.class.jedi_knight.attack_of_the_flesh_raiders
 
   @criterion-01a28d84-d07e-7550-8301-82231e7d5132
   # crate: the kessel app

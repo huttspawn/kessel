@@ -2,8 +2,8 @@
 //! build, archive and file rows, FR-KESSEL-029's units and kinds, FR-KESSEL-030's read events,
 //! delta and check event, FR-KESSEL-032's and FR-KESSEL-039's read step, FR-KESSEL-041's load
 //! lanes, FR-KESSEL-043's `kessel load`, FR-KESSEL-048's rev 6 kinds kept, and FR-KESSEL-070 to
-//! 072's eras: decoded in the load's flows, compared by ryll and published in the live line's
-//! views file.
+//! 072's eras and missions: decoded in the load's flows, compared by ryll and published in the
+//! live line's views file.
 //!
 //! The settings are the repository's kessel.toml, its flow folder named by its full path, loaded
 //! once for the process, so every scenario runs in the load lanes it names and rannoch reads the
@@ -61,6 +61,17 @@
 //!   buckets for 8.0 and 828 in 563 for 7.9. The eras scenarios load them as `kessel load` does,
 //!   running the build's steps after the check, `--valid` 2026-11-19 for 7.9 and 2026-12-15 for
 //!   8.0.
+//! - `27318942-missions/` and `27318942-two-missions/`, cut on 2026-12-21 from the same live 8.0
+//!   build: `swtor_main_zed_1.tor` and `swtor_main_gamedata_1.tor`, version.txt's and
+//!   stb.manifest's entries as they are; `swtor_en-us_global_1.tor`, the en-us `qst.stb` as it is,
+//!   and for `27318942-missions/` also `itm.stb` and `gui/quest.stb`; and
+//!   `swtor_main_global_1.tor`, built as `27318942/`'s, one new bucket per bucket holding the
+//!   objects the mission scenarios name, the objects unchanged and each followed by the next
+//!   one's size. `27318942-two-missions/` holds the two missions Enemy Force and Attack of the
+//!   Flesh Raiders. `27318942-missions/` holds 554 bucket objects: the missions and the condition
+//!   the mission scenarios name, the items, classes and conditions their reward sets name,
+//!   qstRewardsInfoPrototype and qstErasPrototype; and, as they are, the four conversations'
+//!   .node files and client.gom. Both load as `27318942/` does.
 //!
 //! Neither install holds a zlib entry, so the zlib scenario writes one. The live install's one
 //! scan that reads text as a name (a '.' at byte 70,663 of bucket 755) lies in a zstd payload,
@@ -581,6 +592,7 @@ impl Spice {
             ("read", ty::READ),
             ("check", ty::CHECK),
             ("eras", ty::ERAS),
+            ("missions", ty::MISSIONS),
             ("ryll", ty::RYLL),
             ("views", ty::VIEWS),
         ];
@@ -774,7 +786,7 @@ async fn run_steps(
 ) -> Value {
     kessel::ended(reads, since, ty::CHECK, build).await.unwrap();
     let mut written = Value::Null;
-    for ty in [ty::ERAS, ty::RYLL, ty::VIEWS] {
+    for ty in [ty::ERAS, ty::MISSIONS, ty::RYLL, ty::VIEWS] {
         written = send_step(sender, reads, ty, build).await;
     }
     written
@@ -3044,7 +3056,7 @@ fn prints_the_summary(world: &mut World) {
         .iter()
         .map(|l| l.split('\t').nth(2).unwrap())
         .collect();
-    assert_eq!(views, ["eras", "era_mission"]);
+    assert_eq!(views, ["eras", "era_mission", "missions"]);
     for line in &lines[..summary] {
         let cells: Vec<&str> = line.split('\t').collect();
         let is_row = checks.iter().any(|r| {
@@ -3500,7 +3512,7 @@ fn undecoded_fields_counted(world: &mut World) {
         world,
         &format!(
             "SELECT subject, expected, found, missing FROM spice_check WHERE build = '{}' \
-             AND \"check\" = 'undecoded_field' ORDER BY subject",
+             AND \"check\" = 'undecoded_field' AND subject LIKE 'era specs %' ORDER BY subject",
             LIVE_80.2
         ),
     );
@@ -3540,7 +3552,9 @@ fn the_eras_tables(world: &mut World) {
         &conn,
         "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
     );
-    assert_eq!(tables, [[json!("era_mission")], [json!("eras")]]);
+    for table in ["eras", "era_mission"] {
+        assert!(tables.contains(&vec![json!(table)]), "{tables:?}");
+    }
 }
 
 /// The columns of the live line's views file's `table`, in order.
@@ -3790,8 +3804,8 @@ fn the_rest_unchanged(world: &mut World) {
     // The views step rewrote exactly those rows and added the new ones.
     let written = world.written.last().unwrap();
     assert_eq!(
-        written,
-        &json!({
+        json!({ "eras": written["eras"], "era_mission": written["era_mission"] }),
+        json!({
             "eras": { "rows": 23, "added": 1, "rewritten": 2, "removed": 0 },
             "era_mission": { "rows": 795, "added": 6, "rewritten": 6, "removed": 0 },
         })
@@ -3971,6 +3985,836 @@ fn no_era_state(world: &mut World) {
     let mut expected = ERAS_COLUMNS.to_vec();
     expected.sort_unstable();
     assert_eq!(named, expected);
+}
+
+// FR-KESSEL-070, 071 and 072: the missions, decoded in the load's flows and published in the live
+// line's views file.
+
+/// The missions fixtures, cut from the live 8.0 build 27318942: one holding the objects the
+/// mission scenarios name with what they name, and one holding two missions alone.
+const MISSIONS_80: Kept = ("27318942-missions", LIVE_80.1, LIVE_80.2);
+const TWO_MISSIONS_80: Kept = ("27318942-two-missions", LIVE_80.1, LIVE_80.2);
+
+/// The missions the scenarios name.
+const ENEMY_FORCE: &str = "qst.location.tython.class.jedi_knight.enemy_force";
+const FLESH_RAIDERS: &str = "qst.location.tython.class.jedi_knight.attack_of_the_flesh_raiders";
+const LIGHT_WEAPON: &str = "qst.location.tython.class.jedi_knight.reward_weapon_of_the_jedi_light";
+const CHAPTER_II: &str = "qst.exp.seasons.01.ep_02";
+const DARK_TEMPTATIONS: &str = "qst.location.tython.class.jedi_knight.5_dark_temptations";
+const KNIGHT_CNV: &str = "cnv.location.tython.class.jedi_knight_new";
+
+/// The missions table's columns, in order, and those that hold JSON text.
+const MISSIONS_COLUMNS: [&str; 16] = [
+    "mission",
+    "name",
+    "kind",
+    "faction",
+    "planet",
+    "icon",
+    "min_level",
+    "difficulty",
+    "command_xp",
+    "branches",
+    "requirements",
+    "bonus_missions",
+    "conversations",
+    "era_positions",
+    "rewards",
+    "changed_in",
+];
+const MISSIONS_JSON: [&str; 6] = [
+    "branches",
+    "requirements",
+    "bonus_missions",
+    "conversations",
+    "era_positions",
+    "rewards",
+];
+
+/// Every row of the live line's `missions`, by key, each column by name, its JSON text parsed.
+fn missions_rows(world: &World) -> Vec<Map<String, Value>> {
+    let conn = Connection::open(live_views(world)).unwrap();
+    rows_in(&conn, "SELECT * FROM missions ORDER BY mission")
+        .into_iter()
+        .map(|row| {
+            MISSIONS_COLUMNS
+                .iter()
+                .zip(row)
+                .map(|(c, v)| {
+                    let v = if MISSIONS_JSON.contains(c) {
+                        serde_json::from_str(v.as_str().unwrap()).unwrap()
+                    } else {
+                        v
+                    };
+                    ((*c).to_owned(), v)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The live line's `missions` row of `mission`.
+fn mission_row(world: &World, mission: &str) -> Map<String, Value> {
+    missions_rows(world)
+        .into_iter()
+        .find(|r| r["mission"] == json!(mission))
+        .unwrap_or_else(|| panic!("no missions row {mission}"))
+}
+
+/// The facts kessel-decode gives the unit of the build's object `fqn`, read from the byte store.
+fn decoded_mission(world: &World, fqn: &str) -> kessel_decode::Decoded {
+    let content = rows(
+        world,
+        &format!("SELECT content FROM spice_object WHERE fqn = '{fqn}'"),
+    );
+    let bytes = store(world).get(content[0][0].as_str().unwrap()).unwrap();
+    kessel_decode::missions(&bytes).unwrap()
+}
+
+/// A requirement expression's tokens as the scenarios word them.
+fn worded(requirements: &Value) -> Vec<String> {
+    let state = |n: &Value| match n.as_i64().unwrap() {
+        1 => "active".to_owned(),
+        2 => "complete".to_owned(),
+        4 => "eligible".to_owned(),
+        5 => "not started".to_owned(),
+        n => format!("state {n}"),
+    };
+    let mission = |m: &Value, state: String| match m {
+        Value::String(fqn) => format!("{fqn} {state}"),
+        other => format!(
+            "mission {} {state}, marked not in the build",
+            other["not_in_build"].as_str().unwrap()
+        ),
+    };
+    requirements["expression"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| match t {
+            Value::String(op) => op.clone(),
+            t if t.get("variable").is_some() => {
+                let slot = &t["variable"]["slot"];
+                let of = mission(&t["variable"]["mission"], String::new());
+                format!("the variable at slot {slot} of {}", of.trim_end())
+            }
+            t => mission(&t["mission"], state(&t["state"])),
+        })
+        .collect()
+}
+
+/// The tasks of branch `branch`, step `step` of the `branches` value `branches`.
+fn tasks(branches: &Value, branch: usize, step: usize) -> Vec<Value> {
+    branches[branch]["steps"][step]["tasks"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// A task's hooks, as (id, name).
+fn hooks(task: &Value) -> Vec<(i64, String)> {
+    task["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            (
+                h["id"].as_i64().unwrap(),
+                h["name"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The sets of branch 0 of `mission`'s rewards, as (set key, rows).
+fn reward_sets(world: &World, mission: &str) -> Vec<(i64, Vec<Value>)> {
+    let row = mission_row(world, mission);
+    let branches = row["rewards"].as_array().unwrap();
+    assert_eq!(branches[0]["branch"], json!(0), "{mission}");
+    branches[0]["sets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["set"].as_i64().unwrap(),
+                s["rows"].as_array().unwrap().clone(),
+            )
+        })
+        .collect()
+}
+
+/// The rows of `rows` granting `item`.
+fn granting<'r>(rows: &'r [Value], item: &str) -> Vec<&'r Value> {
+    rows.iter().filter(|r| r["item"] == json!(item)).collect()
+}
+
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.tython.class.jedi_knight.enemy_force and the build's client.gom, whose qstDifficulty enum lists qstDifficultyNoExp, qstDifficultyChainStep, qstDifficultyEasy, qstDifficultyNormal and five more, in that order"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.tython.class.jedi_knight.reward_weapon_of_the_jedi_light"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.tython.class.jedi_knight.enemy_force and qst.location.tython.class.jedi_knight.reward_weapon_of_the_jedi_light"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.tython.class.jedi_knight.enemy_force, qst.location.tython.world.hero_worship_no_reward and every mission their requirements name"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.tython.world.combat_leadership_mark_iv and qst.alliance.utility.optional_mission_hidden"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.exp.02.yavin_4.world.pushback and cnd.exp.02.yavin.daily_access"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.hoth.class.sith_warrior.debriefing and qst.location.open_world.imperial.act_2.sith_warrior.ambush; build 27318942 holds no object with GUID E00066C42602ED8C"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.exp.seasons.01.ep_02, qst.location.tython.class.jedi_knight.5_dark_temptations, qst.location.tython.class.jedi_knight.enemy_force, qstRewardsInfoPrototype and the items their reward sets name"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.tython.class.jedi_knight.enemy_force and qst.exp.seasons.01.ep_02"
+)]
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.tython.class.jedi_knight.enemy_force, the conversations cnv.location.tython.class.jedi_knight_new.ranna_taoven, master_orgus_din, master_bela_kiwiiks and flesh_raider_leader, qst.location.tython.bonus.solo.guardsoftheleader and qstErasPrototype"
+)]
+fn the_missions_fixture(world: &mut World) {
+    kept_fixture(world, MISSIONS_80);
+}
+
+#[given(
+    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.tython.class.jedi_knight.enemy_force and qst.location.tython.class.jedi_knight.attack_of_the_flesh_raiders"
+)]
+fn the_two_missions_fixture(world: &mut World) {
+    kept_fixture(world, TWO_MISSIONS_80);
+}
+
+#[then(
+    "the missions row keyed qst.location.tython.class.jedi_knight.enemy_force gives its difficulty as qstDifficultyNormal, the member at index 3, for the value 4 its bytes store"
+)]
+fn difficulty_from_the_enum(world: &mut World) {
+    assert_eq!(
+        mission_row(world, ENEMY_FORCE)["difficulty"],
+        json!("qstDifficultyNormal")
+    );
+    let stored = decoded_mission(world, ENEMY_FORCE)
+        .facts
+        .into_iter()
+        .find(|f| f.name == "difficulty")
+        .unwrap();
+    assert_eq!(stored.value, json!(4));
+    // The build's client.gom: qstDifficulty's members in order, the fourth (index 3) Normal.
+    let members = rows(
+        world,
+        "SELECT m.\"index\", m.name FROM spice_gom_type t JOIN spice_gom_member m \
+         ON m.gom = t.gom AND m.enum_id = t.enum_type \
+         WHERE t.id = 4611686021395495666 ORDER BY m.\"index\"",
+    );
+    let names: Vec<&str> = members.iter().map(|m| m[1].as_str().unwrap()).collect();
+    assert_eq!(
+        names[..4],
+        [
+            "qstDifficultyNoExp",
+            "qstDifficultyChainStep",
+            "qstDifficultyEasy",
+            "qstDifficultyNormal"
+        ]
+    );
+    assert_eq!(members[3][0], json!(3));
+}
+
+#[then("its missions row, named \"Weapon of the Light Jedi\", gives Command XP 600")]
+fn light_weapon_xp(world: &mut World) {
+    let row = mission_row(world, LIGHT_WEAPON);
+    assert_eq!(row["name"], json!("Weapon of the Light Jedi"));
+    assert_eq!(row["command_xp"], json!(600));
+    LIGHT_WEAPON.clone_into(&mut world.object);
+}
+
+#[then("it gives its minimum level and its difficulty as absent, because its bytes carry neither")]
+fn light_weapon_absent(world: &mut World) {
+    let row = mission_row(world, &world.object);
+    assert_eq!(row["min_level"], Value::Null);
+    assert_eq!(row["difficulty"], Value::Null);
+    let names: Vec<String> = decoded_mission(world, &world.object)
+        .facts
+        .into_iter()
+        .map(|f| f.name)
+        .collect();
+    assert!(
+        !names.iter().any(|n| n == "min_level" || n == "difficulty"),
+        "{names:?}"
+    );
+    assert!(names.iter().any(|n| n == "command_xp"), "{names:?}");
+}
+
+#[then(
+    "missions holds exactly two rows, keyed qst.location.tython.class.jedi_knight.enemy_force and qst.location.tython.class.jedi_knight.attack_of_the_flesh_raiders"
+)]
+fn exactly_two_missions(world: &mut World) {
+    let keys: Vec<Value> = missions_rows(world)
+        .into_iter()
+        .map(|r| r["mission"].clone())
+        .collect();
+    assert_eq!(keys, [json!(FLESH_RAIDERS), json!(ENEMY_FORCE)]);
+}
+
+#[then(
+    "missions holds one row keyed qst.location.tython.class.jedi_knight.enemy_force, named \"Enemy Force\""
+)]
+fn one_enemy_force(world: &mut World) {
+    let rows: Vec<_> = missions_rows(world)
+        .into_iter()
+        .filter(|r| r["mission"] == json!(ENEMY_FORCE))
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], json!("Enemy Force"));
+    ENEMY_FORCE.clone_into(&mut world.object);
+}
+
+#[then("its kind is class, its faction republic and its planet tython")]
+fn kind_faction_planet(world: &mut World) {
+    let row = mission_row(world, &world.object);
+    assert_eq!(
+        [&row["kind"], &row["faction"], &row["planet"]],
+        [&json!("class"), &json!("republic"), &json!("tython")]
+    );
+}
+
+#[then("its icon is cdx.location.tython.flesh_raider_territory")]
+fn icon(world: &mut World) {
+    assert_eq!(
+        mission_row(world, &world.object)["icon"],
+        json!("cdx.location.tython.flesh_raider_territory")
+    );
+}
+
+#[then("its minimum level is 1, its difficulty qstDifficultyNormal and its Command XP 600")]
+fn level_difficulty_xp(world: &mut World) {
+    let row = mission_row(world, &world.object);
+    assert_eq!(row["min_level"], json!(1));
+    assert_eq!(row["difficulty"], json!("qstDifficultyNormal"));
+    assert_eq!(row["command_xp"], json!(600));
+}
+
+#[then(
+    "the row keyed qst.location.tython.class.jedi_knight.reward_weapon_of_the_jedi_light, named \"Weapon of the Light Jedi\", gives Command XP 600 and no minimum level or difficulty, because its bytes carry neither"
+)]
+fn light_weapon_row(world: &mut World) {
+    light_weapon_xp(world);
+    light_weapon_absent(world);
+}
+
+#[then("enemy_force's row gives one branch, 0, with eight steps, 0 to 7, holding eleven tasks")]
+fn enemy_force_branches(world: &mut World) {
+    let row = mission_row(world, ENEMY_FORCE);
+    let branches = row["branches"].as_array().unwrap();
+    assert_eq!(branches.len(), 1);
+    assert_eq!(branches[0]["branch"], json!(0));
+    let steps = branches[0]["steps"].as_array().unwrap();
+    let numbers: Vec<&Value> = steps.iter().map(|s| &s["step"]).collect();
+    assert_eq!(
+        numbers,
+        (0..8)
+            .map(|n| json!(n))
+            .collect::<Vec<_>>()
+            .iter()
+            .collect::<Vec<_>>()
+    );
+    let count: usize = steps
+        .iter()
+        .map(|s| s["tasks"].as_array().unwrap().len())
+        .sum();
+    assert_eq!(count, 11);
+    ENEMY_FORCE.clone_into(&mut world.object);
+}
+
+#[then("step 0 task 0 has hook ON START, 8572565631771144812")]
+fn on_start(world: &mut World) {
+    let row = mission_row(world, ENEMY_FORCE);
+    let task = &tasks(&row["branches"], 0, 0)[0];
+    assert_eq!(task["task"], json!(0));
+    assert_eq!(
+        hooks(task),
+        [(8_572_565_631_771_144_812, "ON START".to_owned())]
+    );
+}
+
+#[then(
+    "step 1 task 0 is \"Explore the Ancient Shrine\", hook ON HYDRA, 2307017694886490012, named hook_locate_the_ancient_shrine, map note mpn.location.tython.class.jedi_knight.enemy_force.ancient_shrine"
+)]
+fn ancient_shrine(world: &mut World) {
+    let row = mission_row(world, ENEMY_FORCE);
+    let task = &tasks(&row["branches"], 0, 1)[0];
+    assert_eq!(task["text"], json!("Explore the Ancient Shrine"));
+    let hooks = hooks(task);
+    assert_eq!(hooks[0], (2_307_017_694_886_490_012, "ON HYDRA".to_owned()));
+    assert_eq!(hooks[1].1, "hook_locate_the_ancient_shrine");
+    assert_eq!(
+        task["map_notes"],
+        json!(["mpn.location.tython.class.jedi_knight.enemy_force.ancient_shrine"])
+    );
+}
+
+#[then(
+    "step 3 holds task 0 \"Defeat Flesh Raider Ravagers\" and task 1 \"Defeat the Flesh Raider Ravager Chieftain\", each hook ON DEATH, -1148214344282693742, each map note a:enc.location.tython.class.jedi_knight.enemy_force.flesh_raider_leader"
+)]
+fn step_3(world: &mut World) {
+    let row = mission_row(world, ENEMY_FORCE);
+    let tasks = tasks(&row["branches"], 0, 3);
+    let texts: Vec<&Value> = tasks.iter().map(|t| &t["text"]).collect();
+    assert_eq!(
+        texts,
+        [
+            &json!("Defeat Flesh Raider Ravagers"),
+            &json!("Defeat the Flesh Raider Ravager Chieftain")
+        ]
+    );
+    for (n, task) in tasks.iter().enumerate() {
+        assert_eq!(task["task"], json!(n));
+        assert_eq!(
+            hooks(task)[0],
+            (-1_148_214_344_282_693_742, "ON DEATH".to_owned())
+        );
+        assert_eq!(
+            task["map_notes"],
+            json!(["a:enc.location.tython.class.jedi_knight.enemy_force.flesh_raider_leader"])
+        );
+    }
+}
+
+#[then(
+    "step 5 holds tasks 0, 1 and 2, \"Plant a Device in Sector 01\", \"Plant a Device in Sector 02\" and \"Plant a Device in Sector 03\", each hook ON USE, 4359341453620240275, with map notes mpn.location.tython.class.jedi_knight.enemy_force.sector_01, sector_02 and sector_03"
+)]
+fn step_5(world: &mut World) {
+    let row = mission_row(world, ENEMY_FORCE);
+    let tasks = tasks(&row["branches"], 0, 5);
+    assert_eq!(tasks.len(), 3);
+    for (n, task) in tasks.iter().enumerate() {
+        assert_eq!(task["task"], json!(n));
+        assert_eq!(
+            task["text"],
+            json!(format!("Plant a Device in Sector 0{}", n + 1))
+        );
+        assert_eq!(
+            hooks(task)[0],
+            (4_359_341_453_620_240_275, "ON USE".to_owned())
+        );
+        assert_eq!(
+            task["map_notes"],
+            json!([format!(
+                "mpn.location.tython.class.jedi_knight.enemy_force.sector_0{}",
+                n + 1
+            )])
+        );
+    }
+}
+
+#[then(
+    "step 7 task 0 is \"Return to Master Orgus\", hook ON END, -3973526218951927179, map note spn.location.tython.class.jedi_knight.multi_new.master_orgus_din_matriarchs_building;npc.location.tython.class.jedi_knight.multi_new.master_orgus_din;439168995950592"
+)]
+fn step_7(world: &mut World) {
+    let row = mission_row(world, ENEMY_FORCE);
+    let task = &tasks(&row["branches"], 0, 7)[0];
+    assert_eq!(task["text"], json!("Return to Master Orgus"));
+    assert_eq!(
+        hooks(task)[0],
+        (-3_973_526_218_951_927_179, "ON END".to_owned())
+    );
+    assert_eq!(
+        task["map_notes"],
+        json!([
+            "spn.location.tython.class.jedi_knight.multi_new.master_orgus_din_matriarchs_building;npc.location.tython.class.jedi_knight.multi_new.master_orgus_din;439168995950592"
+        ])
+    );
+}
+
+#[then(
+    "each of enemy_force's eleven tasks counts 1, while attack_of_the_flesh_raiders branch 0 step 3 task 0, \"Defeat Flesh Raiders\", hook ON DEATH, counts 10"
+)]
+fn task_counts(world: &mut World) {
+    let row = mission_row(world, ENEMY_FORCE);
+    let counts: Vec<Value> = row["branches"][0]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| {
+            s["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["count"].clone())
+        })
+        .collect();
+    assert_eq!(counts, vec![json!(1); 11]);
+    let row = mission_row(world, FLESH_RAIDERS);
+    let task = &tasks(&row["branches"], 0, 3)[0];
+    assert_eq!(task["text"], json!("Defeat Flesh Raiders"));
+    assert_eq!(hooks(task)[0].1, "ON DEATH");
+    assert_eq!(task["count"], json!(10));
+}
+
+#[then(
+    "enemy_force's requirements are qst.location.tython.class.jedi_knight.high_tech_savages complete"
+)]
+fn enemy_force_requirements(world: &mut World) {
+    let row = mission_row(world, ENEMY_FORCE);
+    assert_eq!(
+        worded(&row["requirements"]),
+        ["qst.location.tython.class.jedi_knight.high_tech_savages complete"]
+    );
+}
+
+#[then(
+    "the requirements of hero_worship_no_reward, named \"Hero Worship\", are, in postfix order: qst.location.tython.class.jedi_knight.high_tech_savages complete, qst.location.tython.class.jedi_wizard.pilgrims complete, OR, qst.location.tython.world.hero_worship_credits active, NOT, AND, qst.location.tython.world.hero_worship_credits complete, NOT, AND, qst.location.tython.world.hero_worship_gadget active, NOT, AND, qst.location.tython.world.hero_worship_gadget complete, NOT, AND"
+)]
+fn hero_worship(world: &mut World) {
+    let row = mission_row(world, "qst.location.tython.world.hero_worship_no_reward");
+    assert_eq!(row["name"], json!("Hero Worship"));
+    let world_ = "qst.location.tython.world";
+    assert_eq!(
+        worded(&row["requirements"]),
+        [
+            "qst.location.tython.class.jedi_knight.high_tech_savages complete".to_owned(),
+            "qst.location.tython.class.jedi_wizard.pilgrims complete".to_owned(),
+            "OR".to_owned(),
+            format!("{world_}.hero_worship_credits active"),
+            "NOT".to_owned(),
+            "AND".to_owned(),
+            format!("{world_}.hero_worship_credits complete"),
+            "NOT".to_owned(),
+            "AND".to_owned(),
+            format!("{world_}.hero_worship_gadget active"),
+            "NOT".to_owned(),
+            "AND".to_owned(),
+            format!("{world_}.hero_worship_gadget complete"),
+            "NOT".to_owned(),
+            "AND".to_owned(),
+        ]
+    );
+}
+
+#[then(
+    "the requirements of qst.location.tython.world.combat_leadership_mark_iv include the variable at slot 258 of qst.alliance.utility.optional_mission_hidden"
+)]
+fn variable_at_258(world: &mut World) {
+    let row = mission_row(world, "qst.location.tython.world.combat_leadership_mark_iv");
+    let worded = worded(&row["requirements"]);
+    assert!(
+        worded.contains(
+            &"the variable at slot 258 of qst.alliance.utility.optional_mission_hidden".to_owned()
+        ),
+        "{worded:?}"
+    );
+}
+
+#[then(
+    "the row keyed qst.exp.02.yavin_4.world.pushback, named \"[DAILY] Pushback\", requires the condition cnd.exp.02.yavin.daily_access"
+)]
+fn pushback_condition(world: &mut World) {
+    let row = mission_row(world, "qst.exp.02.yavin_4.world.pushback");
+    assert_eq!(row["name"], json!("[DAILY] Pushback"));
+    assert_eq!(
+        row["requirements"]["conditions"],
+        json!(["cnd.exp.02.yavin.daily_access"])
+    );
+    "qst.exp.02.yavin_4.world.pushback".clone_into(&mut world.object);
+}
+
+#[then("its requirement expression holds no token")]
+fn no_token(world: &mut World) {
+    let row = mission_row(world, &world.object);
+    assert_eq!(row["requirements"]["expression"], json!([]));
+}
+
+#[then(
+    "the requirements of qst.location.hoth.class.sith_warrior.debriefing, named \"Debriefing\", are, in postfix order: qst.location.open_world.imperial.act_2.sith_warrior.ambush complete; mission E00066C42602ED8C eligible, marked not in the build; OR"
+)]
+fn debriefing(world: &mut World) {
+    let row = mission_row(world, "qst.location.hoth.class.sith_warrior.debriefing");
+    assert_eq!(row["name"], json!("Debriefing"));
+    assert_eq!(
+        worded(&row["requirements"]),
+        [
+            "qst.location.open_world.imperial.act_2.sith_warrior.ambush complete",
+            "mission E00066C42602ED8C eligible, marked not in the build",
+            "OR"
+        ]
+    );
+    let held = rows(
+        world,
+        &format!(
+            "SELECT count(*) FROM spice_object WHERE guid = {}",
+            0xE000_66C4_2602_ED8C_u64.cast_signed()
+        ),
+    );
+    assert_eq!(held[0][0], json!(0));
+}
+
+#[then(
+    "the row of qst.exp.seasons.01.ep_02, \"Chapter II: A Dream of Empire\", gives under branch 0 three sets, in order: -6212713595197186655, -7991442553354166147 and -2813293205257253871"
+)]
+fn chapter_ii_sets(world: &mut World) {
+    let row = mission_row(world, CHAPTER_II);
+    assert_eq!(row["name"], json!("Chapter II: A Dream of Empire"));
+    assert_eq!(row["rewards"].as_array().unwrap().len(), 1);
+    let sets: Vec<i64> = reward_sets(world, CHAPTER_II)
+        .into_iter()
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(
+        sets,
+        [
+            -6_212_713_595_197_186_655,
+            -7_991_442_553_354_166_147,
+            -2_813_293_205_257_253_871
+        ]
+    );
+}
+
+#[then(
+    "the first set holds 17 rows, 2 always granted and 15 chosen, among them itm.gen.quest.caster_dps_will.ilvl_0092.premium.offhand_force_focus, \"Outlander Force-Lord's Focus MK-6\", chosen, quantity 1, levels 1 to 85, for class.pc.sith_sorcerer and class.pc.jedi_wizard"
+)]
+fn chapter_ii_first_set(world: &mut World) {
+    let rows = &reward_sets(world, CHAPTER_II)[0].1;
+    assert_eq!(rows.len(), 17);
+    let always = rows.iter().filter(|r| r["always"] == json!(true)).count();
+    assert_eq!((always, rows.len() - always), (2, 15));
+    let focus = granting(
+        rows,
+        "itm.gen.quest.caster_dps_will.ilvl_0092.premium.offhand_force_focus",
+    );
+    assert_eq!(focus.len(), 1);
+    let focus = focus[0];
+    assert_eq!(focus["name"], json!("Outlander Force-Lord's Focus MK-6"));
+    assert_eq!(focus["always"], json!(false));
+    assert_eq!(
+        [&focus["quantity"], &focus["level_min"], &focus["level_max"]],
+        [&json!(1), &json!(1), &json!(85)]
+    );
+    assert_eq!(
+        focus["classes"],
+        json!(["class.pc.sith_sorcerer", "class.pc.jedi_wizard"])
+    );
+}
+
+#[then(
+    "the second holds itm.loot.token.motf.currency1, \"Force Imbued Fragment\", always granted, levels 1 to 85, under the condition cnd.metrics.is_level_85_plus: quantity 5 at difficulty 1, 10 at difficulty 2 and 25 at difficulty 3"
+)]
+fn chapter_ii_second_set(world: &mut World) {
+    let rows = &reward_sets(world, CHAPTER_II)[1].1;
+    let fragments = granting(rows, "itm.loot.token.motf.currency1");
+    let by_difficulty: Vec<(Value, Value)> = fragments
+        .iter()
+        .map(|r| {
+            assert_eq!(r["name"], json!("Force Imbued Fragment"));
+            assert_eq!(r["always"], json!(true));
+            assert_eq!([&r["level_min"], &r["level_max"]], [&json!(1), &json!(85)]);
+            assert_eq!(r["condition"], json!("cnd.metrics.is_level_85_plus"));
+            (r["difficulty"].clone(), r["quantity"].clone())
+        })
+        .collect();
+    assert_eq!(
+        by_difficulty,
+        [
+            (json!(1), json!(5)),
+            (json!(2), json!(10)),
+            (json!(3), json!(25))
+        ]
+    );
+}
+
+#[then(
+    "the third holds itm.loot.token.war_commendation, \"Tech Fragments\", always granted, under the condition cnd.metrics.is_level_75_plus: quantity 30 at difficulty 1, 60 at 2 and 100 at 3"
+)]
+fn chapter_ii_third_set(world: &mut World) {
+    let rows = &reward_sets(world, CHAPTER_II)[2].1;
+    let fragments = granting(rows, "itm.loot.token.war_commendation");
+    let by_difficulty: Vec<(Value, Value)> = fragments
+        .iter()
+        .map(|r| {
+            assert_eq!(r["name"], json!("Tech Fragments"));
+            assert_eq!(r["always"], json!(true));
+            assert_eq!(r["condition"], json!("cnd.metrics.is_level_75_plus"));
+            (r["difficulty"].clone(), r["quantity"].clone())
+        })
+        .collect();
+    assert_eq!(
+        by_difficulty,
+        [
+            (json!(1), json!(30)),
+            (json!(2), json!(60)),
+            (json!(3), json!(100))
+        ]
+    );
+}
+
+#[then(
+    "the row of qst.location.tython.class.jedi_knight.5_dark_temptations gives under branch 0 one set, 3895237419641855399, of 58 rows, 3 of them chosen: itm.companion.skin.t7.skin.custom_01, custom_02 and custom_03, \"T7 Customization 1\" to \"T7 Customization 3\", each quantity 1, levels 1 to 85, every class"
+)]
+fn dark_temptations_rewards(world: &mut World) {
+    let sets = reward_sets(world, DARK_TEMPTATIONS);
+    assert_eq!(sets.len(), 1);
+    let (set, rows) = &sets[0];
+    assert_eq!(*set, 3_895_237_419_641_855_399);
+    assert_eq!(rows.len(), 58);
+    let chosen: Vec<&Value> = rows
+        .iter()
+        .filter(|r| r["always"] == json!(false))
+        .collect();
+    assert_eq!(chosen.len(), 3);
+    for (n, row) in chosen.iter().enumerate() {
+        assert_eq!(
+            row["item"],
+            json!(format!("itm.companion.skin.t7.skin.custom_0{}", n + 1))
+        );
+        assert_eq!(row["name"], json!(format!("T7 Customization {}", n + 1)));
+        assert_eq!(
+            [&row["quantity"], &row["level_min"], &row["level_max"]],
+            [&json!(1), &json!(1), &json!(85)]
+        );
+        assert_eq!(row["classes"], json!([]));
+    }
+}
+
+#[then(
+    "the row of qst.location.tython.class.jedi_knight.enemy_force gives under branch 0 one set, 326712300848811124, of 415 rows, all always granted, among them itm.loot.lockbox.credits_medium_018, \"Simple Medium Credit Box\", quantity 1, levels 1 to 85"
+)]
+fn enemy_force_rewards(world: &mut World) {
+    let sets = reward_sets(world, ENEMY_FORCE);
+    assert_eq!(sets.len(), 1);
+    let (set, rows) = &sets[0];
+    assert_eq!(*set, 326_712_300_848_811_124);
+    assert_eq!(rows.len(), 415);
+    assert!(rows.iter().all(|r| r["always"] == json!(true)));
+    let boxes = granting(rows, "itm.loot.lockbox.credits_medium_018");
+    assert_eq!(boxes.len(), 1);
+    assert_eq!(boxes[0]["name"], json!("Simple Medium Credit Box"));
+    assert_eq!(
+        [
+            &boxes[0]["quantity"],
+            &boxes[0]["level_min"],
+            &boxes[0]["level_max"]
+        ],
+        [&json!(1), &json!(1), &json!(85)]
+    );
+}
+
+#[then("no row of the three missions combines its sets")]
+fn sets_not_combined(world: &mut World) {
+    // Each set the reward map lists is given apart, holding exactly its own rows: Chapter II's
+    // three sets hold 17, 3 and 3 rows, as qstRewardsSetMap holds them.
+    let sizes: Vec<usize> = reward_sets(world, CHAPTER_II)
+        .iter()
+        .map(|s| s.1.len())
+        .collect();
+    assert_eq!(sizes, [17, 3, 3]);
+    for mission in [CHAPTER_II, DARK_TEMPTATIONS, ENEMY_FORCE] {
+        let row = mission_row(world, mission);
+        for branch in row["rewards"].as_array().unwrap() {
+            let keys: Vec<&Value> = branch["sets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| &s["set"])
+                .collect();
+            let mut distinct = keys.clone();
+            distinct.dedup();
+            assert_eq!(keys, distinct, "{mission}");
+        }
+    }
+}
+
+#[then("enemy_force's planet is tython")]
+fn enemy_force_planet(world: &mut World) {
+    assert_eq!(mission_row(world, ENEMY_FORCE)["planet"], json!("tython"));
+}
+
+#[then(
+    "the row keyed qst.exp.seasons.01.ep_02, named \"Chapter II: A Dream of Empire\", gives no planet"
+)]
+fn chapter_ii_no_planet(world: &mut World) {
+    let row = mission_row(world, CHAPTER_II);
+    assert_eq!(row["name"], json!("Chapter II: A Dream of Empire"));
+    assert_eq!(row["planet"], Value::Null);
+}
+
+#[then(
+    "enemy_force is granted by cnv.location.tython.class.jedi_knight_new.ranna_taoven and ended by cnv.location.tython.class.jedi_knight_new.master_orgus_din"
+)]
+fn granted_and_ended(world: &mut World) {
+    let row = mission_row(world, ENEMY_FORCE);
+    assert_eq!(
+        row["conversations"]["grants"],
+        json!([format!("{KNIGHT_CNV}.ranna_taoven")])
+    );
+    assert_eq!(
+        row["conversations"]["ends"],
+        json!([format!("{KNIGHT_CNV}.master_orgus_din")])
+    );
+    ENEMY_FORCE.clone_into(&mut world.object);
+}
+
+#[then(
+    "it is progressed by cnv.location.tython.class.jedi_knight_new.master_orgus_din, cnv.location.tython.class.jedi_knight_new.master_bela_kiwiiks and cnv.location.tython.class.jedi_knight_new.flesh_raider_leader"
+)]
+fn progressed(world: &mut World) {
+    let row = mission_row(world, &world.object);
+    let mut by: Vec<String> = [
+        "master_orgus_din",
+        "master_bela_kiwiiks",
+        "flesh_raider_leader",
+    ]
+    .iter()
+    .map(|c| format!("{KNIGHT_CNV}.{c}"))
+    .collect();
+    by.sort();
+    assert_eq!(row["conversations"]["progresses"], json!(by));
+}
+
+#[then("its state is changed by all four conversations")]
+fn changed_by_four(world: &mut World) {
+    let row = mission_row(world, &world.object);
+    let mut by: Vec<String> = [
+        "ranna_taoven",
+        "master_orgus_din",
+        "master_bela_kiwiiks",
+        "flesh_raider_leader",
+    ]
+    .iter()
+    .map(|c| format!("{KNIGHT_CNV}.{c}"))
+    .collect();
+    by.sort();
+    assert_eq!(row["conversations"]["changes"], json!(by));
+}
+
+#[then(
+    "its bonus mission is qst.location.tython.bonus.solo.guardsoftheleader, \"Guards of the Leader\""
+)]
+fn bonus_mission(world: &mut World) {
+    let bonus = "qst.location.tython.bonus.solo.guardsoftheleader";
+    let row = mission_row(world, &world.object);
+    assert_eq!(row["bonus_missions"], json!([bonus]));
+    assert_eq!(
+        mission_row(world, bonus)["name"],
+        json!("Guards of the Leader")
+    );
+}
+
+#[then(
+    "it holds position 3 of the era qstErasPrototype#400000459584dda3#16458619158024900853, \"The Jedi Knight's Journey\", at rank 1"
+)]
+fn era_position(world: &mut World) {
+    let row = mission_row(world, &world.object);
+    assert_eq!(
+        row["era_positions"],
+        json!([{ "era": JEDI_KNIGHT, "position": 3, "rank": 1 }])
+    );
+    assert_eq!(
+        eras_row(world, JEDI_KNIGHT)["name"],
+        json!("The Jedi Knight's Journey")
+    );
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

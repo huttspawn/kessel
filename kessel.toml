@@ -17,7 +17,8 @@ dir = "crates/kessel/flows"
 # The load lanes: the build event (1) and the read events (2), the read lane running 8 workers. A
 # load is reproducible from the byte store, so their events are trimmed once they have their 2,
 # and none is logged. 8 MB and 20 ms are rannoch's shipped lane settings. The check event (5) and
-# the build's steps after it, eras (30), ryll (20) and views (21), run in the default lane.
+# the build's steps after it, eras (30), missions (32), ryll (20) and views (21), run in the
+# default lane.
 [lane.load]
 tys = [1]
 memory_limit_bytes = 8388608

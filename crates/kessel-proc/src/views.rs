@@ -4,9 +4,11 @@
 //!
 //! It opens the file with a connection of its own, creates its tables when they are missing, and
 //! computes every row of the build from the build's `spice_named_fact` rows: `eras`, one row per
-//! era spec, and `era_mission`, one row per mission at each position of an era, with its rank. An
-//! absent fact is NULL, and an id the build could not resolve is the text
-//! `not in the build: <raw value>`. Each
+//! era spec, `era_mission`, one row per mission at each position of an era, with its rank, and
+//! `missions`, one row per mission, its era positions arranged from the era facts. An absent fact
+//! is NULL, and an id the build could not resolve is the text `not in the build: <raw value>`. A
+//! mission's nested parts are JSON text, each object's keys in the order FR-KESSEL-072's design
+//! gives them, an absent list `[]` and an absent role list or requirement part empty. Each
 //! row carries in `changed_in` the build its content last changed in: a row whose content equals
 //! its content in the line's previous build keeps the file's `changed_in` when the file holds it
 //! with that same content, and otherwise takes the oldest of the line's builds back from this one
@@ -61,8 +63,106 @@ const ERA_MISSION: Table = Table {
     key: 3,
 };
 
+const MISSIONS: Table = Table {
+    name: "missions",
+    create: "CREATE TABLE IF NOT EXISTS missions (mission TEXT PRIMARY KEY, name TEXT, \
+             kind TEXT NOT NULL, faction TEXT, planet TEXT, icon TEXT, min_level INTEGER, \
+             difficulty TEXT, command_xp INTEGER, branches TEXT NOT NULL, \
+             requirements TEXT NOT NULL, bonus_missions TEXT NOT NULL, \
+             conversations TEXT NOT NULL, era_positions TEXT NOT NULL, rewards TEXT NOT NULL, \
+             changed_in TEXT NOT NULL)",
+    columns: &[
+        "mission",
+        "name",
+        "kind",
+        "faction",
+        "planet",
+        "icon",
+        "min_level",
+        "difficulty",
+        "command_xp",
+        "branches",
+        "requirements",
+        "bonus_missions",
+        "conversations",
+        "era_positions",
+        "rewards",
+    ],
+    key: 1,
+};
+
 /// The views file's tables, in the order the step writes and reports them.
-const TABLES: [&Table; 2] = [&ERAS, &ERA_MISSION];
+const TABLES: [&Table; 3] = [&ERAS, &ERA_MISSION, &MISSIONS];
+
+/// The mission facts a `missions` column gives as a value, by the column's place.
+const MISSION_FACTS: [(&str, usize); 8] = [
+    ("name", 1),
+    ("kind", 2),
+    ("faction", 3),
+    ("planet", 4),
+    ("icon", 5),
+    ("min_level", 6),
+    ("difficulty", 7),
+    ("command_xp", 8),
+];
+
+/// The mission facts a `missions` column gives as JSON text, by the column's place, each with
+/// what the column holds when the fact is absent.
+const MISSION_JSON: [(&str, usize, &str); 5] = [
+    ("branches", 9, "[]"),
+    ("requirements", 10, r#"{"expression":[],"conditions":[]}"#),
+    ("bonus_missions", 11, "[]"),
+    (
+        "conversations",
+        12,
+        r#"{"grants":[],"ends":[],"progresses":[],"changes":[]}"#,
+    ),
+    ("rewards", 14, "[]"),
+];
+
+/// The place of `era_positions` among the `missions` columns.
+const ERA_POSITIONS: usize = 13;
+
+/// The order a mission's nested objects give their keys in, every shape's keys in its own order
+/// (FR-KESSEL-072's design for #465); a key not listed comes last.
+const KEY_ORDER: [&str; 36] = [
+    "branch",
+    "steps",
+    "step",
+    "tasks",
+    "task",
+    "text",
+    "count",
+    "hooks",
+    "id",
+    "item",
+    "name",
+    "quantity",
+    "always",
+    "level_min",
+    "level_max",
+    "classes",
+    "condition",
+    "difficulty",
+    "map_notes",
+    "expression",
+    "conditions",
+    "mission",
+    "state",
+    "slot",
+    "variable",
+    "grants",
+    "ends",
+    "progresses",
+    "changes",
+    "era",
+    "position",
+    "rank",
+    "sets",
+    "set",
+    "rows",
+    "not_in_build",
+];
 
 /// The era facts an `eras` column gives, by the column's place.
 const ERA_FACTS: [(&str, usize); 7] = [
@@ -198,7 +298,7 @@ pub(crate) fn views(spice: &Path, dir: &Path, input: &Map<String, Value>) -> Res
 /// The line's builds' rows, computed once each from their decoded facts.
 struct Builds<'c> {
     conn: &'c Connection,
-    rows: HashMap<String, [Rows; 2]>,
+    rows: HashMap<String, [Rows; 3]>,
 }
 
 impl Builds<'_> {
@@ -243,11 +343,14 @@ impl Builds<'_> {
     }
 }
 
-/// Every row of `build`, per table, from its decoded facts about era specs. Fails, naming the
-/// build, the thing and the fact, on a fact whose value is not JSON.
-fn rows(conn: &Connection, build: &str) -> Result<[Rows; 2], String> {
+/// Every row of `build`, per table, from its decoded facts about era specs and missions. Fails,
+/// naming the build, the thing and the fact, on a fact whose value is not JSON.
+fn rows(conn: &Connection, build: &str) -> Result<[Rows; 3], String> {
     let mut eras = Rows::new();
-    let mut missions = Rows::new();
+    let mut era_missions = Rows::new();
+    // Each mission's facts by name, and each era position a mission holds.
+    let mut missions: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+    let mut positions: BTreeMap<String, Vec<(String, i64, i64)>> = BTreeMap::new();
     let sql = |e: rusqlite::Error| e.to_string();
     let mut statement = conn
         .prepare("SELECT thing, name, value FROM spice_named_fact WHERE build = ?1")
@@ -259,13 +362,14 @@ fn rows(conn: &Connection, build: &str) -> Result<[Rows; 2], String> {
             r.get(1).map_err(sql)?,
             r.get(2).map_err(sql)?,
         );
-        if !thing.starts_with(ERA) {
-            continue;
-        }
         let value: Value = serde_json::from_str(&value).map_err(|e| {
             format!("the fact {name} of {thing} in {build} is not JSON ({value:?}): {e}")
         })?;
-        let era = Cell::Text(thing);
+        if !thing.starts_with(ERA) {
+            missions.entry(thing).or_default().insert(name, value);
+            continue;
+        }
+        let era = Cell::Text(thing.clone());
         let row = eras.entry(vec![era.clone()]).or_insert_with(|| {
             let mut row = vec![Cell::Null; ERAS.columns.len()];
             row[0] = era.clone();
@@ -278,13 +382,86 @@ fn rows(conn: &Connection, build: &str) -> Result<[Rows; 2], String> {
             .and_then(|rest| rest.split_once('.'))
             .and_then(|(p, r)| Some((p.parse::<i64>().ok()?, r.parse::<i64>().ok()?)))
         {
+            if let Some(mission) = value.as_str() {
+                positions
+                    .entry(mission.to_owned())
+                    .or_default()
+                    .push((thing, position, rank));
+            }
             let key = vec![era, Cell::Int(position), Cell::of(&value)];
             let mut row = key.clone();
             row.push(Cell::Int(rank));
-            missions.insert(key, row);
+            era_missions.insert(key, row);
         }
     }
-    Ok([eras, missions])
+    let mut mission_rows = Rows::new();
+    for (mission, facts) in &missions {
+        if !facts.contains_key("kind") {
+            continue;
+        }
+        let mut row = vec![Cell::Null; MISSIONS.columns.len()];
+        row[0] = Cell::Text(mission.clone());
+        for &(name, at) in &MISSION_FACTS {
+            if let Some(value) = facts.get(name) {
+                row[at] = Cell::of(value);
+            }
+        }
+        for &(name, at, absent) in &MISSION_JSON {
+            row[at] = Cell::Text(facts.get(name).map_or_else(|| absent.to_owned(), ordered));
+        }
+        let mut held = positions.get(mission).cloned().unwrap_or_default();
+        held.sort();
+        let held: Vec<Value> = held
+            .into_iter()
+            .map(|(era, position, rank)| json!({ "era": era, "position": position, "rank": rank }))
+            .collect();
+        row[ERA_POSITIONS] = Cell::Text(ordered(&Value::Array(held)));
+        mission_rows.insert(vec![row[0].clone()], row);
+    }
+    Ok([eras, era_missions, mission_rows])
+}
+
+/// `value` as JSON text, each object's keys in [`KEY_ORDER`].
+fn ordered(value: &Value) -> String {
+    let mut out = String::new();
+    write_ordered(value, &mut out);
+    out
+}
+
+fn write_ordered(value: &Value, out: &mut String) {
+    match value {
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_ordered(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(o) => {
+            let rank = |k: &str| {
+                KEY_ORDER
+                    .iter()
+                    .position(|o| *o == k)
+                    .unwrap_or(KEY_ORDER.len())
+            };
+            let mut keys: Vec<&String> = o.keys().collect();
+            keys.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
+            out.push('{');
+            for (i, key) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(key.clone()).to_string());
+                out.push(':');
+                write_ordered(&o[key], out);
+            }
+            out.push('}');
+        }
+        scalar => out.push_str(&scalar.to_string()),
+    }
 }
 
 /// Every row the file's `table` holds, by key, with its `changed_in`.
@@ -365,4 +542,31 @@ fn write(tx: &Transaction, table: &Table, rows: &Dated, file: &Dated) -> rusqlit
         written.removed += 1;
     }
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missions_column_gives_each_object_s_keys_in_the_design_s_order() {
+        let row = json!({ "difficulty": 1, "name": "Tech Fragments", "item": "itm.a",
+            "always": true, "condition": null, "classes": [], "level_max": 85, "level_min": 1,
+            "quantity": 30 });
+        assert_eq!(
+            ordered(&json!([{ "sets": [{ "rows": [row], "set": -1 }], "branch": 0 }])),
+            r#"[{"branch":0,"sets":[{"set":-1,"rows":[{"item":"itm.a","name":"Tech Fragments","quantity":30,"always":true,"level_min":1,"level_max":85,"classes":[],"condition":null,"difficulty":1}]}]}]"#
+        );
+        assert_eq!(
+            ordered(&json!({ "changes": [], "progresses": [], "ends": [], "grants": ["c"] })),
+            r#"{"grants":["c"],"ends":[],"progresses":[],"changes":[]}"#
+        );
+        assert_eq!(
+            ordered(
+                &json!([{ "map_notes": [], "hooks": [{ "name": "ON END", "id": 1 }],
+                "count": null, "text": "t", "task": 0 }])
+            ),
+            r#"[{"task":0,"text":"t","count":null,"hooks":[{"id":1,"name":"ON END"}],"map_notes":[]}]"#
+        );
+    }
 }
