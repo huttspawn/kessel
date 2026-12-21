@@ -244,7 +244,7 @@ async fn load_and_check(
     .await
     .map_err(|e| Fail::Rannoch(e.to_string()))??;
     let reads = ready(spice)?;
-    let since = before_send().await;
+    let since = kessel::since();
     kessel::send_check(&sender, &reads, &build, &loaded, reads_sent).await?;
     wait(&reads, &since, "the check", ty::CHECK, &build).await?;
     for (name, ty) in STEPS {
@@ -267,7 +267,7 @@ async fn step(
     ty: u16,
     build: &str,
 ) -> Result<Value, Fail> {
-    let since = before_send().await;
+    let since = kessel::since();
     rannoch
         .sender()
         .send(Event {
@@ -280,15 +280,6 @@ async fn step(
         })
         .map_err(|e| Fail::Rannoch(e.to_string()))?;
     wait(reads, &since, name, ty, build).await
-}
-
-/// An id for [`kessel::ended`] to wait after, taken a millisecond before the send that follows
-/// it: rannoch stamps the event it takes with a `UUIDv7` of its own context, which orders after
-/// this one only from a later millisecond.
-async fn before_send() -> String {
-    let since = clock::new_id().to_string();
-    tokio::time::sleep(Duration::from_millis(2)).await;
-    since
 }
 
 /// Waits, through [`kessel::ended`], for the event of type `ty` about `build` sent after the id

@@ -191,7 +191,7 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<(String, String,
         })
         .collect();
     let reads = Connection::open_with_flags(load.spice, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let since = rannoch_core::clock::new_id().to_string();
+    let since = since();
     send(
         sender,
         ty::BUILD,
@@ -302,7 +302,7 @@ pub async fn send_check(
 /// -1, and gives the result its 2 carries. An event
 /// of the same type and build sent before `since` is not this one. Ids are `UUIDv7`, so they order
 /// by time; rowids do not, since a trimmed lane deletes rows and SQLite gives a later row a rowid
-/// freed below the highest one seen.
+/// freed below the highest one seen. [`since`] gives such an id.
 ///
 /// # Errors
 /// [`Error::Ended`] with the -1's reason when the event ends with a -1, [`Error::Result`] when
@@ -412,6 +412,24 @@ fn find(archives: &mut [Archive], path: &str) -> Result<Option<Vec<u8>>, Error> 
         }
     }
     Ok(None)
+}
+
+/// An id 2 ms in the past, as text, for a wait on an event sent after it ([`ended`], and the
+/// build and read events [`load`] waits for). Rannoch stamps each event it takes with a `UUIDv7`
+/// of its own context, and within one millisecond two `UUIDv7`s order at random, so only an id
+/// from an earlier millisecond is sure to come before the stamp of an event sent next. Its first
+/// 48 bits, the Unix milliseconds, are set back by 2.
+#[must_use]
+pub fn since() -> String {
+    let id = clock::new_id().as_u128().saturating_sub(2 << 80);
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        id >> 96,
+        (id >> 80) & 0xFFFF,
+        (id >> 64) & 0xFFFF,
+        (id >> 48) & 0xFFFF,
+        id & 0xFFFF_FFFF_FFFF
+    )
 }
 
 /// Sends one event of type `ty` holding `data`.

@@ -741,7 +741,7 @@ fn load(world: &mut World) {
             if !check {
                 return None;
             }
-            let checked = before_send().await;
+            let checked = kessel::since();
             tokio::time::timeout(
                 Duration::from_secs(600),
                 kessel::send_check(&sender, &reads, &build, &since, reads_sent),
@@ -780,19 +780,10 @@ async fn run_steps(
     written
 }
 
-/// An id for `kessel::ended` to wait after, taken a millisecond before the send that follows it:
-/// rannoch stamps the event it takes with a `UUIDv7` of its own context, which orders after this
-/// one only from a later millisecond.
-async fn before_send() -> String {
-    let since = clock::new_id().to_string();
-    tokio::time::sleep(Duration::from_millis(2)).await;
-    since
-}
-
 /// Sends the build's step event of type `ty`, `{"build"}`, and waits through `kessel::ended` for
 /// its 2, giving the result it carries; a -1 fails the scenario with its reason.
 async fn send_step(sender: &Sender<u16, Value>, reads: &Connection, ty: u16, build: &str) -> Value {
-    let since = before_send().await;
+    let since = kessel::since();
     sender
         .send(Event {
             id: clock::new_id(),
