@@ -821,13 +821,18 @@ name = "kessel"
 version = "0.0.0"
 dependencies = [
  "flate2",
+ "kessel-decode",
  "kessel-proc",
  "kessel-spice",
  "migratr",
  "rannoch-core",
  "rannoch-events",
+ "rannoch-events-trim",
+ "rannoch-flow",
  "rannoch-processor",
  "rannoch-queue",
+ "rannoch-settings",
+ "rannoch-store",
  "rstest",
  "rstest-bdd",
  "rstest-bdd-macros",
@@ -836,6 +841,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "uuid",
  "zstd",
 ]
 
@@ -843,6 +849,7 @@ dependencies = [
 name = "kessel-decode"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "quick-xml",
  "rstest",
  "rstest-bdd",
@@ -860,10 +867,7 @@ dependencies = [
  "kessel-decode",
  "kessel-spice",
  "migratr",
- "rannoch-core",
- "rannoch-events",
  "rannoch-processor",
- "rannoch-queue",
  "rstest",
  "rstest-bdd",
  "rstest-bdd-macros",
@@ -871,7 +875,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
- "tokio",
  "uuid",
  "zstd",
 ]
@@ -885,6 +888,7 @@ dependencies = [
  "rstest-bdd",
  "rstest-bdd-macros",
  "rusqlite",
+ "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "zstd",
@@ -1193,8 +1197,8 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rannoch-core"
-version = "0.3.1"
-source = "git+https://github.com/runlegion/rannoch?rev=f734d87#f734d8754408fdbb73dbd4b28466f8db7d26393b"
+version = "0.4.2"
+source = "git+https://github.com/runlegion/rannoch?tag=v0.4.2#a08458048b07ca7fc0714c4ddcc6b8f45e038162"
 dependencies = [
  "chrono",
  "log",
@@ -1209,8 +1213,8 @@ dependencies = [
 
 [[package]]
 name = "rannoch-events"
-version = "0.3.1"
-source = "git+https://github.com/runlegion/rannoch?rev=f734d87#f734d8754408fdbb73dbd4b28466f8db7d26393b"
+version = "0.4.2"
+source = "git+https://github.com/runlegion/rannoch?tag=v0.4.2#a08458048b07ca7fc0714c4ddcc6b8f45e038162"
 dependencies = [
  "chrono",
  "rannoch-core",
@@ -1222,16 +1226,54 @@ dependencies = [
 ]
 
 [[package]]
-name = "rannoch-processor"
-version = "0.3.1"
-source = "git+https://github.com/runlegion/rannoch?rev=f734d87#f734d8754408fdbb73dbd4b28466f8db7d26393b"
+name = "rannoch-events-trim"
+version = "0.4.2"
+source = "git+https://github.com/runlegion/rannoch?tag=v0.4.2#a08458048b07ca7fc0714c4ddcc6b8f45e038162"
 dependencies = [
- "chrono",
  "log",
  "rannoch-core",
- "rannoch-events",
+ "rannoch-settings",
+ "rannoch-store",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rannoch-flow"
+version = "0.4.2"
+source = "git+https://github.com/runlegion/rannoch?tag=v0.4.2#a08458048b07ca7fc0714c4ddcc6b8f45e038162"
+dependencies = [
+ "log",
+ "rannoch-core",
+ "rannoch-processor",
  "rannoch-queue",
+ "rannoch-settings",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "rannoch-graph"
+version = "0.4.2"
+source = "git+https://github.com/runlegion/rannoch?tag=v0.4.2#a08458048b07ca7fc0714c4ddcc6b8f45e038162"
+dependencies = [
+ "rannoch-core",
+ "rannoch-events",
+ "rannoch-settings",
+ "rannoch-store",
  "rusqlite",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "rannoch-processor"
+version = "0.4.2"
+source = "git+https://github.com/runlegion/rannoch?tag=v0.4.2#a08458048b07ca7fc0714c4ddcc6b8f45e038162"
+dependencies = [
+ "log",
+ "rannoch-graph",
  "serde",
  "serde_json",
  "uuid",
@@ -1239,8 +1281,8 @@ dependencies = [
 
 [[package]]
 name = "rannoch-queue"
-version = "0.3.1"
-source = "git+https://github.com/runlegion/rannoch?rev=f734d87#f734d8754408fdbb73dbd4b28466f8db7d26393b"
+version = "0.4.2"
+source = "git+https://github.com/runlegion/rannoch?tag=v0.4.2#a08458048b07ca7fc0714c4ddcc6b8f45e038162"
 dependencies = [
  "chrono",
  "log",
@@ -1248,18 +1290,31 @@ dependencies = [
  "rannoch-settings",
  "rusqlite",
  "serde",
- "serde_json",
  "tokio",
  "uuid",
 ]
 
 [[package]]
 name = "rannoch-settings"
-version = "0.3.1"
-source = "git+https://github.com/runlegion/rannoch?rev=f734d87#f734d8754408fdbb73dbd4b28466f8db7d26393b"
+version = "0.4.2"
+source = "git+https://github.com/runlegion/rannoch?tag=v0.4.2#a08458048b07ca7fc0714c4ddcc6b8f45e038162"
 dependencies = [
  "config",
  "serde",
+]
+
+[[package]]
+name = "rannoch-store"
+version = "0.4.2"
+source = "git+https://github.com/runlegion/rannoch?tag=v0.4.2#a08458048b07ca7fc0714c4ddcc6b8f45e038162"
+dependencies = [
+ "log",
+ "migratr",
+ "rannoch-core",
+ "rannoch-settings",
+ "rusqlite",
+ "serde",
+ "tokio",
 ]
 
 [[package]]

@@ -1,0 +1,8 @@
+{
+  "name": "build",
+  "steps": [
+    {
+      "do": "build"
+    }
+  ]
+}

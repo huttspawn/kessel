@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+flate2 = "1"
 # The XML reader the oracle's xml_parser.rs used, at its version.
 quick-xml = "0.31"
 serde_json = "1"

@@ -1,0 +1,140 @@
+{
+  "version": 20261205000001,
+  "objects": [
+    {
+      "type": "index",
+      "name": "_events_scheduled",
+      "sql": "CREATE INDEX \"_events_scheduled\" ON \"_events\" (\"id\") WHERE status = 0 AND run_at IS NOT NULL"
+    },
+    {
+      "type": "index",
+      "name": "_events_source",
+      "sql": "CREATE INDEX \"_events_source\" ON \"_events\" (\"source\")"
+    },
+    {
+      "type": "index",
+      "name": "_events_status_id",
+      "sql": "CREATE INDEX \"_events_status_id\" ON \"_events\" (\"status\", \"id\")"
+    },
+    {
+      "type": "index",
+      "name": "_events_ty",
+      "sql": "CREATE INDEX \"_events_ty\" ON \"_events\" (\"status\", \"ty\", \"id\") WHERE run_at IS NULL"
+    },
+    {
+      "type": "index",
+      "name": "_events_wait",
+      "sql": "CREATE INDEX \"_events_wait\" ON \"_events\" (json_extract(data, '$.\"$wait\".for')) WHERE json_extract(data, '$.\"$wait\".for') IS NOT NULL"
+    },
+    {
+      "type": "table",
+      "name": "_events",
+      "sql": "CREATE TABLE \"_events\" (\"id\" TEXT, \"source\" TEXT, \"ty\" INTEGER NOT NULL, \"data\" TEXT NOT NULL, \"run_at\" TEXT, \"status\" INTEGER NOT NULL CHECK (status IN (-1, 0, 1, 2)), PRIMARY KEY (\"id\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_archive",
+      "sql": "CREATE TABLE \"spice_archive\" (\"build\" TEXT NOT NULL, \"archive\" TEXT NOT NULL, \"file_tables\" INTEGER, \"file_count\" INTEGER, PRIMARY KEY (\"build\", \"archive\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_bucket_listed",
+      "sql": "CREATE TABLE \"spice_bucket_listed\" (\"pbck\" TEXT NOT NULL, \"position\" INTEGER NOT NULL, \"bucket_name\" TEXT, PRIMARY KEY (\"pbck\", \"position\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_build",
+      "sql": "CREATE TABLE \"spice_build\" (\"build\" TEXT NOT NULL, \"branch\" TEXT, \"valid_ms\" INTEGER, \"apes_version\" TEXT, \"code_changelist\" INTEGER, \"db_version\" INTEGER, \"steam_buildid\" INTEGER, PRIMARY KEY (\"build\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_check",
+      "sql": "CREATE TABLE \"spice_check\" (\"build\" TEXT NOT NULL, \"check\" TEXT NOT NULL, \"subject\" TEXT NOT NULL, \"expected\" INTEGER, \"found\" INTEGER, \"missing\" INTEGER, PRIMARY KEY (\"build\", \"check\", \"subject\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_decode",
+      "sql": "CREATE TABLE \"spice_decode\" (\"content\" TEXT NOT NULL, \"decoder\" TEXT NOT NULL, \"status\" TEXT, \"error\" TEXT, \"values_read\" INTEGER, \"bytes_unread\" INTEGER, PRIMARY KEY (\"content\", \"decoder\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_fact",
+      "sql": "CREATE TABLE \"spice_fact\" (\"tree\" TEXT NOT NULL, \"node\" INTEGER NOT NULL, \"slot\" INTEGER NOT NULL, \"field\" INTEGER, \"value\" TEXT, \"key\" TEXT, \"child\" INTEGER, PRIMARY KEY (\"tree\", \"node\", \"slot\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_file",
+      "sql": "CREATE TABLE \"spice_file\" (\"build\" TEXT NOT NULL, \"archive\" TEXT NOT NULL, \"key\" INTEGER NOT NULL, \"crc32\" INTEGER, \"compression\" INTEGER, \"packed_size\" INTEGER, \"size\" INTEGER, \"content\" TEXT, \"head\" TEXT, PRIMARY KEY (\"build\", \"archive\", \"key\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_gom_field_of",
+      "sql": "CREATE TABLE \"spice_gom_field_of\" (\"gom\" TEXT NOT NULL, \"class_id\" INTEGER NOT NULL, \"position\" INTEGER NOT NULL, \"field_id\" INTEGER, PRIMARY KEY (\"gom\", \"class_id\", \"position\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_gom_member",
+      "sql": "CREATE TABLE \"spice_gom_member\" (\"gom\" TEXT NOT NULL, \"enum_id\" INTEGER NOT NULL, \"index\" INTEGER NOT NULL, \"name\" TEXT, PRIMARY KEY (\"gom\", \"enum_id\", \"index\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_gom_type",
+      "sql": "CREATE TABLE \"spice_gom_type\" (\"gom\" TEXT NOT NULL, \"id\" INTEGER NOT NULL, \"kind\" TEXT, \"name_hash\" INTEGER, \"flags\" INTEGER, \"parent1\" INTEGER, \"parent2\" INTEGER, \"declared_tag\" INTEGER, \"default\" TEXT, \"enum_type\" INTEGER, PRIMARY KEY (\"gom\", \"id\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_label",
+      "sql": "CREATE TABLE \"spice_label\" (\"id\" INTEGER NOT NULL, \"of\" TEXT NOT NULL, \"name\" TEXT, \"hash\" INTEGER, \"status\" TEXT, \"proved_by\" TEXT, \"source\" TEXT, \"reason\" TEXT, PRIMARY KEY (\"id\", \"of\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_node",
+      "sql": "CREATE TABLE \"spice_node\" (\"tree\" TEXT NOT NULL, \"node\" INTEGER NOT NULL, \"parent\" INTEGER, \"tag\" TEXT, \"class_id\" INTEGER, PRIMARY KEY (\"tree\", \"node\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_object",
+      "sql": "CREATE TABLE \"spice_object\" (\"content\" TEXT NOT NULL, \"guid\" INTEGER, \"fqn\" TEXT, \"kind\" TEXT, \"layout\" TEXT, \"payload_flag\" INTEGER, \"template_id\" INTEGER, \"stream_class_id\" INTEGER, \"field_count\" INTEGER, \"guid_proved\" INTEGER, \"tree\" TEXT, PRIMARY KEY (\"content\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_object_class",
+      "sql": "CREATE TABLE \"spice_object_class\" (\"content\" TEXT NOT NULL, \"position\" INTEGER NOT NULL, \"class_id\" INTEGER, PRIMARY KEY (\"content\", \"position\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_prototype",
+      "sql": "CREATE TABLE \"spice_prototype\" (\"pinf\" TEXT NOT NULL, \"guid\" INTEGER NOT NULL, \"flag\" INTEGER, PRIMARY KEY (\"pinf\", \"guid\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_script_listed",
+      "sql": "CREATE TABLE \"spice_script_listed\" (\"sdef\" TEXT NOT NULL, \"id\" INTEGER NOT NULL, \"flag\" INTEGER NOT NULL, \"hash\" INTEGER, PRIMARY KEY (\"sdef\", \"id\", \"flag\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_stb",
+      "sql": "CREATE TABLE \"spice_stb\" (\"content\" TEXT NOT NULL, \"locale\" TEXT, \"path\" TEXT, \"table_name\" TEXT, PRIMARY KEY (\"content\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_string",
+      "sql": "CREATE TABLE \"spice_string\" (\"content\" TEXT NOT NULL, \"id1\" INTEGER NOT NULL, \"id2\" INTEGER NOT NULL, \"kind\" INTEGER NOT NULL, \"flags\" INTEGER, \"version\" INTEGER, \"text\" TEXT, PRIMARY KEY (\"content\", \"id1\", \"id2\", \"kind\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_unit",
+      "sql": "CREATE TABLE \"spice_unit\" (\"content\" TEXT NOT NULL, \"kind\" TEXT, \"size\" INTEGER, \"tree\" TEXT, PRIMARY KEY (\"content\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_unit_in",
+      "sql": "CREATE TABLE \"spice_unit_in\" (\"file\" TEXT NOT NULL, \"position\" INTEGER NOT NULL, \"unit\" TEXT, PRIMARY KEY (\"file\", \"position\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_value",
+      "sql": "CREATE TABLE \"spice_value\" (\"value\" TEXT NOT NULL, \"tag\" INTEGER, \"int\" INTEGER, \"real\" REAL, \"text\" TEXT, \"x\" REAL, \"y\" REAL, \"z\" REAL, \"w\" REAL, PRIMARY KEY (\"value\"))"
+    }
+  ]
+}

@@ -1,24 +1,18 @@
 //! The build's `spice_build` row: its key `branch:codeChangelist:dbVersion` and its version from
-//! /resources/version.txt (read through kessel-proc's `read_version`), `valid_ms` from the day
+//! /resources/version.txt (read through kessel-decode's `read_version`), `valid_ms` from the day
 //! the operator gives, and `steam_buildid` from Steam's `appmanifest_<app>.acf` when present.
 
 use std::io::ErrorKind;
 use std::path::Path;
-use std::sync::Arc;
 
-use rannoch_processor::Action;
 use serde_json::{Value, json};
 
-use crate::{Branch, Error, Load, run};
+use crate::{Branch, Error, Load};
 
 /// The build's key and its `spice_build` row, from its version.txt bytes `version`.
-pub(crate) fn row(
-    load: &Load,
-    readers: &[Arc<dyn Action>],
-    version: &[u8],
-) -> Result<(String, Value), Error> {
-    let content = load.store.put(version)?;
-    let read = run(readers, "read_version", json!({ "content": content }))?;
+pub(crate) fn row(load: &Load, version: &[u8]) -> Result<(String, Value), Error> {
+    let read = kessel_decode::read_version(version, &serde_json::Map::new())
+        .map_err(|e| Error::Unit(e.to_string()))?;
     let build = format!(
         "{}:{}:{}",
         load.branch.name(),

@@ -1,7 +1,8 @@
-# Generated from FR-KESSEL-029 (revision 8). Do not hand-edit.
+# Generated from FR-KESSEL-029 (revision 12). Do not hand-edit.
 # Fixtures: tests/fixtures/, cut from the live install (~/swtor/Assets) and the 8.0 PTS install (~/swtor-pts/Assets) on 2026-12-04;
 # live version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121;
 # PTS version.txt: apesVersion=2676.25.0, codeChangelist=1079511, dbVersion=20250326000554.
+# tests/fixtures/mixed/, cut from the live install on 2026-12-20: its version.txt: apesVersion=3127.1.1, codeChangelist=1079924, dbVersion=20261211021423.
 Feature: Each changed or new file is cut into units, each recorded with where it sits
 
   @criterion-01a24289-b642-7012-b8ea-2141d4df8471
@@ -27,10 +28,10 @@ Feature: Each changed or new file is cut into units, each recorded with where it
 
   @criterion-01a24289-b642-7012-b8ea-2170c6ca6e7a
   # crate: the kessel app
-  Scenario: A unit no flow decodes has no tree
-    Given a unit event of a kind no flow decodes
-    When the load runs
-    Then its spice_unit row holds its size and no tree
+  Scenario: A unit no decoder gives a tree to has no tree
+    Given a fixture assets directory cut from the live install holding buckets.info
+    When kessel's agent loads it
+    Then buckets.info's spice_unit row holds its size and no tree
 
   @criterion-01a24289-b642-7012-b8ea-21805177ed9f
   # crate: the kessel app
@@ -84,7 +85,7 @@ Feature: Each changed or new file is cut into units, each recorded with where it
   @criterion-01a24289-b642-7012-b8ea-21f772869b1c
   # crate: the kessel app
   Scenario: Text inside a payload is not an object
-    Given an uncompressed payload holding printable text that does not start with a letter or digit
+    Given a synthetic stored bucket whose uncompressed payload holds printable text that does not start with a letter or digit, because no stored payload in the live install holds such text
     When the producer cuts its units
     Then no unit is cut from that text
 
@@ -146,10 +147,10 @@ Feature: Each changed or new file is cut into units, each recorded with where it
 
   @criterion-01a2428e-7632-7a33-9739-67215cbf1283
   # crate: the kessel app
-  Scenario: Any other file gets only its entry row
-    Given the archive entry for /resources/global.dep, which no kind matches
-    When the producer reads it
-    Then it has its spice_file row and no unit
+  Scenario: A file of no kind kessel reads is not read
+    Given a fixture assets directory cut from the live install holding a file of no kind kessel reads
+    When kessel's agent loads it
+    Then the producer sent no read event for that file, and spice holds no spice_file row and no unit for it
 
   @criterion-01a24290-3b97-7741-9513-427ab7340d1b
   # crate: the kessel app
@@ -185,3 +186,10 @@ Feature: Each changed or new file is cut into units, each recorded with where it
     Given a build spice holds and a new build whose .node file is unchanged
     When kessel's agent loads the new build
     Then the producer derives that conversation's dialogue table paths from its PROT header's FQN
+
+  @criterion-01a2437d-ea55-7cc1-a4c6-823480ba60fb
+  # crate: the kessel app
+  Scenario: A build without stb.manifest still tells its dialogue tables
+    Given a build that holds no /resources/gamedata/str/stb.manifest and holds a conversation whose derived dialogue table path for a shipped locale is in the build
+    When the producer reads it
+    Then the entry at that dialogue table path is one unit of kind stb

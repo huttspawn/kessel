@@ -1,9 +1,8 @@
 //! The build's check (FR-KESSEL-038, FR-KESSEL-051): what a load read, against the client's
 //! registers, the branch's previous build and the kinds its units were told as, with each told
-//! unit that did not decode, each kind's bytes unread and the files no kind matched, as
-//! `spice_check` rows. It reads spice
-//! through a read-only connection of its own; rannoch's built-in store only writes the rows it
-//! gives.
+//! unit that did not decode and each kind's bytes unread, as `spice_check` rows: it counts the
+//! files a load read against the units it decoded, and not the files it never read. It reads
+//! spice through a read-only connection of its own; kessel-spice writes the rows it gives.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -15,6 +14,12 @@ use crate::{gives, lookup3, row};
 
 /// The units a build's files hold, for `IN` against a content column; `?1` is the build.
 const UNITS: &str = "(SELECT u.unit FROM spice_file f JOIN spice_unit_in u ON u.file = f.content WHERE f.build = ?1)";
+
+/// The units of the build that `spice_gom_type` holds records of: its client.gom; `?1` is the
+/// build. Class and enum references resolve against these, found once, so each lookup probes them
+/// and not every unit of the build.
+const GOMS: &str = "(SELECT DISTINCT gom FROM spice_gom_type WHERE gom IN \
+    (SELECT u.unit FROM spice_file f JOIN spice_unit_in u ON u.file = f.content WHERE f.build = ?1))";
 
 /// Where a listed bucket's file sits.
 const BUCKETS: &str = "/resources/systemgenerated/buckets/";
@@ -63,7 +68,6 @@ impl Check<'_> {
         self.told_per_kind()?;
         self.told_missing()?;
         self.bytes_unread()?;
-        self.unmatched()?;
         Ok(self.rows)
     }
 
@@ -220,7 +224,7 @@ impl Check<'_> {
         );
         let class = format!(
             "SELECT count(*), coalesce(sum(EXISTS (SELECT 1 FROM spice_gom_type t \
-             WHERE t.id = v.int AND t.gom IN {UNITS})), 0) \
+             WHERE t.id = v.int AND t.gom IN {GOMS})), 0) \
              FROM spice_value v WHERE v.value IN {held} AND v.tag = 15"
         );
         let enums = format!(
@@ -229,7 +233,7 @@ impl Check<'_> {
              FROM (SELECT DISTINCT field, value FROM spice_fact \
                    WHERE tree IN {trees} AND value IS NOT NULL) r \
              JOIN spice_value v ON v.value = r.value AND v.tag = 5 \
-             JOIN spice_gom_type t ON t.id = r.field AND t.gom IN {UNITS} AND t.declared_tag = 5"
+             JOIN spice_gom_type t ON t.id = r.field AND t.gom IN {GOMS} AND t.declared_tag = 5"
         );
         for (subject, sql) in [("guid", guid), ("class", class), ("enum", enums)] {
             let (e, f): (i64, i64) = self
@@ -360,25 +364,6 @@ impl Check<'_> {
         drop(statement);
         for (kind, unread) in kinds {
             self.push("bytes_unread", &kind, [None, None, Some(unread)]);
-        }
-        Ok(())
-    }
-
-    /// The build's files no kind matched, one row per first four bytes (the producer's `head`, in
-    /// lowercase hex) with the number of files that start so as `found`.
-    fn unmatched(&mut self) -> rusqlite::Result<()> {
-        let mut statement = self.conn.prepare(
-            "SELECT head, count(*) FROM spice_file WHERE build = ?1 AND head IS NOT NULL \
-             GROUP BY head ORDER BY head",
-        )?;
-        let heads = statement
-            .query_map([self.build], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        drop(statement);
-        for (head, files) in heads {
-            self.push("unmatched", &head, [None, Some(files), None]);
         }
         Ok(())
     }

@@ -1,17 +1,20 @@
 //! Runs kessel-proc's scenarios from `tests/features/`: FR-KESSEL-031's objects and decode runs,
 //! FR-KESSEL-032's trees, FR-KESSEL-033's string refs, FR-KESSEL-034's string tables,
 //! FR-KESSEL-035's client.gom, FR-KESSEL-036's registers, FR-KESSEL-038's check,
-//! FR-KESSEL-039's unpack and object flow, rev 7's area, room, xml, scpt, dds, bnk, wem and acb
+//! FR-KESSEL-039's `decode_stream`, rev 7's area, room, xml, scpt, dds, bnk, wem and acb
 //! processors (FR-KESSEL-045, 046, 047, 050, 054, 055, 056, 058, 060, 061, 062 and 063), its sdef
 //! register (FR-KESSEL-059), its model and animation processors (FR-KESSEL-046, 047, 057, 064,
 //! 065, 066, 067 and 068), and FR-KESSEL-051's per-kind counts, told units that did not decode and
 //! bytes unread.
 //!
-//! Each scenario writes its units' bytes to a byte store and sends their events through a rannoch
-//! Processor running the crate's actions over test flows; each fanned-out row reaches a flow of
-//! its own, `unpack.store`, as spice's real flows (#438) will run them. The rows are then read back
-//! from the store. The check's scenarios set their builds up from rows the test writes (decided by
-//! kessel on #436, 2026-12-04).
+//! Each scenario writes its units' bytes to a byte store and calls kessel-decode's reader of each
+//! unit directly on the bytes the byte store holds (#438, 2026-12-19: the reader is what each
+//! scenario tests): an object's `read_header` or a conversation's `read_prot`, each then
+//! `decode_stream`, whose tree the object's row is stored with; a register's reader; or a rev 7
+//! reader, whose tree's bytes values go to the byte store. The rows each gives, and the unit's
+//! `spice_unit` row, go to kessel-spice, which writes them into the scenario's spice, where the
+//! steps read them back. The check's scenarios run kessel-proc's `check` processor on builds they
+//! set up from rows the test writes (decided by kessel on #436, 2026-12-04).
 //!
 //! The fixtures in `tests/fixtures/` were cut from the live install (~/swtor/Assets, version.txt
 //! 3106.1.2 / 1078953 / 20261107163121) on 2026-12-04:
@@ -78,14 +81,11 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use kessel_proc::Processor;
 use kessel_spice::ByteStore;
-use rannoch_core::{Config, Event, Rannoch, Status};
-use rannoch_events::Events;
-use rannoch_processor::{FlowDoc, Processor, Sig, check};
-use rannoch_queue::{Queue, Settings};
+use rannoch_processor::Processor as _;
 use rstest_bdd_macros::{given, scenarios, then, when};
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
@@ -105,8 +105,6 @@ struct World {
     spice: Option<Spice>,
     /// Rows counted before a second load.
     before: Option<Vec<Value>>,
-    /// `decode_stream`'s output, when a scenario calls it outside a flow.
-    decoded: Option<Map<String, Value>>,
     /// The value a number scenario expects, and the build a check scenario checks.
     expected: Option<i64>,
     build: String,
@@ -143,279 +141,124 @@ fn fresh_dir() -> PathBuf {
     dir
 }
 
-/// Each spice table a test flow stores, with the `ty` of its row flow and its columns.
-const TABLES: &[(u16, &str, &[&str])] = &[
-    (
-        20,
-        "spice_object",
-        &[
-            "content",
-            "guid",
-            "fqn",
-            "kind",
-            "layout",
-            "payload_flag",
-            "template_id",
-            "stream_class_id",
-            "field_count",
-            "guid_proved",
-        ],
-    ),
-    (
-        21,
-        "spice_object_class",
-        &["content", "position", "class_id"],
-    ),
-    (
-        22,
-        "spice_stb",
-        &["content", "locale", "path", "table_name"],
-    ),
-    (
-        23,
-        "spice_string",
-        &["content", "id1", "id2", "kind", "flags", "version", "text"],
-    ),
-    (
-        24,
-        "spice_gom_type",
-        &[
-            "gom",
-            "id",
-            "kind",
-            "name_hash",
-            "flags",
-            "parent1",
-            "parent2",
-            "declared_tag",
-            "default",
-            "enum_type",
-        ],
-    ),
-    (
-        25,
-        "spice_gom_field_of",
-        &["gom", "class_id", "position", "field_id"],
-    ),
-    (26, "spice_gom_member", &["gom", "enum_id", "index", "name"]),
-    (27, "spice_prototype", &["pinf", "guid", "flag"]),
-    (
-        28,
-        "spice_bucket_listed",
-        &["pbck", "position", "bucket_name"],
-    ),
-    (
-        30,
-        "spice_decode",
-        &[
-            "content",
-            "decoder",
-            "status",
-            "error",
-            "values_read",
-            "bytes_unread",
-        ],
-    ),
-    (
-        31,
-        "spice_node",
-        &["tree", "node", "parent", "tag", "class_id"],
-    ),
-    (
-        32,
-        "spice_fact",
-        &["tree", "node", "slot", "field", "value", "key", "child"],
-    ),
-    (
-        33,
-        "spice_value",
-        &["value", "tag", "int", "real", "text", "x", "y", "z", "w"],
-    ),
-    (
-        34,
-        "spice_check",
-        &["build", "check", "subject", "expected", "found", "missing"],
-    ),
-    (35, "spice_label", &["id", "of", "name", "status"]),
-    (36, "spice_script_listed", &["sdef", "id", "flag", "hash"]),
-];
+/// The processors of rev 7's area, room and xml units, by the names they are registered under.
+const AREA: &str = "read_area";
+const ROOM: &str = "read_room";
+const XML: &str = "read_xml";
+const SCPT: &str = "read_scpt";
+/// The processor of scriptdef.list, a register: its rows, and its unit's row with no tree.
+const SDEF: &str = "read_sdef";
+/// The processors of rev 7's dds and audio units.
+const DDS: &str = "read_dds";
+const BNK: &str = "read_bnk";
+const WEM: &str = "read_wem";
+const ACB: &str = "read_acb";
+/// The processors of the model and animation units.
+const GR2: &str = "read_gr2";
+const JBA: &str = "read_jba";
+const MPH: &str = "read_mph";
+const AMX: &str = "read_amx";
+const CLO: &str = "read_clo";
+const FACEFX: &str = "read_facefx";
 
-/// The flows of rev 7's area, room and xml units.
-const AREA: u16 = 40;
-const ROOM: u16 = 41;
-const XML: u16 = 42;
-const SCPT: u16 = 43;
-/// The flow of scriptdef.list, a register: its rows, and its unit's row with no tree.
-const SDEF: u16 = 44;
-/// The flow of rev 7's dds units.
-const DDS: u16 = 45;
-const BNK: u16 = 46;
-const WEM: u16 = 47;
-const ACB: u16 = 48;
-/// The flows of the model and animation units.
-const GR2: u16 = 49;
-const JBA: u16 = 50;
-const MPH: u16 = 51;
-const AMX: u16 = 52;
-const CLO: u16 = 53;
-const FACEFX: u16 = 54;
-
-/// The `ty` of `table`'s row flow.
-fn to(table: &str) -> u16 {
-    TABLES.iter().find(|t| t.1 == table).unwrap().0
-}
-
-/// A step that calls `action`, sending its row to its table's flow and each item of each list to
-/// its own.
-fn reader(
-    name: &str,
-    ty: u16,
-    takes: &Value,
-    action: &str,
-    row: Option<&str>,
-    lists: &[&str],
-) -> Value {
-    let mut steps = vec![json!({ "do": action })];
-    if let Some(table) = row {
-        steps[0]["next"] = json!({ "ty": to(table), "shape": { "row": format!("${table}") } });
+/// The kind of the units the reader `name` reads.
+fn unit_kind(name: &str) -> &str {
+    match name {
+        "read_header" => "object",
+        "read_prot" => "node",
+        "read_client_gom" => "client_gom",
+        "read_pinf" => "prototypes_info",
+        "read_pbck" => "buckets_info",
+        "read_version" => "version_txt",
+        other => other.trim_start_matches("read_"),
     }
-    steps.extend(lists.iter().map(|list| each(list)));
-    json!({ "name": name, "ty": ty, "takes": takes.clone(), "steps": steps })
 }
 
-/// A step that fans each item of `list` out to its table's flow.
-fn each(list: &str) -> Value {
-    json!({ "do": "emit", "next": { "ty": to(list), "each": list, "shape": { "row": "$item" } } })
+/// A kessel-decode reader that gives rows.
+type Read = fn(&[u8], &Map<String, Value>) -> Result<Map<String, Value>, kessel_decode::Error>;
+/// A kessel-decode reader that gives a rev 7 unit's tree.
+type Tree = fn(&[u8]) -> Result<kessel_decode::Tree, kessel_decode::Error>;
+
+/// The reader `name`, by its kind of output.
+enum Reader {
+    /// An object's or a conversation's header, then `decode_stream`.
+    Object(Read),
+    /// A reader whose rows are all it gives.
+    Rows(Read),
+    /// version.txt's, whose values are no rows.
+    Version,
+    /// A rev 7 reader.
+    Tree(Tree),
 }
 
-/// A flow that reads a unit with `read` and decodes it with `decode_stream`: the object's row is
-/// stored with its tree, and the unit's row, decode run and tree rows after it.
-fn decoding(name: &str, ty: u16, read: &str, lists: &[&str]) -> Value {
-    let mut steps = vec![json!({ "do": format!("{read}.decode_stream"),
-        "next": { "ty": to("spice_object"),
-            "shape": { "row": "$spice_object", "tree": "$tree" } } })];
-    steps.extend(lists.iter().map(|list| each(list)));
-    steps.push(json!({ "do": "emit",
-        "next": { "ty": to("spice_decode"), "shape": { "row": "$spice_decode" } } }));
-    steps.extend(["spice_node", "spice_fact", "spice_value"].map(each));
-    steps.push(
-        json!({ "do": "store", "with": { "store": { "table": "spice_unit",
-        "row": { "content": "$content", "kind": "$kind", "tree": "$tree" } } } }),
-    );
-    json!({ "name": name, "ty": ty, "takes": { "content": "string", "kind": "string" },
-        "steps": steps })
+fn reader(name: &str) -> Reader {
+    match name {
+        "read_header" => Reader::Object(kessel_decode::read_header),
+        "read_prot" => Reader::Object(kessel_decode::read_prot),
+        "read_stb" => Reader::Rows(kessel_decode::read_stb),
+        "read_client_gom" => Reader::Rows(kessel_decode::read_client_gom),
+        "read_pinf" => Reader::Rows(kessel_decode::read_pinf),
+        "read_pbck" => Reader::Rows(kessel_decode::read_pbck),
+        "read_sdef" => Reader::Rows(kessel_decode::read_sdef),
+        "read_version" => Reader::Version,
+        "read_area" => Reader::Tree(kessel_decode::read_area),
+        "read_room" => Reader::Tree(kessel_decode::read_room),
+        "read_xml" => Reader::Tree(kessel_decode::read_xml),
+        "read_scpt" => Reader::Tree(kessel_decode::read_scpt),
+        "read_dds" => Reader::Tree(kessel_decode::read_dds),
+        "read_bnk" => Reader::Tree(kessel_decode::read_bnk),
+        "read_wem" => Reader::Tree(kessel_decode::read_wem),
+        "read_acb" => Reader::Tree(kessel_decode::read_acb),
+        "read_gr2" => Reader::Tree(kessel_decode::read_gr2),
+        "read_jba" => Reader::Tree(kessel_decode::read_jba),
+        "read_mph" => Reader::Tree(kessel_decode::read_mph),
+        "read_amx" => Reader::Tree(kessel_decode::read_amx),
+        "read_clo" => Reader::Tree(kessel_decode::read_clo),
+        "read_facefx" => Reader::Tree(kessel_decode::read_facefx),
+        other => panic!("no reader {other}"),
+    }
 }
 
-/// A flow that decodes a unit with the rev 7 processor `action`: its decode run, its tree's rows
-/// and its slots' labels each to their table's flow, and the unit's row with its tree.
-fn tree_flow(name: &str, ty: u16, action: &str) -> Value {
-    let mut steps = vec![json!({ "do": action,
-        "next": { "ty": to("spice_decode"), "shape": { "row": "$spice_decode" } } })];
-    steps.extend(["spice_node", "spice_fact", "spice_value", "spice_label"].map(each));
-    steps.push(
-        json!({ "do": "store", "with": { "store": { "table": "spice_unit",
-        "row": { "content": "$content", "kind": "$kind", "tree": "$tree" } } } }),
-    );
-    json!({ "name": name, "ty": ty, "takes": { "content": "string", "kind": "string" },
-        "steps": steps })
-}
-
-/// The test flows: one per reader, one per table its rows go to, and the version's.
-fn flows() -> Vec<(String, FlowDoc)> {
-    let content = json!({ "content": "string" });
-    let mut docs = vec![
-        decoding("object", 1, "read_header", &["spice_object_class"]),
-        decoding("conversation", 2, "read_prot", &[]),
-        reader(
-            "stb",
-            3,
-            &json!({ "content": "string", "path": "string" }),
-            "read_stb",
-            Some("spice_stb"),
-            &["spice_string"],
-        ),
-        reader(
-            "client_gom",
-            4,
-            &content,
-            "read_client_gom",
-            None,
-            &["spice_gom_type", "spice_gom_field_of", "spice_gom_member"],
-        ),
-        reader("pinf", 5, &content, "read_pinf", None, &["spice_prototype"]),
-        reader(
-            "pbck",
-            6,
-            &content,
-            "read_pbck",
-            None,
-            &["spice_bucket_listed"],
-        ),
-        json!({ "name": "version", "ty": 7, "takes": { "content": "string", "branch": "string" },
-            "steps": [{ "do": "read_version.store", "with": { "store": { "table": "spice_build",
-                "row": { "build": { "$concat": ["$branch", ":", "$code_changelist", ":", "$db_version"] },
-                    "branch": "$branch", "apes_version": "$apes_version",
-                    "code_changelist": "$code_changelist", "db_version": "$db_version" } } } }] }),
-        tree_flow("area", AREA, "read_area"),
-        tree_flow("room", ROOM, "read_room"),
-        tree_flow("xml", XML, "read_xml"),
-        tree_flow("scpt", SCPT, "read_scpt"),
-        tree_flow("dds", DDS, "read_dds"),
-        tree_flow("bnk", BNK, "read_bnk"),
-        tree_flow("wem", WEM, "read_wem"),
-        tree_flow("acb", ACB, "read_acb"),
-        tree_flow("gr2", GR2, "read_gr2"),
-        tree_flow("jba", JBA, "read_jba"),
-        tree_flow("mph", MPH, "read_mph"),
-        tree_flow("amx", AMX, "read_amx"),
-        tree_flow("clo", CLO, "read_clo"),
-        tree_flow("facefx", FACEFX, "read_facefx"),
-        json!({ "name": "sdef", "ty": SDEF, "takes": { "content": "string", "kind": "string" },
-            "steps": [{ "do": "read_sdef" }, each("spice_script_listed"),
-                { "do": "store", "with": { "store": { "table": "spice_unit",
-                    "row": { "content": "$content", "kind": "$kind" } } } }] }),
-        reader(
-            "check",
-            9,
-            &json!({ "build": "string" }),
-            "check",
-            None,
-            &["spice_check"],
-        ),
-    ];
-    for (ty, table, columns) in TABLES {
-        let mut row: Map<String, Value> = columns
-            .iter()
-            .map(|c| ((*c).to_owned(), json!(format!("${c}"))))
-            .collect();
-        // A reader's own row is an object (any); rannoch's shape vocabulary types a list of
-        // objects as list<string>, so a fanned-out row's item is typed string.
-        let item = if ["spice_object", "spice_stb", "spice_decode"].contains(table) {
-            "any"
-        } else {
-            "string"
-        };
-        let mut takes = json!({ "row": item });
-        // An object's row is stored with the tree decode_stream gave it.
-        if *table == "spice_object" {
-            takes["tree"] = json!("string");
-            row.insert("tree".to_owned(), json!("$tree"));
+/// The rows the reader `name` gives for the unit `data` names, its bytes read from `store` by
+/// its content hash, with the unit's `spice_unit` row: its content, kind, size and tree.
+fn read_unit(store: &ByteStore, name: &str, data: &Map<String, Value>) -> Map<String, Value> {
+    let content = data["content"].as_str().unwrap();
+    let bytes = store.get(content).unwrap();
+    let failed = |e: kessel_decode::Error| panic!("{name} {content}: {e}");
+    let mut rows = match reader(name) {
+        Reader::Version => {
+            kessel_decode::read_version(&bytes, data).unwrap_or_else(failed);
+            Map::new()
         }
-        docs.push(json!({ "name": table, "ty": ty, "takes": takes,
-            "steps": [{ "do": "unpack.store", "with": { "store": { "table": table, "row": row } } }] }));
-    }
-    docs.into_iter()
-        .map(|doc| {
-            (
-                format!("{}.json", doc["name"].as_str().unwrap()),
-                serde_json::from_value(doc).unwrap(),
-            )
-        })
-        .collect()
+        Reader::Rows(read) => read(&bytes, data).unwrap_or_else(failed),
+        Reader::Object(header) => {
+            let mut rows = header(&bytes, data).unwrap_or_else(failed);
+            let mut decoded = kessel_decode::decode_stream(&bytes, data).unwrap_or_else(failed);
+            let tree = decoded.remove("tree").unwrap();
+            let object = rows.get_mut("spice_object").and_then(Value::as_object_mut);
+            object.unwrap().insert("tree".to_owned(), tree.clone());
+            rows.extend(decoded);
+            rows.insert("tree".to_owned(), tree);
+            rows
+        }
+        Reader::Tree(read) => {
+            let decoded = read(&bytes);
+            if let Ok(tree) = &decoded {
+                for (_, blob) in tree.blobs() {
+                    store.put(blob).unwrap();
+                }
+            }
+            kessel_decode::gives_tree(name, &data["content"], decoded)
+        }
+    };
+    let tree = rows.remove("tree");
+    let unit = json!({ "content": content, "kind": data["kind"], "size": data.get("size"),
+        "tree": tree });
+    rows.insert("spice_unit".to_owned(), unit);
+    rows
 }
 
-/// A spice for one scenario: its byte store and its database, migrated as the app's build
-/// gathers rannoch's tables and spice's.
+/// A spice for one scenario: its byte store and its database, migrated with spice's migrations.
 struct Spice {
     store: ByteStore,
     db: PathBuf,
@@ -424,21 +267,12 @@ struct Spice {
 impl Spice {
     fn new() -> Self {
         let dir = fresh_dir();
-        let gathered = dir.join("migrations");
-        fs::create_dir_all(&gathered).unwrap();
-        for from in [rannoch_events::MIGRATIONS_DIR, kessel_spice::MIGRATIONS_DIR] {
-            for entry in fs::read_dir(from).unwrap() {
-                let path = entry.unwrap().path();
-                if path.extension().is_some_and(|x| x == "json") {
-                    fs::copy(&path, gathered.join(path.file_name().unwrap())).unwrap();
-                }
-            }
-        }
         let db = dir.join("spice.sqlite");
         let conn = Connection::open(&db).unwrap();
         conn.pragma_update(None, "journal_mode", "WAL").unwrap();
         let mut exec = migratr::RusqliteExecutor::new(conn);
-        migratr::up(&mut exec, &migratr::load_dir(&gathered).unwrap(), None).unwrap();
+        let migrations = migratr::load_dir(Path::new(kessel_spice::MIGRATIONS_DIR)).unwrap();
+        migratr::up(&mut exec, &migrations, None).unwrap();
         Self {
             store: ByteStore::new(dir.join("bytes")),
             db,
@@ -449,89 +283,54 @@ impl Spice {
         Connection::open(&self.db).unwrap()
     }
 
-    /// Runs `events`, each a `ty` and its data, through the actions and the test flows, until
-    /// every event has its 2.
-    fn run(&self, events: Vec<(u16, Map<String, Value>)>) {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let docs = flows();
-        let sigs: Vec<Sig> = serde_json::from_str(kessel_proc::SIGNATURES).unwrap();
-        check(&docs, &sigs)
-            .unwrap_or_else(|errors| panic!("the test flows: {}", errors.join("\n")));
-        let flows =
-            serde_json::to_string(&docs.into_iter().map(|d| d.1).collect::<Vec<_>>()).unwrap();
-        let actions = kessel_proc::actions(&self.store, &self.db);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let processor =
-                Arc::new(Processor::<u16, Value>::new(&flows, actions, self.conn()).unwrap());
-            let (signal, wake) = tokio::sync::mpsc::unbounded_channel();
-            let append = Events::new(self.conn(), signal).with_writes(processor.writes());
-            let rannoch = Rannoch::<u16, Value>::open(Config {
-                append: Some(Arc::new(append)),
-                ..Config::default()
-            })
-            .unwrap();
-            let settings = Settings::new(Duration::from_millis(100));
-            let queue = Queue::start(self.conn(), wake, rannoch.sender(), processor, settings);
-            for (ty, data) in events {
-                let event = Event {
-                    id: Uuid::from_u128(u128::from(NEXT.fetch_add(1, Ordering::Relaxed))),
-                    source: None,
-                    ty,
-                    data: Value::Object(data),
-                    run_at: None,
-                    status: Status::Added,
-                };
-                rannoch.sender().send(event).unwrap();
-            }
-            let reads = self.conn();
-            let pending = "SELECT count(*) FROM _events e WHERE e.status = 0 AND NOT EXISTS \
-                (SELECT 1 FROM _events r WHERE r.source = e.id AND r.status = 2)";
-            for _ in 0..2000 {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                let failed: Option<String> = reads
-                    .query_row("SELECT data FROM _events WHERE status = -1", [], |r| {
-                        r.get(0)
-                    })
-                    .ok();
-                assert!(failed.is_none(), "an event failed: {failed:?}");
-                let (all, left): (i64, i64) = reads
-                    .query_row(
-                        &format!("SELECT (SELECT count(*) FROM _events), ({pending})"),
-                        [],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .unwrap();
-                if all > 0 && left == 0 {
-                    break;
-                }
-            }
-            tokio::task::spawn_blocking(move || rannoch.shutdown())
-                .await
-                .unwrap();
-            tokio::task::spawn_blocking(move || queue.join())
-                .await
-                .unwrap()
-                .unwrap();
-        });
+    /// Runs the up of each event's processor, built by its name, on the event's data, as the
+    /// queue runs an event's one step; each sends its rows to kessel-spice, which writes them
+    /// into the scenario's spice. A unit's event carries its kind, as the producer sends it.
+    fn run(&self, events: Vec<(&str, Map<String, Value>)>) {
+        run_in(&self.store, &self.conn(), &self.db, events);
     }
 
-    /// Stores `unit`'s bytes and gives the event data that names it, with `data`.
+    /// Stores `unit`'s bytes and gives the event data that names it, with its size and `data`.
     fn unit(&self, unit: &[u8], mut data: Map<String, Value>) -> Map<String, Value> {
         data.insert("content".to_owned(), json!(self.store.put(unit).unwrap()));
+        data.insert("size".to_owned(), json!(unit.len()));
         data
     }
 }
 
-/// Loads the scenario's unit through the flow of `ty`, with `data` beside its content hash.
-fn load(world: &mut World, ty: u16, data: Map<String, Value>) {
+/// Runs each event: `build` and `check` through kessel-proc's processors, the check reading
+/// `spice`, and a unit
+/// through its reader `name`, over the byte store `store`; their rows go through kessel-spice to
+/// the database `writes` is open on.
+fn run_in(
+    store: &ByteStore,
+    writes: &Connection,
+    spice: &Path,
+    events: Vec<(&str, Map<String, Value>)>,
+) {
+    let conn = Connection::open(writes.path().unwrap()).unwrap();
+    let rows = Arc::new(kessel_spice::Spice::new(conn));
+    for (name, mut data) in events {
+        if name == "build" || name == "check" {
+            let processor = Processor::new(name, Path::new(""), store, &rows, spice).unwrap();
+            processor
+                .up(data, Uuid::nil())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            continue;
+        }
+        if !data.contains_key("kind") {
+            data.insert("kind".to_owned(), json!(unit_kind(name)));
+        }
+        rows.write(&read_unit(store, name, &data))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// Loads the scenario's unit through the processor `name`, with `data` beside its content hash.
+fn load(world: &mut World, name: &str, data: Map<String, Value>) {
     let spice = Spice::new();
     let event = spice.unit(&world.unit, data);
-    spice.run(vec![(ty, event)]);
+    spice.run(vec![(name, event)]);
     world.spice = Some(spice);
 }
 
@@ -688,12 +487,12 @@ fn node(world: &mut World) {
 #[when("read_header reads it")]
 #[when("read_header reads them")]
 fn read_header(world: &mut World) {
-    load(world, 1, of_kind("object"));
+    load(world, "read_header", of_kind("object"));
 }
 
 #[when("read_prot reads it")]
 fn read_prot(world: &mut World) {
-    load(world, 2, of_kind("node"));
+    load(world, "read_prot", of_kind("node"));
 }
 
 /// The object's name: the text from header byte 42 to its NUL.
@@ -845,7 +644,11 @@ fn title_stb(world: &mut World) {
 #[when("read_stb reads it")]
 fn read_stb(world: &mut World) {
     let path = json!(world.path);
-    load(world, 3, Map::from_iter([("path".to_owned(), path)]));
+    load(
+        world,
+        "read_stb",
+        Map::from_iter([("path".to_owned(), path)]),
+    );
 }
 
 fn stb(world: &World, column: &str) -> Value {
@@ -954,7 +757,7 @@ fn client_gom(world: &mut World) {
 
 #[when("read_client_gom reads it")]
 fn read_client_gom(world: &mut World) {
-    load(world, 4, Map::new());
+    load(world, "read_client_gom", Map::new());
 }
 
 #[then("spice_gom_type holds each record under the u64 at its offset 0x08")]
@@ -1104,21 +907,31 @@ fn version(world: &mut World) {
 
 #[when("read_pinf reads it")]
 fn read_pinf(world: &mut World) {
-    load(world, 5, Map::new());
+    load(world, "read_pinf", Map::new());
 }
 
 #[when("read_pbck reads it")]
 fn read_pbck(world: &mut World) {
-    load(world, 6, Map::new());
+    load(world, "read_pbck", Map::new());
 }
 
 #[when("read_version reads it")]
 fn read_version(world: &mut World) {
-    load(
-        world,
-        7,
-        Map::from_iter([("branch".to_owned(), json!("live"))]),
-    );
+    // As the producer records the build: read_version gives the version's values, and the build
+    // event holding the spice_build row made from them runs the build processor.
+    let read = kessel_decode::read_version(&world.unit, &Map::new()).unwrap();
+    let build = format!("live:{}:{}", read["code_changelist"], read["db_version"]);
+    let row = json!({
+        "build": build,
+        "branch": "live",
+        "apes_version": read["apes_version"],
+        "code_changelist": read["code_changelist"],
+        "db_version": read["db_version"],
+    });
+    let spice = Spice::new();
+    let event = json!({ "spice_build": row, "spice_archive": [] });
+    spice.run(vec![("build", event.as_object().unwrap().clone())]);
+    world.spice = Some(spice);
 }
 
 #[then("spice_prototype holds each record's GUID, read big-endian, with its flag")]
@@ -1311,7 +1124,6 @@ fn restored(unit: &[u8]) -> Vec<u8> {
 
 #[given("an object unit")]
 #[given("an object unit from the live install")]
-#[given("a unit event of kind object from the live install")]
 fn an_object_unit(world: &mut World) {
     world.unit = fixture("abl.sith_warrior.ravage.obj");
     "object".clone_into(&mut world.kind);
@@ -1483,9 +1295,13 @@ fn two_objects(world: &mut World) {
     "object".clone_into(&mut world.kind);
 }
 
-/// The flow of a decoded unit of `kind`.
-fn ty_of(kind: &str) -> u16 {
-    if kind == "node" { 2 } else { 1 }
+/// The processor of a decoded unit of `kind`.
+fn processor_of(kind: &str) -> &'static str {
+    if kind == "node" {
+        "read_prot"
+    } else {
+        "read_header"
+    }
 }
 
 /// Decodes the scenario's unit and its others through their flow, in one spice.
@@ -1494,39 +1310,33 @@ fn decode_all(world: &mut World) {
     let kind = world.kind.clone();
     let events = std::iter::once(&world.unit)
         .chain(&world.others)
-        .map(|unit| (ty_of(&kind), spice.unit(unit, of_kind(&kind))))
+        .map(|unit| (processor_of(&kind), spice.unit(unit, of_kind(&kind))))
         .collect();
     spice.run(events);
     world.spice = Some(spice);
 }
 
-/// Calls `decode_stream` on the scenario's unit outside any flow, with a byte store and no spice.
+/// Runs `decode_stream` on the scenario's unit through the processor that calls it, `read_header`
+/// for an object and `read_prot` for a conversation, with the unit in the byte store and no spice
+/// to read: the spice database the processor is given names no file, and nothing opens it. Its
+/// rows go through kessel-spice to a database of the scenario's own, where the steps after it
+/// read them.
 fn decode_alone(world: &mut World) {
-    let dir = fresh_dir();
-    let store = ByteStore::new(dir.join("bytes"));
-    let spice = dir.join("no-spice.sqlite");
-    let content = store.put(&world.unit).unwrap();
-    let actions = kessel_proc::actions(&store, &spice);
-    let decode = actions
-        .iter()
-        .find(|a| a.sig().action == "decode_stream")
-        .unwrap();
-    let input = Map::from_iter([
-        ("content".to_owned(), json!(content)),
-        ("kind".to_owned(), json!(world.kind)),
-    ]);
-    world.decoded = Some(decode.run(&Value::Null, &input).unwrap());
-    assert!(!spice.exists(), "decode_stream opened spice");
+    let spice = Spice::new();
+    let no_spice = spice.db.with_file_name("no-spice.sqlite");
+    let event = spice.unit(&world.unit, of_kind(&world.kind));
+    let name = processor_of(&world.kind);
+    run_in(&spice.store, &spice.conn(), &no_spice, vec![(name, event)]);
+    assert!(!no_spice.exists(), "decode_stream opened spice");
+    world.spice = Some(spice);
 }
 
 #[when("decode_stream decodes it")]
 #[when("decode_stream decodes them")]
-#[when("the object flow stores the decode")]
 #[when("decode_stream decodes both")]
 #[when("it is decoded")]
 #[when("decode_stream decodes the inner object")]
 #[when("their hashes are computed")]
-#[when("the object flow runs")]
 fn decode_stream(world: &mut World) {
     if world.spice.is_none() && world.kind == "object" && world.path == "no spice" {
         decode_alone(world);
@@ -1694,7 +1504,10 @@ fn a_tree_held(world: &mut World) {
     let spice = Spice::new();
     world.unit = fixture("abl.sith_warrior.ravage.obj");
     "object".clone_into(&mut world.kind);
-    spice.run(vec![(1, spice.unit(&world.unit, of_kind("object")))]);
+    spice.run(vec![(
+        "read_header",
+        spice.unit(&world.unit, of_kind("object")),
+    )]);
     world.spice = Some(spice);
     world.before = Some(tree_rows(world));
 }
@@ -1703,7 +1516,7 @@ fn a_tree_held(world: &mut World) {
 fn decode_another(world: &mut World) {
     let spice = world.spice.as_ref().unwrap();
     let other = restored(&world.unit);
-    spice.run(vec![(1, spice.unit(&other, of_kind("object")))]);
+    spice.run(vec![("read_header", spice.unit(&other, of_kind("object")))]);
 }
 
 #[then("no spice_node, spice_fact or spice_value row is added")]
@@ -1912,36 +1725,17 @@ fn inner_object(world: &World) {
     let region = &world.unit[20 + u32_at(&world.unit, 16) as usize..];
     // C9 or a literal: this object's class id is one byte, 0x19, and its field count 4.
     assert_eq!(region[33..35], [0x19, 0x04]);
-    let (root, facts) = if let Some(out) = &world.decoded {
-        assert_eq!(out["spice_decode"]["status"], "ok");
-        let root = out["spice_node"][0].clone();
-        let facts = out["spice_fact"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|f| f["node"] == 0)
-            .count();
-        (
-            vec![
-                root["node"].clone(),
-                root["tag"].clone(),
-                root["class_id"].clone(),
-            ],
-            facts,
-        )
-    } else {
-        let root = rows(
-            world,
-            "SELECT node, tag, class_id FROM spice_node WHERE parent IS NULL",
-        );
-        let facts = rows(world, "SELECT count(*) FROM spice_fact WHERE node = 0");
-        (
-            root[0].clone(),
-            usize::try_from(facts[0][0].as_i64().unwrap()).unwrap(),
-        )
-    };
-    assert_eq!(root, [json!(0), json!("object"), json!(0x19)]);
-    assert_eq!(facts, 4);
+    assert_eq!(
+        rows(world, "SELECT status FROM spice_decode"),
+        [[json!("ok")]]
+    );
+    let root = rows(
+        world,
+        "SELECT node, tag, class_id FROM spice_node WHERE parent IS NULL",
+    );
+    let facts = rows(world, "SELECT count(*) FROM spice_fact WHERE node = 0");
+    assert_eq!(root, [[json!(0), json!("object"), json!(0x19)]]);
+    assert_eq!(facts, [[json!(4)]]);
 }
 
 #[then("its decode succeeds with a tree that holds no facts")]
@@ -1958,22 +1752,12 @@ fn no_facts(world: &World) {
 
 #[then("it reads one embedded object and the decode ends at its payload's last byte")]
 fn singleton_whole(world: &World) {
-    let out = world.decoded.as_ref().unwrap();
     // A decode that stops short of the payload's last byte fails ("bytes after the object").
-    assert_eq!(
-        out["spice_decode"]["status"], "ok",
-        "{}",
-        out["spice_decode"]
-    );
-    let roots: Vec<&Value> = out["spice_node"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|n| n["parent"].is_null())
-        .collect();
-    assert_eq!(roots.len(), 1);
-    assert_eq!(roots[0]["tag"], "object");
-    assert_eq!(out["spice_decode"]["values_read"], json!(800_805));
+    let decode = rows(world, "SELECT status, error, values_read FROM spice_decode");
+    assert_eq!(decode[0][0], json!("ok"), "{decode:?}");
+    let roots = rows(world, "SELECT tag FROM spice_node WHERE parent IS NULL");
+    assert_eq!(roots, [[json!("object")]]);
+    assert_eq!(decode[0][2], json!(800_805));
 }
 
 /// The facts of the timer node, as (slot, value's tag, value's int).
@@ -2088,19 +1872,6 @@ fn failed_with_zero(world: &World) {
         got[0][2]
     );
     assert_eq!(got[0][3], json!(0));
-}
-
-#[then("its spice_unit and spice_object rows hold tree as the empty text")]
-fn empty_tree(world: &World) {
-    let got = rows(
-        world,
-        "SELECT u.tree, o.tree FROM spice_unit u JOIN spice_object o ON o.content = u.content",
-    );
-    assert_eq!(got, [vec![json!(""), json!("")]]);
-    assert_eq!(
-        rows(world, "SELECT count(*) FROM spice_node"),
-        [vec![json!(0)]]
-    );
 }
 
 #[then(
@@ -2220,41 +1991,7 @@ fn string_ref(world: &World) {
     }
 }
 
-// FR-KESSEL-039: unpack and the object flow.
-
-#[given("a fanned-out row that reaches its child flow as one field holding an object")]
-fn fanned_out(world: &mut World) {
-    mount_stb(world);
-}
-
-#[when("unpack.store runs")]
-fn unpack_store(world: &mut World) {
-    read_stb(world);
-}
-
-#[then("the stored row holds that object's fields as its columns")]
-fn unpacked(world: &World) {
-    let got = rows(
-        world,
-        "SELECT count(*), count(DISTINCT id1), min(content = (SELECT content FROM spice_stb)) \
-         FROM spice_string",
-    );
-    assert_eq!(got[0][0], json!(u32_at(&world.unit, 3)));
-    assert_eq!(got[0][2], json!(1));
-}
-
-#[then("its spice_object row is stored once, after decode_stream, naming its tree")]
-fn object_with_tree(world: &World) {
-    let got = rows(
-        world,
-        "SELECT o.fqn, o.tree = u.tree, length(o.tree) FROM spice_object o \
-         JOIN spice_unit u ON u.content = o.content",
-    );
-    assert_eq!(
-        got,
-        [vec![json!("abl.sith_warrior.ravage"), json!(1), json!(64)]]
-    );
-}
+// FR-KESSEL-039: decode_stream reads no spice.
 
 #[given("a unit of kind object in the byte store and no spice database open")]
 fn no_spice(world: &mut World) {
@@ -2264,41 +2001,17 @@ fn no_spice(world: &mut World) {
 
 #[then("it gives its tree without reading spice")]
 fn tree_without_spice(world: &World) {
-    let out = world.decoded.as_ref().unwrap();
-    assert_eq!(out["spice_decode"]["status"], "ok");
-    assert_eq!(out["tree"].as_str().unwrap().len(), 64);
-    assert_eq!(out["spice_node"][0]["tree"], out["tree"]);
-}
-
-#[given("a spice holding a spice_object row for a unit")]
-fn object_held(world: &mut World) {
-    an_object_unit(world);
-    let spice = Spice::new();
-    let content = spice.store.put(&world.unit).unwrap();
-    spice
-        .conn()
-        .execute(
-            "INSERT INTO spice_object (content, fqn, kind, tree) VALUES (?1, 'first', 'abl', 'x')",
-            [content],
-        )
-        .unwrap();
-    world.spice = Some(spice);
-    world.before = Some(rows(world, "SELECT * FROM spice_object").remove(0));
-}
-
-#[when("the object flow stores a row for the same unit again")]
-fn store_again(world: &mut World) {
-    let spice = world.spice.as_ref().unwrap();
-    spice.run(vec![(1, spice.unit(&world.unit, of_kind("object")))]);
-}
-
-#[then("spice_object still holds the first row, unchanged")]
-fn first_row(world: &World) {
-    let got = rows(world, "SELECT * FROM spice_object");
-    assert_eq!(got, [world.before.clone().unwrap()]);
-    // The flow ran: its unit row is there, with the tree it decoded.
-    let unit = rows(world, "SELECT length(tree) FROM spice_unit");
-    assert_eq!(unit, [vec![json!(64)]]);
+    assert_eq!(
+        rows(world, "SELECT status FROM spice_decode"),
+        [[json!("ok")]]
+    );
+    let tree = rows(world, "SELECT tree FROM spice_unit");
+    assert_eq!(tree[0][0].as_str().unwrap().len(), 64);
+    let nodes = rows(
+        world,
+        "SELECT count(*) FROM spice_node n JOIN spice_unit u ON u.tree = n.tree",
+    );
+    assert_ne!(nodes, [[json!(0)]]);
 }
 
 // FR-KESSEL-038: the check.
@@ -2566,7 +2279,7 @@ fn three_builds(world: &mut World) {
 fn check_runs(world: &mut World) {
     let spice = world.spice.as_ref().unwrap();
     let data = Map::from_iter([("build".to_owned(), json!(world.build))]);
-    spice.run(vec![(9, data)]);
+    spice.run(vec![("check", data)]);
 }
 
 /// The build's `spice_check` rows of `check`, as (subject, expected, found, missing).
@@ -2821,10 +2534,11 @@ fn rev7(world: &mut World, fixture_name: &str, kind: &str) {
     kind.clone_into(&mut world.kind);
 }
 
-/// Decodes `units` through the flow of the scenario's kind, in the scenario's spice or a new one.
+/// Decodes `units` through the processor of the scenario's kind, in the scenario's spice or a new
+/// one.
 fn decode_rev7(world: &mut World, units: &[Vec<u8>]) {
     let spice = world.spice.take().unwrap_or_else(Spice::new);
-    let ty = match world.kind.as_str() {
+    let name = match world.kind.as_str() {
         "area" => AREA,
         "xml" => XML,
         "scpt" => SCPT,
@@ -2843,7 +2557,7 @@ fn decode_rev7(world: &mut World, units: &[Vec<u8>]) {
     };
     let events = units
         .iter()
-        .map(|unit| (ty, spice.unit(unit, of_kind(&world.kind))))
+        .map(|unit| (name, spice.unit(unit, of_kind(&world.kind))))
         .collect();
     spice.run(events);
     world.spice = Some(spice);
@@ -3462,7 +3176,7 @@ fn an_object_and_a_tex(world: &mut World) {
     let object = fixture("abl.sith_warrior.ravage.obj");
     let tex = fixture("dog_horranth_a01_v01_d.tex");
     spice.run(vec![
-        (1, spice.unit(&object, of_kind("object"))),
+        ("read_header", spice.unit(&object, of_kind("object"))),
         (XML, spice.unit(&tex, of_kind("xml"))),
     ]);
     // A GOM field's label comes from the client's names, not from a processor; the scenario
@@ -3952,13 +3666,6 @@ fn rows_and_no_tree(world: &World) {
         [vec![json!(sha256(&world.unit)), json!("sdef"), Value::Null]]
     );
     assert_eq!(tree_rows(world), [json!(0), json!(0), json!(0)]);
-    let sigs: Vec<Sig> = serde_json::from_str(kessel_proc::SIGNATURES).unwrap();
-    let sdef =
-        serde_json::to_value(sigs.iter().find(|s| s.action == "read_sdef").unwrap()).unwrap();
-    assert_eq!(
-        sdef["gives"],
-        json!({ "spice_script_listed": "list<string>" })
-    );
 }
 
 // FR-KESSEL-060: read_dds; FR-KESSEL-046: a buffer read back; FR-KESSEL-051: per-kind counts.

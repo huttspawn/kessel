@@ -1,4 +1,4 @@
-# Generated from FR-KESSEL-032 (revision 12). Do not hand-edit.
+# Generated from FR-KESSEL-032 (revision 13). Do not hand-edit.
 # Fixtures: tests/fixtures/, cut from the live install (~/swtor/Assets) on 2026-12-04;
 # its version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121.
 Feature: Each distinct decoded tree is stored once as nodes and facts, and each distinct value once
@@ -208,10 +208,3 @@ Feature: Each distinct decoded tree is stored once as nodes and facts, and each 
     Given synthetic object bytes whose field stream cannot be decoded
     When decode_stream decodes them
     Then spice_decode holds a row with status failed, the error and values read 0
-
-  @criterion-01a2433c-fab1-7192-a291-fd4f5219f4b6
-  # crate: the kessel app (the flow documents), with kessel-proc's actions
-  Scenario: A failed decode names no tree
-    Given synthetic object bytes whose field stream cannot be decoded
-    When the object flow stores the decode
-    Then its spice_unit and spice_object rows hold tree as the empty text

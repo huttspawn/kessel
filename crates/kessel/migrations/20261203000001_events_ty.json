@@ -1,0 +1,1 @@
+{"up": [{"op": "create_index", "name": "_events_ty", "table": "_events", "columns": ["status", "ty", "id"], "where": "run_at IS NULL"}, {"op": "create_index", "name": "_events_scheduled", "table": "_events", "columns": ["id"], "where": "status = 0 AND run_at IS NOT NULL"}]}

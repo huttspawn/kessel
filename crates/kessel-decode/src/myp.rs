@@ -20,25 +20,37 @@ pub(crate) const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 const FIRST_BLOCK: u64 = 128 * 1024 + 32;
 
 /// One archive: its file name, what its header gives, and its entries.
-pub(crate) struct Archive {
-    pub(crate) name: String,
-    pub(crate) file_tables: u32,
-    pub(crate) file_count: u32,
-    pub(crate) entries: Vec<Entry>,
+#[derive(Debug)]
+pub struct Archive {
+    /// The archive's file name.
+    pub name: String,
+    /// The header's u32 at byte 28, as read.
+    pub file_tables: u32,
+    /// The header's u32 at byte 24.
+    pub file_count: u32,
+    /// Every entry of every file table, in table order.
+    pub entries: Vec<Entry>,
     file: File,
     path: PathBuf,
 }
 
 /// One file entry of an archive's file tables.
 #[derive(Debug, Clone)]
-pub(crate) struct Entry {
-    pub(crate) position: u64,
-    pub(crate) header_size: u32,
-    pub(crate) packed_size: u32,
-    pub(crate) size: u32,
-    pub(crate) key: u64,
-    pub(crate) crc32: u32,
-    pub(crate) compression: u16,
+pub struct Entry {
+    /// Where the entry's per-file header starts in the archive.
+    pub position: u64,
+    /// The per-file header's size; the entry's bytes follow it.
+    pub header_size: u32,
+    /// The entry's bytes as the archive holds them.
+    pub packed_size: u32,
+    /// The entry's bytes decompressed.
+    pub size: u32,
+    /// The lookup3 of the entry's path.
+    pub key: u64,
+    /// The entry's crc32.
+    pub crc32: u32,
+    /// The compression flag: 0 stored, 1 compressed.
+    pub compression: u16,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -54,7 +66,11 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
 impl Archive {
     /// Reads the header and every file table of the archive at `path`; an entry at position 0 is
     /// an empty slot and is not an entry.
-    pub(crate) fn open(path: &Path) -> Result<Self, Error> {
+    ///
+    /// # Errors
+    /// [`Error::Io`] when the file cannot be read and [`Error::Archive`] when it is not an MYP
+    /// archive or its file table list returns to a table it has been through.
+    pub fn open(path: &Path) -> Result<Self, Error> {
         let io = |source| Error::Io {
             path: path.to_owned(),
             source,
@@ -126,14 +142,21 @@ impl Archive {
     }
 
     /// The bytes of `entry`, decompressed.
-    pub(crate) fn read(&mut self, entry: &Entry) -> Result<Vec<u8>, Error> {
+    ///
+    /// # Errors
+    /// [`Error::Io`] when the archive cannot be read and [`Error::Archive`] when the entry does
+    /// not decompress.
+    pub fn read(&mut self, entry: &Entry) -> Result<Vec<u8>, Error> {
         let packed = self.packed(entry, u64::MAX)?;
         decompress(entry, &packed).map_err(|e| self.entry_error(entry, &e))
     }
 
     /// The first `n` bytes of `entry`, decompressed, or fewer when the entry is shorter. A zstd
     /// entry decodes only its first block, so `n` is at most a block (128 KB).
-    pub(crate) fn head(&mut self, entry: &Entry, n: u64) -> Result<Vec<u8>, Error> {
+    ///
+    /// # Errors
+    /// As [`Archive::read`].
+    pub fn head(&mut self, entry: &Entry, n: u64) -> Result<Vec<u8>, Error> {
         let packed = self.packed(entry, FIRST_BLOCK)?;
         let mut head = Vec::new();
         let read = match (entry.compression, packed.starts_with(&ZSTD_MAGIC)) {
@@ -175,5 +198,42 @@ fn decompress(entry: &Entry, packed: &[u8]) -> Result<Vec<u8>, String> {
             Ok(out)
         }
         (flag, _) => Err(format!("compression flag {flag}")),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::Archive;
+
+    /// An archive whose header gives `file_count` at byte 24 and `file_tables` at byte 28, and
+    /// whose chain is two tables of one stored entry each.
+    fn archive(file_count: u32, file_tables: u32) -> Vec<u8> {
+        let mut b = b"MYP\0".to_vec();
+        b.resize(40, 0);
+        b[12..20].copy_from_slice(&40_u64.to_le_bytes());
+        b[24..28].copy_from_slice(&file_count.to_le_bytes());
+        b[28..32].copy_from_slice(&file_tables.to_le_bytes());
+        let second: u64 = 40 + 12 + 34;
+        for (key, next) in [(1_u64, second), (2, 0)] {
+            b.extend_from_slice(&1_u32.to_le_bytes());
+            b.extend_from_slice(&next.to_le_bytes());
+            let mut entry = [0_u8; 34];
+            entry[0..8].copy_from_slice(&1_u64.to_le_bytes());
+            entry[20..28].copy_from_slice(&key.to_le_bytes());
+            b.extend_from_slice(&entry);
+        }
+        b
+    }
+
+    #[test]
+    fn the_header_gives_file_tables_at_28_and_the_file_count_at_24_and_the_chain_is_followed() {
+        let path = std::env::temp_dir().join(format!("kessel-myp-{}.tor", std::process::id()));
+        std::fs::write(&path, archive(7, 1)).unwrap();
+        let read = Archive::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((read.file_tables, read.file_count), (1, 7));
+        let keys: Vec<u64> = read.entries.iter().map(|e| e.key).collect();
+        assert_eq!(keys, [1, 2]);
     }
 }

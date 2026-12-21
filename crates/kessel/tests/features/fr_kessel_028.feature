@@ -1,7 +1,8 @@
-# Generated from FR-KESSEL-028 (revision 10). Do not hand-edit.
+# Generated from FR-KESSEL-028 (revision 14). Do not hand-edit.
 # Fixtures: tests/fixtures/, cut from the live install (~/swtor/Assets) and the 8.0 PTS install (~/swtor-pts/Assets) on 2026-12-04;
 # live version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121;
 # PTS version.txt: apesVersion=2676.25.0, codeChangelist=1079511, dbVersion=20250326000554.
+# tests/fixtures/mixed/ and tests/fixtures/chain/, cut from the live install on 2026-12-20: its version.txt: apesVersion=3127.1.1, codeChangelist=1079924, dbVersion=20261211021423.
 Feature: Each load records the build, every archive and every archive entry
 
   @criterion-01a24289-b5fe-7d72-8e12-32a929429788
@@ -13,10 +14,10 @@ Feature: Each load records the build, every archive and every archive entry
 
   @criterion-01a24289-b5fe-7d72-8e12-32ba3668235f
   # crate: the kessel app
-  Scenario: An archive's file tables and file count are recorded
+  Scenario: An archive's file tables and file count are recorded as read
     Given an archive of the build
     When kessel's agent loads the build
-    Then spice_archive holds the archive's file table count and file count as its MYP header gives them
+    Then spice_archive records the archive with the file-table count and the file count its header gives
 
   @criterion-01a24289-b5fe-7d72-8e12-32cad4883352
   # crate: the kessel app
@@ -34,10 +35,10 @@ Feature: Each load records the build, every archive and every archive entry
 
   @criterion-01a24289-b5fe-7d72-8e12-32e5db7b415b
   # crate: the kessel app
-  Scenario: A file no kind matches carries no content
+  Scenario: A file no kind matches is not recorded
     Given the archive entry for /resources/global.dep, which no kind matches
     When kessel's agent loads the build
-    Then its spice_file row has no content
+    Then spice holds no spice_file row for it
 
   @criterion-01a24289-b5fe-7d72-8e12-32fa27ba8931
   # crate: the kessel app
@@ -109,9 +110,24 @@ Feature: Each load records the build, every archive and every archive entry
     When kessel's agent loads it with --branch live and --valid naming a day
     Then the producer sends one spice_build event holding build, branch, valid_ms, apes_version, code_changelist, db_version and steam_buildid
 
+  @criterion-01a24357-7e97-7dd2-a5bd-59d0731947b0
+  # crate: the kessel app
+  Scenario: The build row comes from the build event alone
+    Given a fixture assets directory cut from the live install holding version.txt
+    When kessel's agent loads it
+    Then spice_build holds one row for the build, the one the producer sent, and version.txt's read wrote none
+
   @criterion-01a24357-7e97-7dd2-a5bd-59ec079f2507
   # crate: the kessel app
-  Scenario: One event per build, archive and file row
-    Given an archive of the live install
+  Scenario: A build is sent as one build event and one read event per entry it reads
+    Given a fixture assets directory cut from the live install holding version.txt, one bucket file and one file of no kind kessel reads
+    When kessel's agent loads it
+    Then the producer sent one build event, holding the spice_build row and the archive's spice_archive row, and one read event for version.txt and one for the bucket file
+    And no event for the file of no kind kessel reads
+
+  @criterion-01a2437d-e9fa-7270-98e8-fc7d7afe860f
+  # crate: the kessel app
+  Scenario: Every table of the chain is read whatever the header says
+    Given an archive of the live install whose header misstates the length of its file-table chain
     When kessel's agent loads the build
-    Then the producer sends one event for each spice_archive row and each spice_file row of that archive
+    Then spice_file holds a row for every entry kessel reads in every table of that archive's chain
