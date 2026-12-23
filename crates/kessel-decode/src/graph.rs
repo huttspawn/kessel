@@ -103,7 +103,7 @@ pub fn types(bytes: &[u8], kind: &str) -> Result<Decoded, Error> {
         "object" => text_at(bytes, 42, "name")?.0,
         other => return Err(Error::Layout(format!("no unit kind {other}"))),
     };
-    let class = u64_at(bytes, 16, "template id")?.cast_unsigned();
+    let class = u64_at(bytes, 16, "class id")?.cast_unsigned();
     let name = classes()
         .get(&class)
         .map_or_else(|| format!("{class:016x}"), |&name| name.to_owned());

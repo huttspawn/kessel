@@ -28,7 +28,7 @@ pub(crate) const UNSIGNED: u16 = 0x101;
 pub(crate) const SIGNED: u16 = 0x102;
 pub(crate) const REAL: u16 = 0x103;
 
-/// A container's kind, and its code in the canonical bytes.
+/// A container's kind, and its code in the canonical bytes and in `spice_node`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Object = 1,
@@ -40,21 +40,6 @@ pub(crate) enum Kind {
     Element = 6,
     Record = 7,
     Chunk = 8,
-}
-
-impl Kind {
-    fn tag(self) -> &'static str {
-        match self {
-            Self::Object => "object",
-            Self::List => "list",
-            Self::Map => "map",
-            Self::Tuple => "tuple",
-            Self::Timer => "timer",
-            Self::Element => "element",
-            Self::Record => "record",
-            Self::Chunk => "chunk",
-        }
-    }
 }
 
 /// A scalar: its tag and the columns of `spice_value` it fills.
@@ -547,10 +532,16 @@ impl Rows {
             ("tree", json!(tree)),
             ("node", json!(number)),
             ("parent", json!(parent)),
-            ("tag", json!(node.kind.tag())),
+            ("kind", json!(node.kind as u8)),
             ("class_id", json!(node.class_id.map(u64::cast_signed))),
         ]));
-        for fact in &node.facts {
+        for (place, fact) in node.facts.iter().enumerate() {
+            // The canonical bytes count an object's field id as its slot; its row holds the
+            // field's place in the object, its field naming the id.
+            let slot = match node.kind {
+                Kind::Object => json!(place),
+                _ => json!(fact.slot.cast_signed()),
+            };
             let key = fact.key.as_ref().map(|k| self.value(k));
             let (value, child) = match &fact.held {
                 Held::Value(v) => (Some(self.value(v)), None),
@@ -559,7 +550,7 @@ impl Rows {
             self.facts.push(row([
                 ("tree", json!(tree)),
                 ("node", json!(number)),
-                ("slot", json!(fact.slot.cast_signed())),
+                ("slot", slot),
                 ("field", json!(fact.field.map(u64::cast_signed))),
                 ("value", json!(value)),
                 ("key", json!(key)),
@@ -572,7 +563,7 @@ impl Rows {
 
 /// A unit's tree, as its `tree` key, its `spice_node`, `spice_fact` and `spice_value` rows and its
 /// `spice_decode` row. A stream that does not decode gives a failed `spice_decode` row, no rows of
-/// a tree, and an empty `tree`. It returns a `Result` to share the readers' signature.
+/// a tree, and a null `tree`. It returns a `Result` to share the readers' signature.
 ///
 /// # Errors
 /// None: a stream that does not decode gives a failed `spice_decode` row.
@@ -596,7 +587,7 @@ pub fn decode_stream(b: &[u8], input: &Map<String, Value>) -> Result<Map<String,
         Ok(root) => root,
         Err(e) => {
             return Ok(gives([
-                ("tree", json!("")),
+                ("tree", Value::Null),
                 ("spice_decode", decode_row("failed", Some(e.to_string()), 0)),
                 ("spice_node", json!([])),
                 ("spice_fact", json!([])),
@@ -708,7 +699,7 @@ impl Tree {
 /// A rev 7 processor's output: its tree's `tree` key and its `spice_node`, `spice_fact`,
 /// `spice_value` and `spice_label` rows, and its `spice_decode` row under `decoder`, with the
 /// bytes unread. A unit that does not decode gives a failed `spice_decode` row, no other rows,
-/// and an empty `tree`.
+/// and a null `tree`.
 #[must_use]
 pub fn gives_tree(
     decoder: &str,
@@ -748,7 +739,7 @@ pub fn gives_tree(
             ])
         }
         Err(e) => gives([
-            ("tree", json!("")),
+            ("tree", Value::Null),
             (
                 "spice_decode",
                 decode_row("failed", Some(e.to_string()), 0, None),
@@ -850,5 +841,181 @@ mod tests {
     #[test]
     fn an_unknown_kind_is_refused() {
         assert!(decode(&[], "stb").is_err());
+    }
+
+    /// What `decode_stream` gives for the object unit `b`.
+    fn given(b: &[u8]) -> Map<String, Value> {
+        decode_stream(
+            b,
+            &gives([("content", json!("c")), ("kind", json!("object"))]),
+        )
+        .unwrap()
+    }
+
+    /// The rows of the object `stream` holds.
+    fn rows(stream: &[u8]) -> Rows {
+        let mut rows = Rows::default();
+        rows.node("t", &read(stream).unwrap(), None);
+        rows
+    }
+
+    /// The rows of `list` whose `column` is `of`, each as its `columns`.
+    fn picked(list: &[Value], column: &str, of: &Value, columns: &[&str]) -> Vec<Vec<Value>> {
+        list.iter()
+            .filter(|r| r[column] == *of)
+            .map(|r| columns.iter().map(|c| r[*c].clone()).collect())
+            .collect()
+    }
+
+    const RAVAGE: &[u8] =
+        include_bytes!("../../kessel-proc/tests/fixtures/abl.sith_warrior.ravage.obj");
+
+    /// The canonical bytes of node `node`, rebuilt from the rows `decode_stream` gave.
+    fn canonical(rows: &Map<String, Value>, node: &Value, out: &mut Vec<u8>) {
+        let hash = |name: &Value| -> Vec<u8> {
+            let name = name.as_str().unwrap();
+            (0..32)
+                .map(|i| u8::from_str_radix(&name[2 * i..2 * i + 2], 16).unwrap())
+                .collect()
+        };
+        let nodes = rows["spice_node"].as_array().unwrap();
+        let [kind, class] = &picked(nodes, "node", node, &["kind", "class_id"])[0][..] else {
+            panic!("node {node}")
+        };
+        out.push(u8::try_from(kind.as_u64().unwrap()).unwrap());
+        out.extend(class.as_i64().unwrap_or(0).to_le_bytes());
+        let facts = rows["spice_fact"].as_array().unwrap();
+        let columns = ["slot", "field", "key", "value", "child"];
+        let mut facts = picked(facts, "node", node, &columns);
+        // An object's fact counts its field id as its slot here.
+        let slot = |f: &[Value]| f[usize::from(*kind == json!(1))].as_i64().unwrap();
+        facts.sort_by_key(|f| slot(f).cast_unsigned());
+        out.extend(u32::try_from(facts.len()).unwrap().to_le_bytes());
+        for f in facts {
+            out.extend(slot(&f).to_le_bytes());
+            out.extend(f[1].as_i64().unwrap_or(0).to_le_bytes());
+            out.extend(if f[2].is_null() {
+                vec![0; 32]
+            } else {
+                hash(&f[2])
+            });
+            if f[4].is_null() {
+                out.push(0);
+                out.extend(hash(&f[3]));
+            } else {
+                out.push(1);
+                canonical(rows, &f[4], out);
+            }
+        }
+    }
+
+    /// FR-KESSEL-032, 9906ae760806: the sha256 `spice_tree` holds; kessel-spice's own test shows
+    /// it held once beside the tree's integer.
+    #[test]
+    fn a_tree_is_told_by_the_sha256_of_its_roots_canonical_bytes() {
+        let rows = given(RAVAGE);
+        let mut bytes = Vec::new();
+        canonical(&rows, &json!(0), &mut bytes);
+        assert_eq!(rows["tree"], json!(hex(&Sha256::digest(&bytes))));
+    }
+
+    /// FR-KESSEL-032, 993d9aef3022.
+    #[test]
+    fn a_container_is_a_node_with_its_parent_kind_and_class() {
+        // An object of class 1 whose field 5 holds a list of 10 and 20.
+        let rows = rows(&[1, 1, 5, 0x07, 1, 2, 2, 0, 10, 1, 20]);
+        assert_eq!(
+            rows.nodes,
+            [
+                json!({ "tree": "t", "node": 0, "parent": null, "kind": 1, "class_id": 1 }),
+                json!({ "tree": "t", "node": 1, "parent": 0, "kind": 2, "class_id": null }),
+            ]
+        );
+    }
+
+    /// FR-KESSEL-032, 9944f1849cf8.
+    #[test]
+    fn a_field_is_a_fact_at_its_place_naming_its_id() {
+        // Fields 0x10 and, by a delta of 1, 0x11, both unsigned numbers.
+        let rows = rows(&[1, 2, 0x10, 0x01, 7, 1, 0x01, 8]);
+        assert_eq!(
+            picked(&rows.facts, "node", &json!(0), &["slot", "field"]),
+            [[json!(0), json!(0x10)], [json!(1), json!(0x11)]]
+        );
+    }
+
+    /// FR-KESSEL-032, 99753d77ef13.
+    #[test]
+    fn a_tuples_elements_are_facts_by_position_from_1() {
+        let rows = given(include_bytes!(
+            "../../kessel-proc/tests/fixtures/lgcVentures_Prototype.obj"
+        ));
+        let list = |name: &str| rows[name].as_array().unwrap();
+        let slots: Vec<_> = picked(list("spice_node"), "kind", &json!(4), &["node"])
+            .iter()
+            .map(|n| picked(list("spice_fact"), "node", &n[0], &["slot", "field"]))
+            .filter(|facts| facts.len() == 3)
+            .collect();
+        assert!(!slots.is_empty());
+        for facts in slots {
+            assert_eq!(facts, [1, 2, 3].map(|slot| [json!(slot), Value::Null]));
+        }
+    }
+
+    /// FR-KESSEL-032, 999c9be18b21: the sha256 `spice_value` holds; kessel-spice's own test shows
+    /// the value held once.
+    #[test]
+    fn a_scalar_is_told_by_the_sha256_of_its_canonical_bytes() {
+        let sha = |parts: &[&[u8]]| hex(&Sha256::digest(parts.concat()));
+        // Fields holding -5, 1.5, "hi" and the vector 1, -2.5, 3.25, then 9 twice.
+        let mut stream = vec![1, 6, 1, 0x02, 0xC0, 5, 1, 0x04];
+        stream.extend(1.5_f32.to_le_bytes());
+        stream.extend([1, 0x06, 2, b'h', b'i', 1, 0x12]);
+        let vector = [1.0_f32, -2.5, 3.25];
+        stream.extend(vector.iter().flat_map(|v| v.to_le_bytes()));
+        stream.extend([1, 0x01, 9, 1, 0x01, 9]);
+        let rows = rows(&stream);
+        let vector: Vec<u8> = vector
+            .iter()
+            .flat_map(|v| f64::from(*v).to_le_bytes())
+            .collect();
+        let nine = sha(&[&[1, 0], &9_i64.to_le_bytes()]);
+        let named = picked(&rows.facts, "node", &json!(0), &["value"]).concat();
+        assert_eq!(
+            named,
+            [
+                sha(&[&[2, 0], &(-5_i64).to_le_bytes()]),
+                sha(&[&[4, 0], &1.5_f64.to_le_bytes()]),
+                sha(&[&[6, 0], &2_u32.to_le_bytes(), b"hi"]),
+                sha(&[&[0x12, 0], &vector]),
+                nine.clone(),
+                nine,
+            ]
+        );
+        assert_eq!(rows.values.len(), 5);
+    }
+
+    /// FR-KESSEL-032, 3c5465cdfd11.
+    #[test]
+    fn a_timers_numbers_are_facts_by_position_from_1() {
+        // No object of an install holds a timer; this is claim 31's layout of 01a1c428: state
+        // since 0, state 1, flag 1, five zeros, marker 0xDEADBEEF, script 0, then ticks 7 and -8.
+        let timer = [
+            0, 1, 1, 0, 0, 0, 0, 0, 0xCB, 0xDE, 0xAD, 0xBE, 0xEF, 0, 7, 0xC0, 8,
+        ];
+        let rows = rows(&[&[1, 1, 5, 0x11][..], &timer].concat());
+        assert_eq!(rows.nodes[1]["kind"], 5);
+        let got: Vec<(Value, Value)> = picked(&rows.facts, "node", &json!(1), &["slot", "value"])
+            .into_iter()
+            .map(|f| {
+                let value = &rows.values[f[1].as_str().unwrap()];
+                (f[0].clone(), value["int"].clone())
+            })
+            .collect();
+        let expected: Vec<(Value, Value)> = (1..)
+            .zip([0, 1, 1, 0, 0, 0, 0, 0, TICKS, 0, 7, -8])
+            .map(|(slot, n)| (json!(slot), json!(n)))
+            .collect();
+        assert_eq!(got, expected);
     }
 }
