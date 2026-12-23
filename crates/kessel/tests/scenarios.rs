@@ -2578,8 +2578,8 @@ fn the_codex_tree(world: &mut World) {
     assert!(!facts.is_empty());
     assert_eq!(
         held(&format!(
-            "SELECT lower(hex(t.hash)), f.node, f.slot, i.id, lower(hex(v.hash)), \
-             lower(hex(k.hash)), f.child FROM spice_fact f JOIN spice_tree t USING (tree) \
+            "SELECT lower(hex(t.hash)), f.node, f.slot, i.id, \
+             nullif(lower(hex(v.hash)), ''), nullif(lower(hex(k.hash)), ''), f.child FROM spice_fact f JOIN spice_tree t USING (tree) \
              LEFT JOIN spice_id i ON i.n = f.field LEFT JOIN spice_value v ON v.value = f.value \
              LEFT JOIN spice_value k ON k.value = f.key WHERE t.hash = X'{tree}'"
         )),
