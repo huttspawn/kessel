@@ -7,7 +7,8 @@
 //! reader gives a row as an object whose fields are its table's columns, and the rows a unit fans
 //! out into as a list of such objects, each named after its table; `read_version` gives its three
 //! values as fields. Numbers above `i64::MAX` (GUIDs, class ids) are given as their bits in an i64,
-//! as spice stores them.
+//! as spice stores them. A tree's rows name the tree and its values by their sha256, and its
+//! classes and fields by their 64-bit ids; the integers that stand for them are spice's own.
 //!
 //! Each rev 7 reader (`read_area`, `read_room`, `read_xml`, `read_scpt`, `read_dds`, `read_bnk`,
 //! `read_wem`, `read_acb`, and the model and animation readers `read_gr2`, `read_jba`, `read_mph`,
