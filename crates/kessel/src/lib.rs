@@ -6,7 +6,8 @@
 //! sends one read event per entry of a kind kessel reads, `{"build", "archive", "key", "crc32",
 //! "kind"}` with `path` for a string table, naming the entry and carrying none of its bytes. An
 //! entry of any other kind gets no event. Numbers above `i64::MAX` (keys) are sent as their bits
-//! in an i64, as spice stores them. The event type numbers are in [`ty`].
+//! in an i64, as spice stores them. A build that comes out of order after those spice holds is
+//! refused before its build event. The event type numbers are in [`ty`].
 //!
 //! Each event runs one kessel-proc processor, which [`registry`] registers under the event's type
 //! and the app's flow documents, in `flows/`, name: one document per processor, named after it and
@@ -114,6 +115,9 @@ pub enum Error {
     /// The spice database could not be read.
     #[error("spice: {0}")]
     Spice(#[from] rusqlite::Error),
+    /// The build comes out of order after the builds spice holds, for the reason it gives.
+    #[error("{0}")]
+    Order(String),
     /// The build event ended with a -1.
     #[error("the build event: {0}")]
     Build(String),
@@ -180,7 +184,8 @@ pub fn registry(
 /// # Errors
 /// [`Error`] when an archive or `_events` cannot be read, a file of a kind kessel reads does not
 /// read as that kind where the producer reads it, the install has no version.txt, rannoch
-/// refuses an event, or the build event ends with a -1.
+/// refuses an event, or the build event ends with a -1; [`Error::Order`], with nothing sent, when
+/// the build comes out of order.
 pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<(String, String, usize), Error> {
     let mut archives = archives(load.assets)?;
     let names: Vec<&str> = archives.iter().map(|a| a.name.as_str()).collect();
@@ -195,6 +200,7 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<(String, String,
         })
         .collect();
     let reads = Connection::open_with_flags(load.spice, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    in_order(&reads, load, &build)?;
     let since = since();
     send(
         sender,
@@ -222,6 +228,51 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<(String, String,
     }
     Ok((build, since, sent))
 }
+
+/// Checks that `build` may be loaded on `load`'s branch and day after the builds spice holds: the
+/// branch holds no build of a later day and no other build of that day, and for a PTS build spice
+/// holds a live build of that day or earlier.
+///
+/// # Errors
+/// [`Error::Order`] with the reason when it may not.
+fn in_order(reads: &Connection, load: &Load, build: &str) -> Result<(), Error> {
+    let (branch, day) = (load.branch.name(), load.valid);
+    let valid_ms = build::valid_ms(day)?;
+    let held: Option<(String, bool)> = reads
+        .query_row(
+            IN_THE_WAY,
+            rusqlite::params![branch, valid_ms, build],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((held, newer)) = held {
+        let what = if newer {
+            "a newer build"
+        } else {
+            "another build of that day"
+        };
+        return Err(Error::Order(format!(
+            "--valid {day}: {branch} holds {what}, {held}"
+        )));
+    }
+    if load.branch == Branch::Pts
+        && !reads.query_row(LIVE_BESIDE, [valid_ms], |r| r.get::<_, bool>(0))?
+    {
+        return Err(Error::Order(format!(
+            "--valid {day}: no live build of that day or earlier is held"
+        )));
+    }
+    Ok(())
+}
+
+/// The newest build of the branch `?1` whose day is after `?2`, or is `?2` when it is not the
+/// build `?3`, and whether its day is after.
+const IN_THE_WAY: &str = "SELECT build, valid_ms > ?2 FROM spice_build WHERE branch = ?1 \
+    AND (valid_ms > ?2 OR (valid_ms = ?2 AND build <> ?3)) ORDER BY valid_ms DESC LIMIT 1";
+
+/// Whether spice holds a live build whose day is `?1` or earlier.
+const LIVE_BESIDE: &str =
+    "SELECT EXISTS (SELECT 1 FROM spice_build WHERE branch = 'live' AND valid_ms <= ?1)";
 
 /// Waits until the build event of `build`, whose id comes after `since`, has its 2:
 /// its rows are in spice and it is not left to do. A trimmed lane deletes an event with its 2
@@ -459,7 +510,7 @@ mod tests {
     use rusqlite::Connection;
     use tokio::time::{Instant, timeout};
 
-    use super::{Error, ty, until_read};
+    use super::{Branch, Error, Load, in_order, ty, until_read};
 
     const BUILD: &str = "live:1:1";
     const SINCE: &str = "00000000-0000-7000-8000-000000000000";
@@ -495,6 +546,29 @@ mod tests {
             rusqlite::params![id, source, ty::READ, data, status],
         )
         .unwrap();
+    }
+
+    /// FR-KESSEL-043, rule 01a2a4cc-2ebc-7037-8a4c-ab246e3327f5.
+    #[test]
+    fn another_build_of_a_day_its_branch_holds_is_refused() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE spice_build (build TEXT PRIMARY KEY, branch TEXT, valid_ms INTEGER); \
+             INSERT INTO spice_build VALUES ('live:1:1', 'live', 1796342400000);",
+        )
+        .unwrap();
+        let load = Load {
+            assets: "".as_ref(),
+            branch: Branch::Live,
+            valid: "2026-12-04",
+            spice: "".as_ref(),
+        };
+        let refused = in_order(&conn, &load, "live:2:2").unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "--valid 2026-12-04: live holds another build of that day, live:1:1"
+        );
+        in_order(&conn, &load, BUILD).unwrap();
     }
 
     #[tokio::test(start_paused = true)]

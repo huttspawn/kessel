@@ -1,7 +1,8 @@
 //! Runs the kessel app's scenarios from `tests/features/`: FR-KESSEL-027's byte store, FR-KESSEL-028's
 //! build, archive and file rows, FR-KESSEL-029's units and kinds, FR-KESSEL-030's read events,
 //! delta and check event, FR-KESSEL-032's and FR-KESSEL-039's read step, FR-KESSEL-041's load
-//! lanes, FR-KESSEL-043's `kessel load`, FR-KESSEL-048's rev 6 kinds kept, and FR-KESSEL-070 to
+//! lanes, FR-KESSEL-043's `kessel load` and the builds it refuses, FR-KESSEL-038's objects gone
+//! missing between builds, FR-KESSEL-048's rev 6 kinds kept, and FR-KESSEL-070 to
 //! 072's eras: decoded in the load's flows, compared by ryll and published in the live line's
 //! views file, and FR-KESSEL-078's and 079's nodes and edges, written by ryll from the graph step's
 //! facts.
@@ -121,6 +122,8 @@ const NO_DIALOGUE: &str = "cnv.test.alex.taxi";
 /// The day the valid-time scenarios give, and its 00:00 UTC in milliseconds.
 const DAY: &str = "2026-11-12";
 const DAY_MS: i64 = 1_794_441_600_000;
+/// The day a scenario's next build is loaded on, after [`DAY`].
+const NEXT_DAY: &str = "2026-11-13";
 
 /// What a scenario holds between its steps.
 struct World {
@@ -368,7 +371,7 @@ fn archives(dir: &Path) -> Vec<PathBuf> {
 
 /// A copy of the live fixtures in which each entry `change` gives replaces the entry under its
 /// key, `extra` archives are added, and the version.txt is the PTS's when `next` is set, so the
-/// copy is a build of its own.
+/// copy is a build of its own, loaded on the next day.
 fn install(world: &mut World, change: &[Entry], extra: &[(&str, Vec<Entry>)], next: bool) {
     copy_of(world, &fixtures("live"), change, extra, next);
 }
@@ -405,6 +408,9 @@ fn copy_of(
     }
     for (name, entries) in extra {
         write_archive(&dir.join(name), entries);
+    }
+    if next {
+        NEXT_DAY.clone_into(&mut world.valid);
     }
     world.install.clone_from(&dir);
     world.dirs.push(dir);
@@ -983,6 +989,15 @@ fn loads_live(world: &mut World) {
 #[when("kessel's agent loads it as a PTS build")]
 #[when("kessel's agent loads it with --branch pts")]
 fn loads_pts(world: &mut World) {
+    // The live build the PTS build stands beside.
+    let spice = world.spice.get_or_insert_with(Spice::new);
+    spice
+        .conn()
+        .execute(
+            "INSERT INTO spice_build (build, branch, valid_ms) VALUES ('live:1:1', 'live', ?1)",
+            [DAY_MS],
+        )
+        .unwrap();
     world.branch = Branch::Pts;
     load(world);
 }
@@ -1050,7 +1065,10 @@ fn the_pts_install(world: &mut World) {
 
 #[then("spice_build records the build's branch as pts")]
 fn branch_pts(world: &mut World) {
-    let got = rows(world, "SELECT build, branch FROM spice_build");
+    let got = rows(
+        world,
+        "SELECT build, branch FROM spice_build WHERE build != 'live:1:1'",
+    );
     assert_eq!(got, [[json!("pts:1079511:20250326000554"), json!("pts")]]);
 }
 
@@ -1225,7 +1243,10 @@ fn pts_appmanifest(world: &mut World) {
 #[then("spice_build records that buildid as steam_buildid")]
 fn steam_buildid_pts(world: &mut World) {
     assert_eq!(
-        rows(world, "SELECT steam_buildid FROM spice_build"),
+        rows(
+            world,
+            "SELECT steam_buildid FROM spice_build WHERE branch = 'pts'"
+        ),
         [[json!(27_065_213)]]
     );
 }
@@ -2887,11 +2908,18 @@ fn log_off(world: &mut World) {
 
 // FR-KESSEL-027 and 043: kessel load, as kessel's agent runs it.
 
-/// Runs `kessel load` on the scenario's install as the live branch on the scenario's day, with a
-/// settings file of its own that names its own byte store root, spice database and views folder;
-/// the scenario's spice is the one it wrote.
+/// Runs `kessel load` on the scenario's install as the scenario's branch on the scenario's day,
+/// with a settings file of its own that names its own byte store root, spice database and views
+/// folder; the scenario's spice is the one it wrote, and its next `kessel load` runs on the same.
 fn run_kessel_load(world: &mut World) {
-    let dir = fresh_dir();
+    let dir = world
+        .spice
+        .as_ref()
+        .map_or_else(fresh_dir, |s| s.db.parent().unwrap().to_owned());
+    let branch = match world.branch {
+        Branch::Live => "live",
+        Branch::Pts => "pts",
+    };
     let committed = settings_text();
     let (root, db) = (dir.join("root-from-settings"), dir.join("spice.sqlite"));
     let views = dir.join("views-from-settings");
@@ -2913,7 +2941,7 @@ fn run_kessel_load(world: &mut World) {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_kessel"))
         .arg("load")
         .arg(&world.install)
-        .args(["--branch", "live", "--valid", &world.valid])
+        .args(["--branch", branch, "--valid", &world.valid])
         .env("KESSEL_SETTINGS", dir.join("settings.toml"))
         .current_dir(&dir)
         .output()
@@ -2966,11 +2994,6 @@ fn kessel_load_refuses_settings_without_the_load_lane() {
     assert!(!db.exists() && !bytes.exists());
 }
 
-#[given("an assets directory holding a build")]
-fn an_assets_directory(world: &mut World) {
-    small_install(world, &[0]);
-}
-
 #[given("an assets directory holding a build whose check will list a missing prototype")]
 fn a_build_missing_a_prototype(world: &mut World) {
     // prototypes.info registers every prototype of the build, and the cut install holds the
@@ -2992,25 +3015,10 @@ fn a_build_kessel_load_loaded(world: &mut World) {
     assert!(cli(world).status.success(), "{cli:?}", cli = cli(world));
 }
 
-#[when("kessel's agent runs kessel load on it with --branch live and --valid naming a day")]
 #[when("kessel's agent runs kessel load on it and the load and its check finish")]
 #[when("kessel's agent runs kessel load")]
 fn runs_kessel_load(world: &mut World) {
     run_kessel_load(world);
-}
-
-#[then("spice_build holds the build with branch live")]
-fn built_as_live(world: &mut World) {
-    assert!(cli(world).status.success(), "{:?}", cli(world));
-    let got = rows(world, "SELECT build, branch, valid_ms FROM spice_build");
-    assert_eq!(
-        got,
-        [[
-            json!("live:1078953:20261107163121"),
-            json!("live"),
-            json!(DAY_MS)
-        ]]
-    );
 }
 
 #[then("the command exits 0")]
@@ -3025,7 +3033,7 @@ fn exits_0(world: &mut World) {
     }
 }
 
-#[then("the command prints the summary of the build's check")]
+#[then("it prints the summary of the build's check, which counts the missing prototype")]
 fn prints_the_summary(world: &mut World) {
     let out = String::from_utf8(cli(world).stdout.clone()).unwrap();
     let checks = rows(
@@ -3096,6 +3104,119 @@ fn a_one_line_reason(world: &mut World) {
     assert_eq!(err.lines().count(), 1, "{err:?}");
     assert!(err.starts_with("kessel load: "), "{err:?}");
     assert!(err.trim_end().len() > "kessel load: ".len());
+}
+
+/// How many rows each of spice's and ryll's tables holds.
+fn table_counts(world: &World) -> Vec<Value> {
+    rows(
+        world,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND (name GLOB 'spice_*' OR name \
+         GLOB 'ryll_*') ORDER BY name",
+    )
+    .into_iter()
+    .map(|table| {
+        let name = table[0].as_str().unwrap();
+        let count = rows(world, &format!("SELECT count(*) FROM \"{name}\""));
+        json!([name, count[0][0]])
+    })
+    .collect()
+}
+
+#[given("a store that holds a live build of 2026-12-15")]
+#[given("a store that holds a live build of 2026-12-15 and no other")]
+fn a_store_of_2026_12_15(world: &mut World) {
+    small_install(world, &[0]);
+    "2026-12-15".clone_into(&mut world.valid);
+    run_kessel_load(world);
+    assert!(cli(world).status.success(), "{:?}", cli(world));
+    world.before = Some(table_counts(world));
+}
+
+#[when("kessel's agent runs kessel load on another build with --branch live --valid 2026-11-18")]
+fn loads_an_older_build(world: &mut World) {
+    install(world, &[], &[], true);
+    "2026-11-18".clone_into(&mut world.valid);
+    run_kessel_load(world);
+}
+
+#[when("kessel's agent runs kessel load on a PTS build with --branch pts --valid 2026-11-26")]
+fn loads_a_pts_build_before_live(world: &mut World) {
+    world.install = fixtures("pts");
+    world.branch = Branch::Pts;
+    "2026-11-26".clone_into(&mut world.valid);
+    run_kessel_load(world);
+}
+
+#[then("the command exits non-zero with a one-line reason that names the newer build")]
+fn names_the_newer_build(world: &mut World) {
+    refused_for(
+        world,
+        "live holds a newer build, live:1078953:20261107163121",
+    );
+}
+
+#[then(
+    "the command exits non-zero with a one-line reason that says no live build of that day or earlier is held"
+)]
+fn says_no_live_build(world: &mut World) {
+    refused_for(world, "no live build of that day or earlier is held");
+}
+
+/// `kessel load` exited non-zero with a one-line reason that holds `reason`.
+fn refused_for(world: &mut World, reason: &str) {
+    exits_non_zero(world);
+    a_one_line_reason(world);
+    let err = String::from_utf8_lossy(&cli(world).stderr);
+    assert!(err.contains(reason), "{err:?}");
+}
+
+#[then("the store holds nothing of the build refused")]
+#[then("the store holds nothing of the PTS build")]
+fn holds_nothing_of_it(world: &mut World) {
+    assert_eq!(table_counts(world), world.before.clone().unwrap());
+}
+
+// FR-KESSEL-038: the check of a later build.
+
+#[given("a store that holds a live build, and a later live build that lacks one of its objects")]
+fn a_later_build_lacking_an_object(world: &mut World) {
+    small_install(world, &[0]);
+    run_kessel_load(world);
+    assert!(cli(world).status.success(), "{:?}", cli(world));
+    // The object's kind, and how many objects of it the earlier build holds.
+    let kind = rows(
+        world,
+        &format!(
+            "SELECT kind, count(*) FROM spice_object WHERE kind = (SELECT kind FROM spice_object \
+             WHERE fqn = '{NO_DIALOGUE}') GROUP BY kind"
+        ),
+    );
+    world.before = Some(kind[0].clone());
+    let source = world.install.clone();
+    copy_of(world, &source, &[], &[], true);
+    let global = world.install.join(GLOBAL);
+    let (_, _, mut entries) = read_archive(&global);
+    let all = entries.len();
+    entries.retain(|e| e.key != kessel_proc::lookup3(&node(NO_DIALOGUE_GUID)));
+    assert_eq!(entries.len(), all - 1);
+    write_archive(&global, &entries);
+}
+
+#[when("kessel's agent runs kessel load on the later build")]
+fn loads_the_later_build(world: &mut World) {
+    run_kessel_load(world);
+}
+
+#[then(
+    "the command prints, for that object's kind, the earlier build's count as expected, the later one's as found and 1 as missing"
+)]
+fn prints_the_missing_object(world: &mut World) {
+    exits_0(world);
+    let before = world.before.clone().unwrap();
+    let (kind, held) = (before[0].as_str().unwrap(), before[1].as_i64().unwrap());
+    let line = format!("objects_per_kind\t{kind}\t{held}\t{}\t1", held - 1);
+    let out = String::from_utf8_lossy(&cli(world).stdout);
+    assert!(out.lines().any(|l| l == line), "{line:?} not in {out}");
 }
 
 #[when("a unit spice decoded is looked up in the byte store by its content hash")]
