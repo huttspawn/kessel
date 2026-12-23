@@ -8,9 +8,12 @@ use crate::{Error, gives, row, take, text_at, u16_at, u32_at, u64_at};
 /// The declared tag of a field that holds an enum.
 const ENUM: u8 = 0x05;
 
-/// A `spice_gom_type` row per record, a `spice_gom_field_of` row per class record's property ref,
-/// and a `spice_gom_member` row per enum record's member. A field declared
-/// 0x05 names its enum's type id, the u64 little-endian at 0x21.
+/// A `spice_gom_type` row per record, a `spice_gom_base` row per class record's base class, a
+/// `spice_gom_field_of` row per class record's own field, and a `spice_gom_member` row per enum
+/// record's member. A field declared 0x05 names its enum's type id, the u64 little-endian at 0x21.
+/// A class record holds two D000 ids, at 0x18 and 0x20, and two lists of u64 ids: its base classes,
+/// counted at 0x2A and starting where 0x2C says, and its own fields, counted at 0x2E and starting
+/// where 0x30 says, both from the record's start.
 ///
 /// # Errors
 /// [`Error`] when the bytes end before, or differ from, what client.gom's layout puts there.
@@ -19,7 +22,8 @@ pub fn read_client_gom(b: &[u8], input: &Map<String, Value>) -> Result<Map<Strin
     if take(b, 0, 4, "magic")? != b"DBLB" || u32_at(b, 4, "version")? != 2 {
         return Err(Error::Layout("not a DBLB file of version 2".to_owned()));
     }
-    let (mut types, mut fields, mut members) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut types, mut members) = (Vec::new(), Vec::new());
+    let (mut bases, mut fields) = (Vec::new(), Vec::new());
     let mut at = 8;
     loop {
         let len =
@@ -31,6 +35,7 @@ pub fn read_client_gom(b: &[u8], input: &Map<String, Value>) -> Result<Map<Strin
         let id = u64_at(r, 8, "record id")?;
         let flags = u16_at(r, 0x10, "record flags")?;
         let (mut declared_tag, mut enum_type) = (Value::Null, Value::Null);
+        let (mut script1, mut script2) = (Value::Null, Value::Null);
         let kind = match (flags >> 3) & 0xF {
             1 => "instance",
             2 => {
@@ -56,14 +61,21 @@ pub fn read_client_gom(b: &[u8], input: &Map<String, Value>) -> Result<Map<Strin
                 "field"
             }
             4 => {
-                for position in 0..usize::from(u16_at(r, 0x2E, "property count")?) {
-                    let field_id = u64_at(r, 0x38 + 8 * position, "property ref")?;
-                    fields.push(row([
-                        ("gom", gom.clone()),
-                        ("class_id", json!(id)),
-                        ("position", json!(position)),
-                        ("field_id", json!(field_id)),
-                    ]));
+                script1 = json!(u64_at(r, 0x18, "script1")?);
+                script2 = json!(u64_at(r, 0x20, "script2")?);
+                for (list, column, count_at, start_at) in [
+                    (&mut bases, "base_id", 0x2A, 0x2C),
+                    (&mut fields, "field_id", 0x2E, 0x30),
+                ] {
+                    let start = usize::from(u16_at(r, start_at, column)?);
+                    for position in 0..usize::from(u16_at(r, count_at, column)?) {
+                        list.push(row([
+                            ("gom", gom.clone()),
+                            ("class_id", json!(id)),
+                            ("position", json!(position)),
+                            (column, json!(u64_at(r, start + 8 * position, column)?)),
+                        ]));
+                    }
                 }
                 "class"
             }
@@ -76,6 +88,8 @@ pub fn read_client_gom(b: &[u8], input: &Map<String, Value>) -> Result<Map<Strin
             ("kind", json!(kind)),
             ("name_hash", json!(u32_at(r, 4, "name hash")?)),
             ("flags", json!(flags)),
+            ("script1", script1),
+            ("script2", script2),
             ("declared_tag", declared_tag),
             ("enum_type", enum_type),
         ]));
@@ -83,6 +97,7 @@ pub fn read_client_gom(b: &[u8], input: &Map<String, Value>) -> Result<Map<Strin
     }
     Ok(gives([
         ("spice_gom_type", Value::Array(types)),
+        ("spice_gom_base", Value::Array(bases)),
         ("spice_gom_field_of", Value::Array(fields)),
         ("spice_gom_member", Value::Array(members)),
     ]))
@@ -113,5 +128,70 @@ mod tests {
         b.extend_from_slice(&record);
         b.extend_from_slice(&[0; 4]);
         assert!(read(&b).is_err());
+    }
+
+    /// A client.gom of one class record, 0xC1, with two base classes and three own fields, each
+    /// list away from 0x38.
+    fn a_class() -> Vec<u8> {
+        let mut record = vec![0; 0x70];
+        record[0] = 0x70;
+        record[8] = 0xC1;
+        record[0x10] = 4 << 3;
+        for (at, byte) in [(0x2A, 2), (0x2C, 0x40), (0x2E, 3), (0x30, 0x58)] {
+            record[at] = byte;
+        }
+        for (at, id) in [
+            (0x40, 0xB2),
+            (0x48, 0xB1),
+            (0x58, 0xF3),
+            (0x60, 0xF1),
+            (0x68, 0xF2),
+        ] {
+            record[at] = id;
+        }
+        let mut b = b"DBLB\x02\x00\x00\x00".to_vec();
+        b.extend_from_slice(&record);
+        b.extend_from_slice(&[0; 4]);
+        b
+    }
+
+    /// FR-KESSEL-035 8058f1dbe51c.
+    #[test]
+    fn a_classs_base_classes_are_given_in_their_order() {
+        assert_eq!(
+            read(&a_class()).unwrap()["spice_gom_base"],
+            json!([
+                { "gom": "g", "class_id": 0xC1, "position": 0, "base_id": 0xB2 },
+                { "gom": "g", "class_id": 0xC1, "position": 1, "base_id": 0xB1 },
+            ])
+        );
+    }
+
+    /// FR-KESSEL-035 808237383df1.
+    #[test]
+    fn a_classs_own_fields_are_given_in_their_order_and_no_base_class() {
+        assert_eq!(
+            read(&a_class()).unwrap()["spice_gom_field_of"],
+            json!([
+                { "gom": "g", "class_id": 0xC1, "position": 0, "field_id": 0xF3 },
+                { "gom": "g", "class_id": 0xC1, "position": 1, "field_id": 0xF1 },
+                { "gom": "g", "class_id": 0xC1, "position": 2, "field_id": 0xF2 },
+            ])
+        );
+    }
+
+    /// FR-KESSEL-035 8064a8a3ea01: the fixture's two field records start at 0x78 and 0xA0.
+    #[test]
+    fn a_fields_declared_tag_is_its_records_byte_at_0x20() {
+        let b = include_bytes!("../../kessel-proc/tests/fixtures/client.gom");
+        let rows = read(b).unwrap();
+        let types = rows["spice_gom_type"].as_array().unwrap();
+        let tags: Vec<&Value> = types
+            .iter()
+            .filter(|t| t["kind"] == "field")
+            .map(|t| &t["declared_tag"])
+            .collect();
+        assert_eq!(tags, [&json!(b[0x78 + 0x20]), &json!(b[0xA0 + 0x20])]);
+        assert_eq!(tags, [4, 5]);
     }
 }
