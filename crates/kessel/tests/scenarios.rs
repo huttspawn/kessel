@@ -62,22 +62,13 @@
 //!   buckets for 8.0 and 828 in 563 for 7.9. The eras scenarios load them as `kessel load` does,
 //!   running the build's steps after the check, `--valid` 2026-11-19 for 7.9 and 2026-12-15 for
 //!   8.0.
-//! - `27318942_tython/` and `27318942_enemy_force/`, cut on 2026-12-21 from the same kept live 8.0
-//!   build: `swtor_main_zed_1.tor`, version.txt's entry as it is, and `swtor_main_global_1.tor`,
-//!   one new bucket per bucket of the build that holds an object they keep, holding those objects'
-//!   bytes unchanged in their order, each followed by an 8-byte footer giving the next one's size,
-//!   filed under that bucket's key and crc32 and compressed anew. `27318942_tython/` keeps Tython's
-//!   missions (FQN starting `qst.location.tython.`), its codex entries (starting `cdx.` and
-//!   holding `.tython.`) and qstErasPrototype: 108 objects in 104 buckets.
-//!   `27318942_enemy_force/` keeps `qst.location.tython.class.jedi_knight.enemy_force` and the
-//!   five map-note templates its qstTaskMapNoteList names: 6 objects in 6 buckets.
-//! - `26759779_dropped/` and `27318942_dropped/`, cut the same way on 2026-12-21 from the kept
-//!   live 7.9 and 8.0 builds: each build's copy of the mission
-//!   `qst.location.tython.class.jedi_knight.reward_weapon_of_the_jedi_dark` and of the Hydra
-//!   script `hyd.tutorial.item_modification.inst_start_tutorial`, which its quest hook names in
-//!   7.9 and no longer names in 8.0: 2 objects in 2 buckets each. Comparing every mission's
-//!   references in the two builds found five a listed field drops, each a reward mission's hook
-//!   to this script.
+//! - `27318942_tython/`, cut on 2026-12-21 from the same kept live 8.0 build:
+//!   `swtor_main_zed_1.tor`, version.txt's entry as it is, and `swtor_main_global_1.tor`, one new
+//!   bucket per bucket of the build that holds an object it keeps, holding those objects' bytes
+//!   unchanged in their order, each followed by an 8-byte footer giving the next one's size, filed
+//!   under that bucket's key and crc32 and compressed anew. It keeps Tython's missions (FQN
+//!   starting `qst.location.tython.`), its codex entries (starting `cdx.` and holding `.tython.`)
+//!   and qstErasPrototype: 108 objects in 104 buckets.
 //!
 //! Neither install holds a zlib entry, so the zlib scenario writes one. The live install's one
 //! scan that reads text as a name (a '.' at byte 70,663 of bucket 755) lies in a zstd payload,
