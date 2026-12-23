@@ -426,14 +426,14 @@ const FILES: &str = "SELECT count(*) FROM spice_file WHERE build = ?1";
 /// event names, with the -1's reason. A retry's data is its failed attempt's result, so the entry
 /// is read from the chain's first event, whose source is none.
 const READ_FAILED: &str = "WITH RECURSIVE failed AS (SELECT e.id, e.source, s.data AS why \
-    FROM _events e JOIN _events s ON s.source = e.id AND s.status = -1 \
-    WHERE e.id > ?1 AND e.ty = ?2 AND e.status = 0 AND NOT EXISTS \
-    (SELECT 1 FROM _events r WHERE r.source = e.id AND r.status = 0) ORDER BY e.id LIMIT 1), \
+    FROM _events s CROSS JOIN _events e ON e.id = s.source AND +e.status = 0 \
+    WHERE s.status = -1 AND e.id > ?1 AND e.ty = ?2 AND NOT EXISTS \
+    (SELECT 1 FROM _events r WHERE r.source = e.id AND +r.status = 0) ORDER BY e.id LIMIT 1), \
     chain(id, source) AS (SELECT id, source FROM failed UNION ALL \
-    SELECT e.id, e.source FROM _events e JOIN chain c ON e.id = c.source AND e.status = 0) \
+    SELECT e.id, e.source FROM _events e JOIN chain c ON e.id = c.source AND +e.status = 0) \
     SELECT f.id, printf('read %s %016x: %s', json_extract(r.data, '$.archive'), \
     json_extract(r.data, '$.key'), f.why ->> '$') \
-    FROM failed f, chain c JOIN _events r ON r.id = c.id AND r.status = 0 WHERE c.source IS NULL";
+    FROM failed f, chain c JOIN _events r ON r.id = c.id AND +r.status = 0 WHERE c.source IS NULL";
 
 /// How long [`send_check`] waits between its reads of spice.
 const BUSY_WAIT: Duration = Duration::from_millis(250);
