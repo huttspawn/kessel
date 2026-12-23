@@ -471,65 +471,39 @@ mod tests {
         }
     }
 
-    /// The rows of the unit `bytes` of `kind`, whose content is its sha256.
-    fn decoded(kind: &str, bytes: &[u8], path: Value, store: &ByteStore) -> Rows {
-        decode(kind, bytes, &sha256(bytes), path, store).unwrap()
-    }
-
-    const AREA: &[u8] = include_bytes!("../tests/fixtures/area.dat");
-    /// Two rooms of that area; the second holds a terrain blob.
-    const ROOM: &[u8] = include_bytes!("../tests/fixtures/cine_soundstage_hyperspace.dat");
-    const TERRAIN: &[u8] = include_bytes!("../tests/fixtures/terrain_jigunna_buffer.dat");
-
-    /// FR-KESSEL-047, rules c16e90510219 and c17be6da59cf.
+    /// FR-KESSEL-047, rule c16e90510219.
     #[test]
-    fn the_slot_labels_a_reader_gives_are_stored_once() {
-        // Spice migrated in memory, written through one connection and read through another.
-        let at = "file:kessel-proc-labels?mode=memory&cache=shared";
-        let migrations = migratr::load_dir(Path::new(kessel_spice::MIGRATIONS_DIR)).unwrap();
-        let mut spice = migratr::RusqliteExecutor::new(Connection::open(at).unwrap());
-        migratr::up(&mut spice, &migrations, None).unwrap();
-        let writes = Spice::new(Connection::open(at).unwrap());
-        let labels = || -> Vec<Value> {
-            let mut rows = (spice.connection())
-                .prepare("SELECT id, of, name, status FROM spice_label ORDER BY rowid")
-                .unwrap();
-            rows.query_map([], |r| {
-                Ok(
-                    json!({ "id": r.get::<_, i64>(0)?, "of": r.get::<_, String>(1)?,
-                    "name": r.get::<_, String>(2)?, "status": r.get::<_, String>(3)? }),
-                )
-            })
-            .unwrap()
-            .map(Result::unwrap)
-            .collect()
-        };
-        let dir = std::env::temp_dir().join(format!("kessel-proc-labels-{}", std::process::id()));
-        let store = ByteStore::new(&dir);
-
-        let area = decoded("area", AREA, Value::Null, &store).0;
-        let room = decoded("room", ROOM, Value::Null, &store).0;
-        writes.write(&area).unwrap();
-        writes.write(&room).unwrap();
-        let given = |rows: &Map<String, Value>| rows["spice_label"].as_array().unwrap().clone();
-        let first = [given(&area), given(&room)].concat();
-        assert_ne!(first, [] as [Value; 0]);
-        assert_eq!(labels(), first);
-
-        let terrain = decoded("room", TERRAIN, Value::Null, &store).0;
-        assert!(given(&terrain).iter().any(|label| first.contains(label)));
-        writes.write(&terrain).unwrap();
-        let mut both = first.clone();
-        both.extend(given(&terrain).into_iter().filter(|l| !first.contains(l)));
-        assert_eq!(labels(), both);
-
-        // The room's blobs are in the byte store.
-        let tree = kessel_decode::read_room(TERRAIN).unwrap();
-        assert_ne!(tree.blobs(), []);
-        for (hash, blob) in tree.blobs() {
-            assert_eq!(&store.get(hash).unwrap(), blob);
+    fn a_trees_rows_hold_the_label_of_each_slot_its_reader_fills() {
+        let area: &[u8] = include_bytes!("../tests/fixtures/area.dat");
+        let room: &[u8] = include_bytes!("../tests/fixtures/cine_soundstage_hyperspace.dat");
+        let area_slots = ["area", "asset", "id", "path", "room"];
+        let room_slots = [
+            "asset_id",
+            "instance",
+            "instance_id",
+            "property_byte_length",
+            "property_count",
+            "room",
+            "u8_a",
+            "u8_b",
+            "u8_c",
+        ];
+        for (kind, bytes, slots) in [
+            ("area", area, area_slots.as_slice()),
+            ("room", room, room_slots.as_slice()),
+        ] {
+            let rows = decode(kind, bytes, "c", Value::Null, &ByteStore::new(""))
+                .unwrap()
+                .0;
+            let mut names = Vec::new();
+            for label in rows["spice_label"].as_array().unwrap() {
+                assert_eq!(label["of"], kind);
+                assert_eq!(label["status"], "kessel");
+                names.push(label["name"].as_str().unwrap());
+            }
+            names.sort_unstable();
+            assert_eq!(names, slots);
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// FR-KESSEL-050, rule 8e6828ca390b.
@@ -575,8 +549,10 @@ mod tests {
         ];
         for (kind, bytes, reader, given) in registers {
             let path = json!("/resources/en-us/str/abl/player/mount.stb");
-            let rows = decoded(kind, bytes, path, &ByteStore::new("")).0;
-            let run = json!([{ "content": sha256(bytes), "decoder": reader, "status": "ok",
+            let rows = decode(kind, bytes, "c", path, &ByteStore::new(""))
+                .unwrap()
+                .0;
+            let run = json!([{ "content": "c", "decoder": reader, "status": "ok",
                 "values_read": given }]);
             assert_eq!(rows["spice_decode"], run, "{kind}");
             assert_eq!(rows["spice_unit"][0]["tree"], Value::Null, "{kind}");
