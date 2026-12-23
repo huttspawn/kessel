@@ -206,35 +206,45 @@ impl Check<'_> {
     }
 
     /// GUID, ref and enum references in the build's trees, against what they resolve to in the
-    /// build. String references are not counted until a field is proven to hold one.
+    /// build. String references are not counted until a field is proven to hold one. The build's
+    /// distinct (field, value) pairs are listed once, in a temporary table, a value no field names
+    /// and a map's key under field 0, which is no id's integer; the three are counted from it.
     fn unresolved_refs(&mut self) -> rusqlite::Result<()> {
         let trees = format!(
             "(SELECT DISTINCT tree FROM spice_object WHERE content IN {UNITS} AND tree IS NOT NULL)"
         );
-        let held = format!(
-            "(SELECT value FROM spice_fact WHERE tree IN {trees} AND value IS NOT NULL \
-             UNION SELECT key FROM spice_fact WHERE tree IN {trees} AND key IS NOT NULL)"
-        );
+        self.conn.execute_batch(
+            "CREATE TEMP TABLE held (field INTEGER, value INTEGER, PRIMARY KEY (field, value)) \
+             WITHOUT ROWID",
+        )?;
+        for (field, value) in [("coalesce(field, 0)", "value"), ("0", "key")] {
+            self.conn.execute(
+                &format!(
+                    "INSERT OR IGNORE INTO held SELECT {field}, {value} FROM spice_fact \
+                     WHERE {value} IS NOT NULL AND tree IN {trees}"
+                ),
+                [self.build],
+            )?;
+        }
         // Non-correlated, so SQLite builds the build's GUIDs once: spice_object.guid has no index.
         let guids = format!(
             "(SELECT guid FROM spice_object WHERE content IN {UNITS} AND guid IS NOT NULL)"
         );
         let guid = format!(
             "SELECT count(*), coalesce(sum(v.int IN {guids}), 0) \
-             FROM spice_value v WHERE v.value IN {held} AND v.tag = 1 \
+             FROM spice_value v WHERE v.value IN (SELECT value FROM held) AND v.tag = 1 \
              AND ((v.int >> 48) & 65535) = 57344"
         );
         let refs = format!(
             "SELECT count(*), coalesce(sum(v.int IN {guids}), 0) \
-             FROM spice_value v WHERE v.value IN {held} AND v.tag = 15"
+             FROM spice_value v WHERE v.value IN (SELECT value FROM held) AND v.tag = 15"
         );
         let enums = format!(
             "SELECT count(*), coalesce(sum(EXISTS (SELECT 1 FROM spice_gom_member m \
              WHERE m.gom = t.gom AND m.enum_id = t.enum_type AND m.\"index\" = v.int - 1)), 0) \
-             FROM (SELECT DISTINCT field, value FROM spice_fact \
-                   WHERE tree IN {trees} AND value IS NOT NULL) r \
-             JOIN spice_value v ON v.value = r.value AND v.tag = 5 \
-             JOIN spice_gom_type t ON t.id = r.field AND t.gom IN {GOMS} AND t.declared_tag = 5"
+             FROM held h JOIN spice_value v ON v.value = h.value AND v.tag = 5 \
+             JOIN spice_id i ON i.n = h.field \
+             JOIN spice_gom_type t ON t.id = i.id AND t.gom IN {GOMS} AND t.declared_tag = 5"
         );
         for (subject, sql) in [("guid", guid), ("ref", refs), ("enum", enums)] {
             let (e, f): (i64, i64) = self

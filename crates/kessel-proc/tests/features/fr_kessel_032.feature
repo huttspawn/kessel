@@ -3,13 +3,6 @@
 # its version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121.
 Feature: Each distinct decoded tree is stored once as nodes and facts, and each distinct value once
 
-  @criterion-01a24289-b733-7812-aaf8-9906ae760806
-  # crate: kessel-proc
-  Scenario: A tree is keyed by its canonical bytes
-    Given an object unit from the live install
-    When decode_stream decodes it
-    Then its tree key is the sha256 of its root node's canonical bytes
-
   @criterion-01a24289-b733-7812-aaf8-99102f3c5d44
   # crate: kessel-proc
   Scenario: Bytes that change without meaning give the same tree
@@ -23,20 +16,6 @@ Feature: Each distinct decoded tree is stored once as nodes and facts, and each 
     Given a tree spice already holds
     When decode_stream decodes another unit with that canonical decoding
     Then no spice_node, spice_fact or spice_value row is added
-
-  @criterion-01a24289-b733-7812-aaf8-993d9aef3022
-  # crate: kessel-proc
-  Scenario: A list inside an object is a node under the root
-    Given an object whose field holds a list
-    When decode_stream decodes it
-    Then spice_node holds a node with tag list whose parent is the root object node
-
-  @criterion-01a24289-b733-7812-aaf8-9944f1849cf8
-  # crate: kessel-proc
-  Scenario: A field's slot is the running sum of its deltas
-    Given an embedded object whose second field's id delta is 1
-    When decode_stream decodes it
-    Then spice_fact holds its second field under the first field's id plus 1
 
   @criterion-01a24289-b733-7812-aaf8-995b0ffdcbdb
   # crate: kessel-proc
@@ -52,26 +31,12 @@ Feature: Each distinct decoded tree is stored once as nodes and facts, and each 
     When decode_stream decodes it
     Then spice_fact holds that entry at slot 1 with its key the spice_value of 7
 
-  @criterion-01a24289-b733-7812-aaf8-99753d77ef13
-  # crate: kessel-proc
-  Scenario: A tuple's elements keep their positions
-    Given a tag 0x18 tuple of three elements in lgcVentures_Prototype
-    When decode_stream decodes it
-    Then spice_fact holds its elements under slots 1, 2 and 3 of a node with tag tuple
-
   @criterion-01a24289-b733-7812-aaf8-9981be2a5233
   # crate: kessel-proc
   Scenario: A decoded unit names its tree
     Given an object unit
     When decode_stream decodes it
     Then its spice_unit row and its spice_object row name the tree it decoded to
-
-  @criterion-01a24289-b733-7812-aaf8-999c9be18b21
-  # crate: kessel-proc
-  Scenario: A scalar is stored once under its canonical hash
-    Given two objects from the live install holding the same tag and value
-    When decode_stream decodes both
-    Then spice_value holds one row for that tag and value, keyed by the sha256 of its canonical bytes
 
   @criterion-01a24289-b733-7812-aaf8-99a895b8708c
   # crate: kessel-proc
@@ -121,13 +86,6 @@ Feature: Each distinct decoded tree is stored once as nodes and facts, and each 
     Given the singleton itmBudgetedAttributesPrototype from the live install
     When decode_stream decodes it from hdr[36] - hdr[10] of its decompressed payload
     Then it reads one embedded object and the decode ends at its payload's last byte
-
-  @criterion-01a2428e-778f-7bd1-a5bb-3c5465cdfd11
-  # crate: kessel-proc
-  Scenario: A timer is a node of numbers by position
-    Given a field of tag 0x11
-    When decode_stream decodes it
-    Then spice_node holds a node with tag timer whose first number is the spice_fact at slot 1 and each next number at the next slot
 
   @criterion-01a24298-b220-7aa3-8941-683acdc277b3
   # crate: kessel-proc

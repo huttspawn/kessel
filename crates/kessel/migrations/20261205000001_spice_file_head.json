@@ -1,3 +1,0 @@
-{"up": [
-{"op": "add_column", "table": "spice_file", "column": {"name": "head", "type": "TEXT"}}
-]}

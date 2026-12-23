@@ -1,11 +1,11 @@
-# Generated from FR-KESSEL-032 (revision 13). Do not hand-edit.
-# Fixtures: tests/fixtures/, cut from the live install (~/swtor/Assets) on 2026-12-04;
-# its version.txt: apesVersion=3106.1.2, codeChangelist=1078953, dbVersion=20261107163121.
-Feature: Each distinct decoded tree is stored once as nodes and facts, and each distinct value once
+# Generated from FR-KESSEL-032 (revision 15). Do not hand-edit.
+# Fixtures: tests/fixtures/27318942_tython/, cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) on 2026-12-21;
+# its version.txt: apesVersion=3127.1.0, codeChangelist=1079829, dbVersion=20261211021423.
+Feature: Each distinct decoded tree is stored once as nodes and facts, and each distinct value once, each named by an integer
 
-  @criterion-01a2433c-fab1-7192-a291-fd4f5219f4b6
-  # crate: the kessel app (the flow documents), with kessel-proc's actions
-  Scenario: A failed decode names no tree
-    Given synthetic object bytes whose field stream cannot be decoded, in a bucket of a test archive
-    When kessel's agent loads it
-    Then its spice_unit and spice_object rows hold tree as the empty text
+  @criterion-01a29b7c-561b-77f8-a630-96252c2ad9b3
+  # crate: the kessel app
+  Scenario: A load that was stopped ends as one that was not
+    Given a fixture cut from the live 8.0 build 27318942, one store whose load of it was stopped after some of its files, and one empty store
+    When kessel's agent runs kessel load on the fixture with each store
+    Then both stores hold the same trees, nodes, facts and values, compared by their sha256s and their field and class ids

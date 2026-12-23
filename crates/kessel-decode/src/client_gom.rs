@@ -9,8 +9,8 @@ use crate::{Error, gives, row, take, text_at, u16_at, u32_at, u64_at};
 const ENUM: u8 = 0x05;
 
 /// A `spice_gom_type` row per record, a `spice_gom_field_of` row per class record's property ref,
-/// and a `spice_gom_member` row per enum record's member. No field record carries a default, so
-/// default is null; a field declared 0x05 names its enum's type id, the u64 little-endian at 0x21.
+/// and a `spice_gom_member` row per enum record's member. A field declared
+/// 0x05 names its enum's type id, the u64 little-endian at 0x21.
 ///
 /// # Errors
 /// [`Error`] when the bytes end before, or differ from, what client.gom's layout puts there.
@@ -30,8 +30,7 @@ pub fn read_client_gom(b: &[u8], input: &Map<String, Value>) -> Result<Map<Strin
         let r = take(b, at, len, "record")?;
         let id = u64_at(r, 8, "record id")?;
         let flags = u16_at(r, 0x10, "record flags")?;
-        let (mut parents, mut declared_tag) = ((Value::Null, Value::Null), Value::Null);
-        let mut enum_type = Value::Null;
+        let (mut declared_tag, mut enum_type) = (Value::Null, Value::Null);
         let kind = match (flags >> 3) & 0xF {
             1 => "instance",
             2 => {
@@ -57,10 +56,6 @@ pub fn read_client_gom(b: &[u8], input: &Map<String, Value>) -> Result<Map<Strin
                 "field"
             }
             4 => {
-                parents = (
-                    json!(u64_at(r, 0x18, "parent")?),
-                    json!(u64_at(r, 0x20, "parent")?),
-                );
                 for position in 0..usize::from(u16_at(r, 0x2E, "property count")?) {
                     let field_id = u64_at(r, 0x38 + 8 * position, "property ref")?;
                     fields.push(row([
@@ -81,10 +76,7 @@ pub fn read_client_gom(b: &[u8], input: &Map<String, Value>) -> Result<Map<Strin
             ("kind", json!(kind)),
             ("name_hash", json!(u32_at(r, 4, "name hash")?)),
             ("flags", json!(flags)),
-            ("parent1", parents.0),
-            ("parent2", parents.1),
             ("declared_tag", declared_tag),
-            ("default", Value::Null),
             ("enum_type", enum_type),
         ]));
         at += len.next_multiple_of(8);

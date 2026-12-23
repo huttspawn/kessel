@@ -1,6 +1,6 @@
 //! Runs the kessel app's scenarios from `tests/features/`: FR-KESSEL-027's byte store, FR-KESSEL-028's
 //! build, archive and file rows, FR-KESSEL-029's units and kinds, FR-KESSEL-030's read events,
-//! delta and check event, FR-KESSEL-032's and FR-KESSEL-039's read step, FR-KESSEL-041's load
+//! delta and check event, FR-KESSEL-032's stopped load, FR-KESSEL-039's read step, FR-KESSEL-041's load
 //! lanes, FR-KESSEL-043's `kessel load` and the builds it refuses, FR-KESSEL-038's objects gone
 //! missing between builds, FR-KESSEL-048's rev 6 kinds kept, and FR-KESSEL-070 to
 //! 072's eras: decoded in the load's flows, compared by ryll and published in the live line's
@@ -82,10 +82,10 @@
 //!
 //! Neither install holds a zlib entry, so the zlib scenario writes one. The live install's one
 //! scan that reads text as a name (a '.' at byte 70,663 of bucket 755) lies in a zstd payload,
-//! and none lies in a stored one, so the printable-text scenario writes a bucket of its own, and
-//! so does the failed-decode scenario, for its synthetic object. The delta scenarios write a
-//! second build from the fixtures with the entries they change. No live file is told by a rev 6
-//! rule and also matches a rev 7 one, so that scenario writes its file.
+//! and none lies in a stored one, so the printable-text scenario writes a bucket of its own.
+//! The delta scenarios write a second build from the fixtures with the entries they change. No
+//! live file is told by a rev 6 rule and also matches a rev 7 one, so that scenario writes its
+//! file.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fmt::Write as _;
@@ -170,6 +170,8 @@ struct World {
     second: Option<PathBuf>,
     /// The 7.9 and 8.0 fixtures a scenario loads in turn.
     kept: [Kept; 2],
+    /// The folders of the stores a scenario runs `kessel load` with.
+    stores: Vec<PathBuf>,
 }
 
 #[rstest::fixture]
@@ -198,6 +200,7 @@ fn world() -> World {
         views_before: None,
         second: None,
         kept: [LIVE_79, LIVE_80],
+        stores: Vec::new(),
     }
 }
 
@@ -1652,7 +1655,7 @@ fn text_in_a_payload(world: &mut World) {
 fn no_unit_from_text(world: &mut World) {
     // 998.bkt's spice_unit_in rows hold one unit, syn.text_in_payload's, and the producer sent
     // one read event for 998.bkt. read_header fails on syn.text_in_payload, which is kept with
-    // its failed spice_decode row and an empty tree.
+    // its failed spice_decode row and no tree.
     let units = placements_of(world, &world.path);
     assert_eq!(units.len(), 1);
     assert_eq!(units[0].0, 44);
@@ -1672,13 +1675,13 @@ fn no_unit_from_text(world: &mut World) {
 }
 
 /// Asserts the unit `content` was kept as a unit whose reader `reader` failed: its `spice_unit`
-/// row's tree is the empty text, and its one `spice_decode` row names `reader`, failed.
+/// row names no tree, and its one `spice_decode` row names `reader`, failed.
 fn failed_unit(world: &World, content: &str, reader: &str) {
     let unit = rows(
         world,
         &format!("SELECT tree FROM spice_unit WHERE content = '{content}'"),
     );
-    assert_eq!(unit, [[json!("")]]);
+    assert_eq!(unit, [[Value::Null]]);
     let decoded = rows(
         world,
         &format!(
@@ -2185,7 +2188,7 @@ fn everything_decoded(world: &mut World) {
     for unit in &units {
         assert!(unit[0].is_string(), "a placed unit with no row");
         if unit[0] == json!("object") || unit[0] == json!("node") {
-            assert_eq!(unit[1].as_str().map(str::len), Some(64), "{unit:?}");
+            assert!(unit[1].is_i64(), "{unit:?}");
         }
     }
     assert!(units.iter().any(|u| u[0] == json!("node")));
@@ -2222,11 +2225,10 @@ fn written_whole(world: &mut World) {
     let units = units_of(world, &world.path);
     assert_eq!(units.len(), BUCKET_0_OBJECTS);
     for unit in &units {
-        let tree = unit[3].as_str().unwrap();
-        assert_eq!(tree.len(), 64, "{unit}");
+        let tree = unit[3].as_i64().unwrap();
         let nodes = rows(
             world,
-            &format!("SELECT count(*) FROM spice_node WHERE tree = '{tree}'"),
+            &format!("SELECT count(*) FROM spice_node WHERE tree = {tree}"),
         );
         assert!(nodes[0][0].as_i64().unwrap() > 0);
     }
@@ -2350,56 +2352,74 @@ fn the_build_row_sent(world: &mut World) {
     assert_eq!(unit, [[json!("version_txt")]]);
 }
 
-#[given(
-    "synthetic object bytes whose field stream cannot be decoded, in a bucket of a test archive"
-)]
-fn an_undecodable_object(world: &mut World) {
-    // A stored object, dec.synthetic, of class 1 holding one field of tag 0x0A, which the
-    // grammar does not have, alone in a synthetic bucket in an archive of its own: its header,
-    // its name and one 00, then the stream.
-    let stream = [0x01, 0x01, 0x05, 0x0A, 0x01];
-    let fqn = b"dec.synthetic";
-    let start = 42 + fqn.len() + 1 + 1;
-    let mut object = vec![0; 42];
-    object[8] = 0x0E;
-    let h10 = u16::try_from(start + 8).unwrap().to_le_bytes();
-    object[10..12].copy_from_slice(&h10);
-    object[30..32].copy_from_slice(&h10);
-    object[32..36].copy_from_slice(&u32::try_from(stream.len()).unwrap().to_le_bytes());
-    object[36..38].copy_from_slice(&h10);
-    object.extend_from_slice(fqn);
-    object.extend_from_slice(&[0, 0]);
-    object.extend_from_slice(&stream);
-    world.unit.clone_from(&object);
-    with_bucket(
-        world,
-        999,
-        "swtor_main_undecodable_1.tor",
-        &bucket_of(&object),
-    );
+/// How many files the store `spice` holds: none before its tables are made.
+fn files_held(spice: &Spice) -> u32 {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    Connection::open_with_flags(&spice.db, flags)
+        .and_then(|c| c.query_row("SELECT count(*) FROM spice_file", [], |r| r.get(0)))
+        .unwrap_or(0)
 }
 
-#[then("its spice_unit and spice_object rows hold tree as the empty text")]
-fn no_tree(world: &mut World) {
-    let units = placements_of(world, &world.path);
-    assert_eq!(units, [(44, sha256(&world.unit))]);
-    let got = rows(
-        world,
-        &format!(
-            "SELECT u.tree, o.tree, o.fqn FROM spice_unit u JOIN spice_object o \
-             ON o.content = u.content WHERE u.content = '{}'",
-            units[0].1
-        ),
-    );
-    assert_eq!(got, [[json!(""), json!(""), json!("dec.synthetic")]]);
-    let decoded = rows(
-        world,
-        &format!(
-            "SELECT decoder, status FROM spice_decode WHERE content = '{}'",
-            units[0].1
-        ),
-    );
-    assert_eq!(decoded, [[json!("decode_stream"), json!("failed")]]);
+#[given(
+    "a fixture cut from the live 8.0 build 27318942, one store whose load of it was stopped after some of its files, and one empty store"
+)]
+fn a_stopped_and_an_empty_store(world: &mut World) {
+    world.install = fixtures("27318942_tython");
+    LIVE_80.1.clone_into(&mut world.valid);
+    let all: u32 = archives(&world.install)
+        .iter()
+        .map(|a| read_archive(a).1)
+        .sum();
+    // `kessel load` is killed once its store holds a quarter of them. One that read every file
+    // first was not stopped, and another store is loaded in its place.
+    let stopped = (0..10).map(|_| fresh_dir()).find(|dir| {
+        let (mut command, spice) = kessel_load(world, dir);
+        let mut load = command
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        while files_held(&spice) < all / 4 {
+            assert!(load.try_wait().unwrap().is_none(), "the load ended");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        load.kill().unwrap();
+        load.wait().unwrap();
+        let held = files_held(&spice);
+        println!("stopped after {held} of {all} files");
+        held < all
+    });
+    world.stores = vec![stopped.unwrap(), fresh_dir()];
+}
+
+#[when("kessel's agent runs kessel load on the fixture with each store")]
+fn loads_with_each_store(world: &mut World) {
+    for dir in &world.stores {
+        let out = kessel_load(world, dir).0.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+}
+
+#[then(
+    "both stores hold the same trees, nodes, facts and values, compared by their sha256s and their field and class ids"
+)]
+fn one_record_in_both(world: &mut World) {
+    let [stopped, whole] = [0, 1].map(|i| kessel_load(world, &world.stores[i]).1.conn());
+    for sql in [
+        "SELECT hex(hash) FROM spice_tree ORDER BY hash",
+        "SELECT hex(t.hash), n.node, n.parent, n.kind, i.id FROM spice_node n \
+         JOIN spice_tree t USING (tree) LEFT JOIN spice_id i ON i.n = n.class \
+         ORDER BY t.hash, n.node",
+        "SELECT hex(t.hash), f.node, f.slot, i.id, hex(k.hash), hex(v.hash), f.child \
+         FROM spice_fact f JOIN spice_tree t USING (tree) LEFT JOIN spice_id i ON i.n = f.field \
+         LEFT JOIN spice_value k ON k.value = f.key LEFT JOIN spice_value v ON v.value = f.value \
+         ORDER BY t.hash, f.node, f.slot",
+        "SELECT hex(hash), tag, int, real, text, x, y, z, w FROM spice_value ORDER BY hash",
+    ] {
+        let (a, b) = (rows_in(&stopped, sql), rows_in(&whole, sql));
+        println!("{} rows, {} rows: {sql}", a.len(), b.len());
+        assert!(!b.is_empty() && a == b, "{sql}");
+    }
 }
 
 /// What the kessel-decode reader `name` gives for the unit the scenario's byte store holds under
@@ -2495,7 +2515,10 @@ fn object_rows(world: &mut World) {
 fn the_codex_row(world: &mut World) {
     let got = rows(
         world,
-        &format!("SELECT content, tree FROM spice_object WHERE fqn = '{CODEX}'"),
+        &format!(
+            "SELECT o.content, lower(hex(t.hash)) FROM spice_object o \
+             JOIN spice_tree t USING (tree) WHERE o.fqn = '{CODEX}'"
+        ),
     );
     assert_eq!(got.len(), 1, "{got:?}");
     got[0][0].as_str().unwrap().clone_into(&mut world.content);
@@ -2508,7 +2531,8 @@ fn the_codex_row(world: &mut World) {
     let unit_tree = rows(
         world,
         &format!(
-            "SELECT tree FROM spice_unit WHERE content = '{}'",
+            "SELECT lower(hex(t.hash)) FROM spice_unit u JOIN spice_tree t USING (tree) \
+             WHERE u.content = '{}'",
             world.content
         ),
     );
@@ -2534,11 +2558,16 @@ fn the_codex_tree(world: &mut World) {
         held.sort_by_key(|r| r.iter().map(ToString::to_string).collect::<Vec<_>>());
         held
     };
-    let nodes = gave("spice_node", &["tree", "node", "parent", "tag", "class_id"]);
+    let nodes = gave(
+        "spice_node",
+        &["tree", "node", "parent", "kind", "class_id"],
+    );
     assert!(!nodes.is_empty());
     assert_eq!(
         held(&format!(
-            "SELECT tree, node, parent, tag, class_id FROM spice_node WHERE tree = '{tree}'"
+            "SELECT lower(hex(t.hash)), n.node, n.parent, n.kind, i.id FROM spice_node n \
+             JOIN spice_tree t USING (tree) LEFT JOIN spice_id i ON i.n = n.class \
+             WHERE t.hash = X'{tree}'"
         )),
         nodes
     );
@@ -2549,7 +2578,10 @@ fn the_codex_tree(world: &mut World) {
     assert!(!facts.is_empty());
     assert_eq!(
         held(&format!(
-            "SELECT tree, node, slot, field, value, key, child FROM spice_fact WHERE tree = '{tree}'"
+            "SELECT lower(hex(t.hash)), f.node, f.slot, i.id, \
+             nullif(lower(hex(v.hash)), ''), nullif(lower(hex(k.hash)), ''), f.child FROM spice_fact f JOIN spice_tree t USING (tree) \
+             LEFT JOIN spice_id i ON i.n = f.field LEFT JOIN spice_value v ON v.value = f.value \
+             LEFT JOIN spice_value k ON k.value = f.key WHERE t.hash = X'{tree}'"
         )),
         facts
     );
@@ -2557,11 +2589,11 @@ fn the_codex_tree(world: &mut World) {
     assert!(!values.is_empty());
     let keys: Vec<String> = values
         .iter()
-        .map(|v| format!("'{}'", v[0].as_str().unwrap()))
+        .map(|v| format!("X'{}'", v[0].as_str().unwrap()))
         .collect();
     assert_eq!(
         held(&format!(
-            "SELECT value, tag FROM spice_value WHERE value IN ({})",
+            "SELECT lower(hex(hash)), tag FROM spice_value WHERE hash IN ({})",
             keys.join(", ")
         )),
         values
@@ -2577,7 +2609,7 @@ fn an_object_held(world: &mut World) {
     spice
         .conn()
         .execute(
-            "INSERT INTO spice_object (content, fqn, kind, tree) VALUES (?1, 'first', 'abl', 'x')",
+            "INSERT INTO spice_object (content, fqn, kind, tree) VALUES (?1, 'first', 'abl', 0)",
             [&world.content],
         )
         .unwrap();
@@ -2609,11 +2641,11 @@ fn first_row_kept(world: &mut World) {
     let unit = rows(
         world,
         &format!(
-            "SELECT length(tree) FROM spice_unit WHERE content = '{}'",
+            "SELECT tree IS NOT NULL FROM spice_unit WHERE content = '{}'",
             world.content
         ),
     );
-    assert_eq!(unit, [[json!(64)]]);
+    assert_eq!(unit, [[json!(1)]]);
 }
 
 // FR-KESSEL-028 and 029: archives and kinds, as rev 12 and rev 10 add them.
@@ -2908,14 +2940,10 @@ fn log_off(world: &mut World) {
 
 // FR-KESSEL-027 and 043: kessel load, as kessel's agent runs it.
 
-/// Runs `kessel load` on the scenario's install as the scenario's branch on the scenario's day,
-/// with a settings file of its own that names its own byte store root, spice database and views
-/// folder; the scenario's spice is the one it wrote, and its next `kessel load` runs on the same.
-fn run_kessel_load(world: &mut World) {
-    let dir = world
-        .spice
-        .as_ref()
-        .map_or_else(fresh_dir, |s| s.db.parent().unwrap().to_owned());
+/// `kessel load` on the scenario's install as the scenario's branch on the scenario's day, with a
+/// settings file of its own in `dir` that names its own byte store root, spice database and views
+/// folder there, and the spice it writes.
+fn kessel_load(world: &World, dir: &Path) -> (std::process::Command, Spice) {
     let branch = match world.branch {
         Branch::Live => "live",
         Branch::Pts => "pts",
@@ -2938,20 +2966,30 @@ fn run_kessel_load(world: &mut World) {
         );
     assert!(settings.contains(&format!("views_dir = \"{}\"", views.display())));
     fs::write(dir.join("settings.toml"), settings).unwrap();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_kessel"))
-        .arg("load")
+    let mut load = std::process::Command::new(env!("CARGO_BIN_EXE_kessel"));
+    load.arg("load")
         .arg(&world.install)
         .args(["--branch", branch, "--valid", &world.valid])
         .env("KESSEL_SETTINGS", dir.join("settings.toml"))
-        .current_dir(&dir)
-        .output()
-        .unwrap();
-    world.spice = Some(Spice {
+        .current_dir(dir);
+    let spice = Spice {
         store: ByteStore::new(root),
         db,
         views,
-    });
-    world.cli = Some(out);
+    };
+    (load, spice)
+}
+
+/// Runs [`kessel_load`] in the scenario's folder; the scenario's spice is the one it wrote, and
+/// its next `kessel load` runs on the same.
+fn run_kessel_load(world: &mut World) {
+    let dir = world
+        .spice
+        .as_ref()
+        .map_or_else(fresh_dir, |s| s.db.parent().unwrap().to_owned());
+    let (mut load, spice) = kessel_load(world, &dir);
+    world.cli = Some(load.output().unwrap());
+    world.spice = Some(spice);
 }
 
 fn cli(world: &World) -> &std::process::Output {
@@ -3223,7 +3261,7 @@ fn prints_the_missing_object(world: &mut World) {
 fn looked_up(world: &mut World) {
     let decoded = rows(
         world,
-        "SELECT content FROM spice_unit WHERE tree IS NOT NULL AND tree != '' LIMIT 1",
+        "SELECT content FROM spice_unit WHERE tree IS NOT NULL LIMIT 1",
     );
     decoded[0][0]
         .as_str()
@@ -3300,7 +3338,8 @@ fn archives_gone(world: &mut World) {
 fn decoded_again(world: &mut World) {
     let unit = rows(
         world,
-        "SELECT content, tree FROM spice_unit WHERE kind = 'object' AND tree != '' LIMIT 1",
+        "SELECT u.content, lower(hex(t.hash)) FROM spice_unit u JOIN spice_tree t USING (tree) \
+         WHERE u.kind = 'object' LIMIT 1",
     );
     unit[0][0].as_str().unwrap().clone_into(&mut world.content);
     world.before = Some(unit[0].clone());

@@ -279,8 +279,18 @@ impl Spice {
         }
     }
 
+    /// A connection to the scenario's spice, with `spice_node` and `spice_fact` read as `nodes` and
+    /// `facts`, whose class and field are the 64-bit ids `spice_id` holds.
     fn conn(&self) -> Connection {
-        Connection::open(&self.db).unwrap()
+        let conn = Connection::open(&self.db).unwrap();
+        conn.execute_batch(
+            "CREATE TEMP VIEW nodes AS SELECT n.tree, n.node, n.parent, n.kind, i.id AS class_id \
+             FROM spice_node n LEFT JOIN spice_id i ON i.n = n.class; \
+             CREATE TEMP VIEW facts AS SELECT f.tree, f.node, f.slot, i.id AS field, f.key, \
+             f.value, f.child FROM spice_fact f LEFT JOIN spice_id i ON i.n = f.field",
+        )
+        .unwrap();
+        conn
     }
 
     /// Runs the up of each event's processor, built by its name, on the event's data, as the
@@ -389,6 +399,15 @@ fn u64_at(b: &[u8], at: usize) -> i64 {
     i64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
 
+/// A node's kinds, by their codes.
+const OBJECT: i64 = 1;
+const LIST: i64 = 2;
+const MAP: i64 = 3;
+const TIMER_NODE: i64 = 5;
+const ELEMENT: i64 = 6;
+const RECORD: i64 = 7;
+const CHUNK: i64 = 8;
+
 /// A u64 written as spice stores it: its bits in an i64.
 fn bits(v: u64) -> Value {
     json!(v.cast_signed())
@@ -480,7 +499,6 @@ fn not_folding_object(world: &mut World) {
 }
 
 #[given("a .node file under /resources/systemgenerated/prototypes/")]
-#[given("a .node file from the live install under /resources/systemgenerated/prototypes/")]
 fn node(world: &mut World) {
     world.unit = fixture("conversation.node");
 }
@@ -547,29 +565,9 @@ fn prot(world: &World) {
     assert_eq!(object(world, "guid_proved"), 1);
 }
 
-#[then(
-    "spice_object records its payload flag, template id, stream class id and field count as null"
-)]
-fn prot_nulls(world: &World) {
-    assert_eq!(object(world, "layout"), "prot");
-    for column in [
-        "payload_flag",
-        "template_id",
-        "stream_class_id",
-        "field_count",
-    ] {
-        assert_eq!(object(world, column), Value::Null, "{column}");
-    }
-}
-
 #[then("spice_object records its payload flag as 0x0F")]
 fn payload_flag(world: &World) {
     assert_eq!(object(world, "payload_flag"), 0x0F);
-}
-
-#[then("spice_object records its template id from header bytes 16-23")]
-fn template_id(world: &World) {
-    assert_eq!(object(world, "template_id"), json!(u64_at(&world.unit, 16)));
 }
 
 #[then(
@@ -744,7 +742,6 @@ fn kind_of(r: &[u8]) -> usize {
 
 #[given("the build's client.gom")]
 #[given("a client.gom record whose flags give (flags >> 3) & 0xF = 3")]
-#[given("a class record of client.gom")]
 #[given("a class record of client.gom with property refs")]
 #[given("an enum record of the live install's client.gom")]
 #[given("a field record of the live install's client.gom")]
@@ -815,23 +812,6 @@ fn class_record(world: &World) -> &[u8] {
         .into_iter()
         .find(|r| kind_of(r) == 4)
         .unwrap()
-}
-
-#[then("spice_gom_type records the parent ids at its offsets 0x18 and 0x20")]
-fn parents(world: &World) {
-    let class = class_record(world);
-    let got = rows(
-        world,
-        &format!(
-            "SELECT parent1, parent2 FROM spice_gom_type WHERE id = {}",
-            u64_at(class, 8)
-        ),
-    );
-    assert_eq!(
-        got,
-        [vec![json!(u64_at(class, 0x18)), json!(u64_at(class, 0x20))]]
-    );
-    assert_eq!(got[0][0], bits(0xD000_CE58_058D_99F3));
 }
 
 #[then("spice_gom_field_of holds each property ref's field id at its position")]
@@ -1028,10 +1008,8 @@ fn build_version(world: &World) {
     );
 }
 
-#[then(
-    "spice_gom_type records the raw byte at the record's offset 0x20 as its declared tag and records its default as null"
-)]
-fn declared_tag_no_default(world: &World) {
+#[then("spice_gom_type records the raw byte at the record's offset 0x20 as its declared tag")]
+fn declared_tag(world: &World) {
     let fields: Vec<&[u8]> = records(&world.unit)
         .into_iter()
         .filter(|r| kind_of(r) == 3)
@@ -1041,17 +1019,12 @@ fn declared_tag_no_default(world: &World) {
         let got = rows(
             world,
             &format!(
-                "SELECT declared_tag, \"default\" FROM spice_gom_type WHERE id = {}",
+                "SELECT declared_tag FROM spice_gom_type WHERE id = {}",
                 u64_at(field, 8)
             ),
         );
-        assert_eq!(got, [vec![json!(field[0x20]), Value::Null]]);
+        assert_eq!(got, [vec![json!(field[0x20])]]);
     }
-    let defaults = rows(
-        world,
-        "SELECT count(*) FROM spice_gom_type WHERE \"default\" IS NOT NULL",
-    );
-    assert_eq!(defaults, [vec![json!(0)]]);
 }
 
 #[then(
@@ -1138,18 +1111,6 @@ fn undecodable(world: &mut World) {
     "object".clone_into(&mut world.kind);
 }
 
-#[given("an object whose field holds a list")]
-fn holds_a_list(world: &mut World) {
-    world.unit = one_field(0x07, &[0x01, 2, 2, 0, 10, 1, 20]);
-    "object".clone_into(&mut world.kind);
-}
-
-#[given("an embedded object whose second field's id delta is 1")]
-fn delta_one(world: &mut World) {
-    world.unit = stored(&[0x01, 0x02, 0x10, 0x01, 7, 0x01, 0x01, 8]);
-    "object".clone_into(&mut world.kind);
-}
-
 #[given("a list")]
 fn a_list(world: &mut World) {
     // Two elements whose wire indices are 3 and 7.
@@ -1160,12 +1121,6 @@ fn a_list(world: &mut World) {
 #[given("a map whose second entry has key 7")]
 fn map_key_seven(world: &mut World) {
     world.unit = one_field(0x08, &[0x01, 0x01, 2, 2, 3, 30, 7, 70]);
-    "object".clone_into(&mut world.kind);
-}
-
-#[given("a tag 0x18 tuple of three elements in lgcVentures_Prototype")]
-fn ventures(world: &mut World) {
-    world.unit = fixture("lgcVentures_Prototype.obj");
     "object".clone_into(&mut world.kind);
 }
 
@@ -1228,7 +1183,6 @@ const TIMER: &[u8] = &[
     0, 1, 1, 0, 0, 0, 0, 0, 0xCB, 0xDE, 0xAD, 0xBE, 0xEF, 0, 7, 0xC0, 8,
 ];
 
-#[given("a field of tag 0x11")]
 #[given(
     "synthetic 0x11 timer bytes in the HeroTimer layout of 01a1c428-0cc8 claim 31 (state-since, state, a one-byte real-time flag, start, stop, last-fired, fire-rate, elapsed, marker and script), because no object in the live or PTS install holds a timer"
 )]
@@ -1289,13 +1243,6 @@ fn two_encodings(world: &mut World) {
     assert_ne!(world.unit, world.others[0]);
 }
 
-#[given("two objects from the live install holding the same tag and value")]
-fn two_objects(world: &mut World) {
-    world.unit = fixture("abl.sith_warrior.ravage.obj");
-    world.others = vec![fixture("vendor_guild_registrar.obj")];
-    "object".clone_into(&mut world.kind);
-}
-
 /// The processor of a decoded unit of `kind`.
 fn processor_of(kind: &str) -> &'static str {
     if kind == "node" {
@@ -1352,43 +1299,39 @@ fn decode_stream_alone(world: &mut World) {
     decode_alone(world);
 }
 
-/// The trees of spice's objects, in content order.
-fn trees(world: &World) -> Vec<String> {
+/// The integers of the trees of spice's objects, in content order.
+fn trees(world: &World) -> Vec<i64> {
     rows(world, "SELECT tree FROM spice_object ORDER BY content")
         .into_iter()
-        .map(|r| r[0].as_str().unwrap().to_owned())
+        .map(|r| r[0].as_i64().unwrap())
         .collect()
 }
 
-/// A `spice_fact` row as stored: slot, field, key, value and child.
+/// A fact as stored: slot, field, the sha256s of its key and its value, and child.
 type StoredFact = (
     i64,
     Option<i64>,
-    Option<String>,
-    Option<String>,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
     Option<i64>,
 );
 
 /// The canonical bytes of `tree`'s node `node`, rebuilt from spice's rows.
-fn node_bytes(conn: &Connection, tree: &str, node: i64, out: &mut Vec<u8>) {
-    let (tag, class_id): (String, Option<i64>) = conn
+fn node_bytes(conn: &Connection, tree: i64, node: i64, out: &mut Vec<u8>) {
+    let (kind, class_id): (i64, Option<i64>) = conn
         .query_row(
-            "SELECT tag, class_id FROM spice_node WHERE tree = ?1 AND node = ?2",
+            "SELECT kind, class_id FROM nodes WHERE tree = ?1 AND node = ?2",
             params![tree, node],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    let code = [
-        "object", "list", "map", "tuple", "timer", "element", "record",
-    ]
-    .iter()
-    .position(|t| *t == tag)
-    .unwrap();
-    out.push(u8::try_from(code + 1).unwrap());
+    out.push(u8::try_from(kind).unwrap());
     out.extend_from_slice(&class_id.unwrap_or(0).to_le_bytes());
     let mut facts = conn
         .prepare(
-            "SELECT slot, field, key, value, child FROM spice_fact WHERE tree = ?1 AND node = ?2",
+            "SELECT f.slot, f.field, k.hash, v.hash, f.child FROM facts f \
+             LEFT JOIN spice_value k ON k.value = f.key \
+             LEFT JOIN spice_value v ON v.value = f.value WHERE f.tree = ?1 AND f.node = ?2",
         )
         .unwrap();
     let mut facts: Vec<StoredFact> = facts
@@ -1401,19 +1344,14 @@ fn node_bytes(conn: &Connection, tree: &str, node: i64, out: &mut Vec<u8>) {
     // Slot order, the slot read as the u64 it is.
     facts.sort_by_key(|f| f.0.cast_unsigned());
     out.extend_from_slice(&u32::try_from(facts.len()).unwrap().to_le_bytes());
-    let hash = |h: &str| -> Vec<u8> {
-        (0..32)
-            .map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap())
-            .collect()
-    };
     for (slot, field, key, value, child) in facts {
         out.extend_from_slice(&slot.to_le_bytes());
         out.extend_from_slice(&field.unwrap_or(0).to_le_bytes());
-        out.extend(key.map_or(vec![0; 32], |k| hash(&k)));
+        out.extend(key.unwrap_or(vec![0; 32]));
         match (value, child) {
             (Some(v), None) => {
                 out.push(0);
-                out.extend(hash(&v));
+                out.extend(v);
             }
             (None, Some(c)) => {
                 out.push(1);
@@ -1435,59 +1373,12 @@ fn sha256(bytes: &[u8]) -> String {
         })
 }
 
-/// Each `spice_value` row's key, and the sha256 of its canonical bytes rebuilt from its columns.
-fn value_keys(world: &World) -> Vec<(String, String)> {
-    let conn = db(world);
-    let mut statement = conn
-        .prepare("SELECT value, tag, int, real, text, x, y, z FROM spice_value")
-        .unwrap();
-    statement
-        .query_map([], |r| {
-            let mut bytes = u16::try_from(r.get::<_, i64>(1)?)
-                .unwrap()
-                .to_le_bytes()
-                .to_vec();
-            if let Some(int) = r.get::<_, Option<i64>>(2)? {
-                bytes.extend_from_slice(&int.to_le_bytes());
-            }
-            if let Some(real) = r.get::<_, Option<f64>>(3)? {
-                bytes.extend_from_slice(&real.to_le_bytes());
-            }
-            if let Some(text) = r.get::<_, Option<String>>(4)? {
-                bytes.extend_from_slice(&u32::try_from(text.len()).unwrap().to_le_bytes());
-                bytes.extend_from_slice(text.as_bytes());
-            }
-            for i in 5..8 {
-                if let Some(v) = r.get::<_, Option<f64>>(i)? {
-                    bytes.extend_from_slice(&v.to_le_bytes());
-                }
-            }
-            Ok((r.get(0)?, sha256(&bytes)))
-        })
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
-}
-
-#[then("its tree key is the sha256 of its root node's canonical bytes")]
-fn tree_key(world: &World) {
-    let [tree] = trees(world).try_into().unwrap();
-    let mut bytes = Vec::new();
-    node_bytes(&db(world), &tree, 0, &mut bytes);
-    assert_eq!(sha256(&bytes), tree);
-    let values = value_keys(world);
-    assert!(!values.is_empty());
-    for (key, rebuilt) in values {
-        assert_eq!(key, rebuilt);
-    }
-}
-
 #[then("both units name the same tree")]
 fn same_tree(world: &World) {
     let got = rows(world, "SELECT content, tree FROM spice_unit");
     assert_eq!(got.len(), 2);
     assert_eq!(got[0][1], got[1][1]);
-    assert_eq!(got[0][1].as_str().unwrap().len(), 64);
+    assert!(got[0][1].is_i64());
 }
 
 /// Counts of `spice_node`, `spice_fact` and `spice_value` rows.
@@ -1532,22 +1423,22 @@ fn nothing_added(world: &World) {
     assert_eq!(units, [vec![json!(1), json!(2)]]);
 }
 
-/// The one tree's nodes, as (node, parent, tag, class id), in node order.
+/// The one tree's nodes, as (node, parent, kind, class id), in node order.
 fn nodes(world: &World) -> Vec<Vec<Value>> {
     rows(
         world,
-        "SELECT node, parent, tag, class_id FROM spice_node ORDER BY node",
+        "SELECT node, parent, kind, class_id FROM nodes ORDER BY node",
     )
 }
 
-/// The facts of nodes of `tag`, as (node, slot, field, key, value, child).
-fn facts_of(world: &World, tag: &str) -> Vec<Vec<Value>> {
+/// The facts of nodes of `kind`, as (node, slot, field, key, value, child).
+fn facts_of(world: &World, kind: i64) -> Vec<Vec<Value>> {
     rows(
         world,
         &format!(
-            "SELECT f.node, f.slot, f.field, f.key, f.value, f.child FROM spice_fact f \
-             JOIN spice_node n ON n.tree = f.tree AND n.node = f.node \
-             WHERE n.tag = '{tag}' ORDER BY f.node, f.slot"
+            "SELECT f.node, f.slot, f.field, f.key, f.value, f.child FROM facts f \
+             JOIN nodes n ON n.tree = f.tree AND n.node = f.node \
+             WHERE n.kind = {kind} ORDER BY f.node, f.slot"
         ),
     )
 }
@@ -1556,42 +1447,15 @@ fn facts_of(world: &World, tag: &str) -> Vec<Vec<Value>> {
 fn value(world: &World, key: &Value) -> Vec<Value> {
     let got = rows(
         world,
-        &format!(
-            "SELECT tag, int, real, text, x, y, z FROM spice_value WHERE value = '{}'",
-            key.as_str().unwrap()
-        ),
+        &format!("SELECT tag, int, real, text, x, y, z FROM spice_value WHERE value = {key}"),
     );
     assert_eq!(got.len(), 1, "{key}");
     got[0].clone()
 }
 
-#[then("spice_node holds a node with tag list whose parent is the root object node")]
-fn list_under_root(world: &World) {
-    assert_eq!(
-        nodes(world),
-        [
-            vec![json!(0), Value::Null, json!("object"), json!(1)],
-            vec![json!(1), json!(0), json!("list"), Value::Null],
-        ]
-    );
-    let root = facts_of(world, "object");
-    assert_eq!(root[0][5], json!(1));
-}
-
-#[then("spice_fact holds its second field under the first field's id plus 1")]
-fn second_field(world: &World) {
-    let facts = facts_of(world, "object");
-    let slots: Vec<(Value, Value)> = facts.iter().map(|f| (f[1].clone(), f[2].clone())).collect();
-    assert_eq!(
-        slots,
-        [(json!(0x10), json!(0x10)), (json!(0x11), json!(0x11))]
-    );
-    assert_eq!(value(world, &facts[1][4])[1], json!(8));
-}
-
 #[then("spice_fact holds each element under the index the wire carries for it")]
 fn wire_indices(world: &World) {
-    let facts = facts_of(world, "list");
+    let facts = facts_of(world, LIST);
     let got: Vec<(Value, Value)> = facts
         .iter()
         .map(|f| (f[1].clone(), value(world, &f[4])[1].clone()))
@@ -1602,27 +1466,12 @@ fn wire_indices(world: &World) {
 
 #[then("spice_fact holds that entry at slot 1 with its key the spice_value of 7")]
 fn map_entry(world: &World) {
-    let facts = facts_of(world, "map");
+    let facts = facts_of(world, MAP);
     assert_eq!(facts.len(), 2);
     assert_eq!(facts[1][1], json!(1));
     assert_eq!(value(world, &facts[1][3])[..2], [json!(1), json!(7)]);
     assert_eq!(value(world, &facts[1][4])[1], json!(70));
     assert_eq!(value(world, &facts[0][3])[1], json!(3));
-}
-
-#[then("spice_fact holds its elements under slots 1, 2 and 3 of a node with tag tuple")]
-fn tuple_slots(world: &World) {
-    let tuples = rows(
-        world,
-        "SELECT n.node, n.class_id, group_concat(f.slot) FROM spice_node n \
-         JOIN spice_fact f ON f.tree = n.tree AND f.node = n.node \
-         WHERE n.tag = 'tuple' GROUP BY n.node HAVING count(*) = 3",
-    );
-    assert!(!tuples.is_empty());
-    for t in &tuples {
-        assert_eq!(t[1], Value::Null);
-        assert_eq!(t[2], json!("1,2,3"));
-    }
 }
 
 #[then("its spice_unit row and its spice_object row name the tree it decoded to")]
@@ -1637,44 +1486,10 @@ fn names_its_tree(world: &World) {
     assert!(got[0][2].as_i64().unwrap() > 0);
 }
 
-#[then(
-    "spice_value holds one row for that tag and value, keyed by the sha256 of its canonical bytes"
-)]
-fn one_value(world: &World) {
-    let [a, b] = trees(world).try_into().unwrap();
-    let shared = rows(
-        world,
-        &format!(
-            "SELECT DISTINCT value FROM spice_fact WHERE tree = '{a}' AND value IS NOT NULL \
-             INTERSECT SELECT value FROM spice_fact WHERE tree = '{b}'"
-        ),
-    );
-    assert!(!shared.is_empty());
-    let keys = value_keys(world);
-    for key in shared {
-        let v = value(world, &key[0]);
-        let same = rows(
-            world,
-            &format!(
-                "SELECT count(*) FROM spice_value WHERE tag = {} AND int IS {} AND real IS {} \
-                 AND text IS {}",
-                v[0],
-                v[1],
-                v[2],
-                v[3].as_str()
-                    .map_or("NULL".to_owned(), |t| format!("'{t}'"))
-            ),
-        );
-        assert_eq!(same, [vec![json!(1)]]);
-        let key = key[0].as_str().unwrap();
-        assert!(keys.iter().any(|(k, rebuilt)| k == key && rebuilt == key));
-    }
-}
-
 /// The value of the field of id 5 of the root object.
 fn field_five(world: &World) -> Vec<Value> {
-    let facts = facts_of(world, "object");
-    let fact = facts.iter().find(|f| f[1] == json!(5)).unwrap();
+    let facts = facts_of(world, OBJECT);
+    let fact = facts.iter().find(|f| f[2] == json!(5)).unwrap();
     value(world, &fact[4])
 }
 
@@ -1709,7 +1524,7 @@ fn text(world: &World) {
 
 #[then("each key is read as a signed number")]
 fn signed_keys_read(world: &World) {
-    let facts = facts_of(world, "map");
+    let facts = facts_of(world, MAP);
     let keys: Vec<Vec<Value>> = facts
         .iter()
         .map(|f| value(world, &f[3])[..2].to_vec())
@@ -1732,10 +1547,10 @@ fn inner_object(world: &World) {
     );
     let root = rows(
         world,
-        "SELECT node, tag, class_id FROM spice_node WHERE parent IS NULL",
+        "SELECT node, kind, class_id FROM nodes WHERE parent IS NULL",
     );
     let facts = rows(world, "SELECT count(*) FROM spice_fact WHERE node = 0");
-    assert_eq!(root, [[json!(0), json!("object"), json!(0x19)]]);
+    assert_eq!(root, [[json!(0), json!(OBJECT), json!(0x19)]]);
     assert_eq!(facts, [[json!(4)]]);
 }
 
@@ -1748,7 +1563,7 @@ fn no_facts(world: &World) {
          JOIN spice_unit u ON u.content = d.content",
     );
     assert_eq!(got[0][..4], [json!("ok"), json!(0), json!(0), json!(1)]);
-    assert_eq!(got[0][4].as_str().unwrap().len(), 64);
+    assert!(got[0][4].is_i64());
 }
 
 #[then("it reads one embedded object and the decode ends at its payload's last byte")]
@@ -1756,14 +1571,14 @@ fn singleton_whole(world: &World) {
     // A decode that stops short of the payload's last byte fails ("bytes after the object").
     let decode = rows(world, "SELECT status, error, values_read FROM spice_decode");
     assert_eq!(decode[0][0], json!("ok"), "{decode:?}");
-    let roots = rows(world, "SELECT tag FROM spice_node WHERE parent IS NULL");
-    assert_eq!(roots, [[json!("object")]]);
+    let roots = rows(world, "SELECT kind FROM spice_node WHERE parent IS NULL");
+    assert_eq!(roots, [[json!(OBJECT)]]);
     assert_eq!(decode[0][2], json!(800_805));
 }
 
 /// The facts of the timer node, as (slot, value's tag, value's int).
 fn timer_facts(world: &World) -> Vec<(i64, i64, i64)> {
-    facts_of(world, "timer")
+    facts_of(world, TIMER_NODE)
         .iter()
         .map(|f| {
             let v = value(world, &f[4]);
@@ -1774,18 +1589,6 @@ fn timer_facts(world: &World) -> Vec<(i64, i64, i64)> {
             )
         })
         .collect()
-}
-
-#[then(
-    "spice_node holds a node with tag timer whose first number is the spice_fact at slot 1 and each next number at the next slot"
-)]
-fn timer_slots(world: &World) {
-    let got: Vec<(i64, i64)> = timer_facts(world).iter().map(|f| (f.0, f.2)).collect();
-    let expected: Vec<(i64, i64)> = (1..)
-        .zip([0, 1, 1, 0, 0, 0, 0, 0, 0xDEAD_BEEF, 0, 7, -8])
-        .collect();
-    assert_eq!(got, expected);
-    assert_eq!(nodes(world)[1][2], "timer");
 }
 
 #[then("each of the timer's signed numbers is a spice_value with tag 0x102")]
@@ -1814,8 +1617,8 @@ fn number_value(world: &World, value: String) {
 fn number_and_next(world: &World, value: String, after: String) {
     number_value(world, value);
     assert!(!after.is_empty());
-    let facts = facts_of(world, "object");
-    let next = facts.iter().find(|f| f[1] == json!(6)).unwrap();
+    let facts = facts_of(world, OBJECT);
+    let next = facts.iter().find(|f| f[2] == json!(6)).unwrap();
     assert_eq!(crate::value(world, &next[4])[..2], [json!(1), json!(9)]);
 }
 
@@ -1829,7 +1632,7 @@ fn a_bool(world: &mut World) {
 fn raw_bool(world: &World) {
     let got = rows(
         world,
-        "SELECT f.field, v.int FROM spice_fact f JOIN spice_value v ON v.value = f.value \
+        "SELECT f.field, v.int FROM facts f JOIN spice_value v ON v.value = f.value \
          WHERE v.tag = 3 ORDER BY f.field",
     );
     let fields = [
@@ -1883,7 +1686,7 @@ fn pre_order(world: &World) {
     let [tree] = trees(world).try_into().unwrap();
     // Walk the tree from its root, children in slot order (the stream's order): pre-order
     // visits the nodes as 0, 1, 2, ...
-    fn visit(conn: &Connection, tree: &str, node: i64, seen: &mut Vec<i64>) {
+    fn visit(conn: &Connection, tree: i64, node: i64, seen: &mut Vec<i64>) {
         seen.push(node);
         let mut children = conn
             .prepare(
@@ -1901,10 +1704,13 @@ fn pre_order(world: &World) {
         }
     }
     let mut seen = Vec::new();
-    visit(&conn, &tree, 0, &mut seen);
+    visit(&conn, tree, 0, &mut seen);
     let count = nodes(world).len();
     assert_eq!(seen, (0..i64::try_from(count).unwrap()).collect::<Vec<_>>());
-    let lists = rows(world, "SELECT node FROM spice_node WHERE tag = 'list'");
+    let lists = rows(
+        world,
+        &format!("SELECT node FROM spice_node WHERE kind = {LIST}"),
+    );
     assert!(!lists.is_empty());
 }
 
@@ -1978,7 +1784,7 @@ fn string_ref(world: &World) {
     let got = rows(
         world,
         &format!(
-            "SELECT v.tag, v.int, v.real, v.text FROM spice_fact f \
+            "SELECT v.tag, v.int, v.real, v.text FROM facts f \
              JOIN spice_value v ON v.value = f.value WHERE f.field = {}",
             0x4000_0011_5CE8_7488_i64
         ),
@@ -2007,7 +1813,7 @@ fn tree_without_spice(world: &World) {
         [[json!("ok")]]
     );
     let tree = rows(world, "SELECT tree FROM spice_unit");
-    assert_eq!(tree[0][0].as_str().unwrap().len(), 64);
+    assert!(tree[0][0].is_i64());
     let nodes = rows(
         world,
         "SELECT count(*) FROM spice_node n JOIN spice_unit u ON u.tree = n.tree",
@@ -2085,7 +1891,14 @@ impl Rows<'_> {
         let content = format!("{}/{name}", self.build);
         self.unit(&content);
         let kind = name.split_once('.').map_or("singleton", |k| k.0);
-        let tree = format!("{content}/tree");
+        // The integer of `table`'s row whose `unique` column is `key`, inserted when it is new.
+        let number = |table: &str, unique: &str, key: &dyn rusqlite::ToSql| -> i64 {
+            let insert = format!("INSERT OR IGNORE INTO {table} ({unique}) VALUES (?1)");
+            self.conn.execute(&insert, [key]).unwrap();
+            let held = format!("SELECT rowid FROM {table} WHERE {unique} = ?1");
+            self.conn.query_row(&held, [key], |r| r.get(0)).unwrap()
+        };
+        let tree = number("spice_tree", "hash", &content.as_bytes());
         self.conn
             .execute(
                 "INSERT INTO spice_object (content, guid, fqn, kind, guid_proved, tree) \
@@ -2100,17 +1913,19 @@ impl Rows<'_> {
             )
             .unwrap();
         for (slot, (tag, int, field)) in (0_i64..).zip(values) {
-            let value = format!("{tag}:{int}");
+            let hash = format!("{tag}:{int}");
             self.conn
                 .execute(
-                    "INSERT OR IGNORE INTO spice_value (value, tag, int) VALUES (?1, ?2, ?3)",
-                    params![value, tag, int.cast_signed()],
+                    "INSERT OR IGNORE INTO spice_value (hash, tag, int) VALUES (?1, ?2, ?3)",
+                    params![hash.as_bytes(), tag, int.cast_signed()],
                 )
                 .unwrap();
+            let value = number("spice_value", "hash", &hash.as_bytes());
+            let field = number("spice_id", "id", &field.cast_signed());
             self.conn
                 .execute(
                     "INSERT INTO spice_fact (tree, node, slot, field, value) VALUES (?1, 0, ?2, ?3, ?4)",
-                    params![tree, slot, field.cast_signed(), value],
+                    params![tree, slot, field, value],
                 )
                 .unwrap();
         }
@@ -2567,7 +2382,7 @@ fn records_named(world: &World, kind: &str, name: &str) -> Vec<i64> {
     rows(
         world,
         &format!(
-            "SELECT node FROM spice_node WHERE tag = 'record' AND class_id = {} ORDER BY node",
+            "SELECT node FROM nodes WHERE kind = {RECORD} AND class_id = {} ORDER BY node",
             label(kind, name)
         ),
     )
@@ -2582,7 +2397,7 @@ fn held(world: &World, node: i64, field: i64) -> Vec<Vec<Value>> {
     rows(
         world,
         &format!(
-            "SELECT v.tag, v.int, v.real, v.text, v.x, v.y, v.z, v.w FROM spice_fact f \
+            "SELECT v.tag, v.int, v.real, v.text, v.x, v.y, v.z, v.w FROM facts f \
              JOIN spice_value v ON v.value = f.value WHERE f.node = {node} AND f.field = {field} \
              ORDER BY f.slot"
         ),
@@ -2759,7 +2574,7 @@ fn from_the_store(world: &World) {
     );
     assert_eq!(got.len(), 1);
     assert_eq!(got[0][0], "ok");
-    assert_eq!(got[0][1].as_str().unwrap().len(), 64);
+    assert!(got[0][1].is_i64());
 }
 
 #[then("each instance record's u8_a is a spice_value with tag 0x101")]
@@ -2784,7 +2599,7 @@ fn three_u8s(world: &World) {
                 rows(
                     world,
                     &format!(
-                        "SELECT slot FROM spice_fact WHERE node = {node} AND field = {}",
+                        "SELECT slot FROM facts WHERE node = {node} AND field = {}",
                         label("room", name)
                     ),
                 )[0][0]
@@ -2806,15 +2621,12 @@ fn instance_ids(world: &World) {
     let parents = rows(
         world,
         &format!(
-            "SELECT DISTINCT p.tag, p.class_id FROM spice_node n JOIN spice_node p \
+            "SELECT DISTINCT p.kind, p.class_id FROM nodes n JOIN nodes p \
              ON p.tree = n.tree AND p.node = n.parent WHERE n.class_id = {}",
             label("room", "instance")
         ),
     );
-    assert_eq!(
-        parents,
-        [vec![json!("record"), json!(label("room", "room"))]]
-    );
+    assert_eq!(parents, [vec![json!(RECORD), json!(label("room", "room"))]]);
 }
 
 #[then("each instance record holds its u32 property count and its u32 property byte length")]
@@ -2874,7 +2686,7 @@ fn position_value(world: &World) {
 fn heightmap_values(world: &World) -> Vec<(Value, String)> {
     rows(
         world,
-        "SELECT v.tag, v.text FROM spice_fact f JOIN spice_value v ON v.value = f.value \
+        "SELECT v.tag, v.text FROM facts f JOIN spice_value v ON v.value = f.value \
          WHERE f.field = 2745902766 ORDER BY f.node, f.slot",
     )
     .into_iter()
@@ -3074,14 +2886,14 @@ fn xml_name(world: &World, id: i64) -> String {
 fn spice_element(world: &World, node: i64) -> Element {
     let got = rows(
         world,
-        &format!("SELECT tag, class_id FROM spice_node WHERE node = {node}"),
+        &format!("SELECT kind, class_id FROM nodes WHERE node = {node}"),
     );
-    assert_eq!(got[0][0], "element");
+    assert_eq!(got[0][0], ELEMENT);
     let class_id = got[0][1].as_i64().unwrap();
     let facts = rows(
         world,
         &format!(
-            "SELECT f.slot, f.field, f.child, v.tag, v.text FROM spice_fact f \
+            "SELECT f.slot, f.field, f.child, v.tag, v.text FROM facts f \
              LEFT JOIN spice_value v ON v.value = f.value WHERE f.node = {node} ORDER BY f.slot"
         ),
     );
@@ -3184,7 +2996,7 @@ fn an_object_and_a_tex(world: &mut World) {
     conn.execute(
         "INSERT INTO spice_label (id, of, name, status) \
          SELECT f.field, 'field', 'ravageField', 'client' FROM spice_object o \
-         JOIN spice_fact f ON f.tree = o.tree AND f.node = 0 ORDER BY f.slot LIMIT 1",
+         JOIN facts f ON f.tree = o.tree AND f.node = 0 ORDER BY f.slot LIMIT 1",
         [],
     )
     .unwrap();
@@ -3203,7 +3015,7 @@ fn read_xml(world: &mut World) {
 fn query_by_name(world: &mut World) {
     world.answered = rows(
         world,
-        "SELECT f.tree, l.of, l.name FROM spice_fact f JOIN spice_label l ON l.id = f.field \
+        "SELECT f.tree, l.of, l.name FROM facts f JOIN spice_label l ON l.id = f.field \
          WHERE l.name IN ('ravageField', 'MagFilter') ORDER BY l.name",
     );
 }
@@ -3230,11 +3042,14 @@ fn both_answered(world: &World) {
     "spice_unit.tree names a tree whose nodes, facts and values are rows of spice_node, spice_fact and spice_value"
 )]
 fn tex_tree(world: &World) {
-    let tree = rows(world, "SELECT tree FROM spice_unit")[0][0].clone();
-    let tree = tree.as_str().unwrap();
+    let named = rows(
+        world,
+        "SELECT t.tree, lower(hex(t.hash)) FROM spice_unit u JOIN spice_tree t USING (tree)",
+    );
+    let tree = named[0][0].as_i64().unwrap();
     let mut bytes = Vec::new();
     node_bytes(&db(world), tree, 0, &mut bytes);
-    assert_eq!(sha256(&bytes), tree);
+    assert_eq!(json!(sha256(&bytes)), named[0][1]);
     let count = |sql: &str| rows(world, sql)[0][0].as_i64().unwrap();
     // The TextureObject and its ten children, each child holding its text.
     assert_eq!(count("SELECT count(*) FROM spice_node"), 11);
@@ -3244,7 +3059,7 @@ fn tex_tree(world: &World) {
         10
     );
     for table in ["spice_node", "spice_fact"] {
-        let others = format!("SELECT count(*) FROM {table} WHERE tree <> '{tree}'");
+        let others = format!("SELECT count(*) FROM {table} WHERE tree <> {tree}");
         assert_eq!(count(&others), 0, "{table}");
     }
     assert_eq!(spice_root(world), xml_root(&world.unit));
@@ -3257,7 +3072,7 @@ fn attribute_fields(world: &World) {
     let expected = attributes(&xml_root(&world.unit));
     let got: Vec<(String, String, String)> = rows(
         world,
-        "SELECT f.field, v.text FROM spice_fact f JOIN spice_value v ON v.value = f.value \
+        "SELECT f.field, v.text FROM facts f JOIN spice_value v ON v.value = f.value \
          WHERE f.field IS NOT NULL ORDER BY f.node, f.slot",
     )
     .into_iter()
@@ -3286,7 +3101,7 @@ fn attribute_tags(world: &World) {
     let expected = attributes(&xml_root(&world.unit));
     let got = rows(
         world,
-        "SELECT v.tag, v.text FROM spice_fact f JOIN spice_value v ON v.value = f.value \
+        "SELECT v.tag, v.text FROM facts f JOIN spice_value v ON v.value = f.value \
          WHERE f.field IS NOT NULL ORDER BY f.node, f.slot",
     );
     let expected: Vec<Vec<Value>> = expected
@@ -3330,10 +3145,10 @@ fn tex_labels(world: &World) {
     "its root is a spice_node with tag element whose class id is the FNV-1a 64 of \"xml:TextureObject\""
 )]
 fn tex_root(world: &World) {
-    let got = rows(world, "SELECT tag, class_id FROM spice_node WHERE node = 0");
+    let got = rows(world, "SELECT kind, class_id FROM nodes WHERE node = 0");
     assert_eq!(
         got,
-        [vec![json!("element"), json!(label("xml", "TextureObject"))]]
+        [vec![json!(ELEMENT), json!(label("xml", "TextureObject"))]]
     );
     assert_eq!(spice_root(world), xml_root(&world.unit));
 }
@@ -3674,7 +3489,7 @@ fn record_facts(world: &World, node: i64) -> Vec<(i64, Value)> {
     rows(
         world,
         &format!(
-            "SELECT f.field, v.int, f.child FROM spice_fact f LEFT JOIN spice_value v \
+            "SELECT f.field, v.int, f.child FROM facts f LEFT JOIN spice_value v \
              ON v.value = f.value WHERE f.node = {node} ORDER BY f.slot"
         ),
     )
@@ -3960,12 +3775,12 @@ fn hirc_objects(b: &[u8]) -> Vec<Object<'_>> {
         .collect()
 }
 
-/// The containers node `node` holds, in slot order, each as its node, tag and class id.
-fn children(world: &World, node: i64) -> Vec<(i64, String, i64)> {
+/// The containers node `node` holds, in slot order, each as its node, kind and class id.
+fn children(world: &World, node: i64) -> Vec<(i64, i64, i64)> {
     rows(
         world,
         &format!(
-            "SELECT n.node, n.tag, n.class_id FROM spice_fact f JOIN spice_node n \
+            "SELECT n.node, n.kind, n.class_id FROM facts f JOIN nodes n \
              ON n.node = f.child WHERE f.node = {node} ORDER BY f.slot"
         ),
     )
@@ -3973,7 +3788,7 @@ fn children(world: &World, node: i64) -> Vec<(i64, String, i64)> {
     .map(|r| {
         (
             r[0].as_i64().unwrap(),
-            r[1].as_str().unwrap().to_owned(),
+            r[1].as_i64().unwrap(),
             r[2].as_i64().unwrap(),
         )
     })
@@ -3984,8 +3799,8 @@ fn children(world: &World, node: i64) -> Vec<(i64, String, i64)> {
 fn records_in(world: &World, node: i64, kind: &str, name: &str) -> Vec<i64> {
     children(world, node)
         .into_iter()
-        .map(|(n, tag, class)| {
-            assert_eq!((tag.as_str(), class), ("record", label(kind, name)));
+        .map(|(n, found, class)| {
+            assert_eq!((found, class), (RECORD, label(kind, name)));
             n
         })
         .collect()
@@ -3996,7 +3811,7 @@ fn chunk_named(world: &World, kind: &str, name: &str) -> i64 {
     let got = rows(
         world,
         &format!(
-            "SELECT node FROM spice_node WHERE tag = 'chunk' AND class_id = {}",
+            "SELECT node FROM nodes WHERE kind = {CHUNK} AND class_id = {}",
             label(kind, name)
         ),
     );
@@ -4051,11 +3866,11 @@ fn read_bnk(world: &mut World) {
 
 #[then("its tree holds a chunk per section, in the order the file gives them")]
 fn bank_sections(world: &World) {
-    let expected: Vec<(String, i64)> = sections(&world.unit)
+    let expected: Vec<(i64, i64)> = sections(&world.unit)
         .into_iter()
-        .map(|(tag, _)| ("chunk".to_owned(), label("bnk", &tag)))
+        .map(|(tag, _)| (CHUNK, label("bnk", &tag)))
         .collect();
-    let got: Vec<(String, i64)> = children(world, 0)
+    let got: Vec<(i64, i64)> = children(world, 0)
         .into_iter()
         .map(|(_, tag, class)| (tag, class))
         .collect();
@@ -4189,11 +4004,11 @@ fn bank_names(world: &World) {
 
 #[then("each fact of its tree has as its field the FNV-1a 64 of \"bnk:<slot name>\"")]
 fn bank_fields(world: &World) {
-    let unnamed = rows(world, "SELECT count(*) FROM spice_fact WHERE field IS NULL");
+    let unnamed = rows(world, "SELECT count(*) FROM facts WHERE field IS NULL");
     assert_eq!(unnamed, [vec![json!(0)]]);
     let got = rows(
         world,
-        "SELECT DISTINCT f.field, l.name FROM spice_fact f \
+        "SELECT DISTINCT f.field, l.name FROM facts f \
          LEFT JOIN spice_label l ON l.id = f.field AND l.of = 'bnk'",
     );
     assert!(got.len() > 10);
@@ -4211,7 +4026,7 @@ fn bank_fields(world: &World) {
 fn bank_labels(world: &World) {
     let filled = rows(
         world,
-        "SELECT field FROM spice_fact UNION SELECT class_id FROM spice_node ORDER BY 1",
+        "SELECT field FROM facts UNION SELECT class_id FROM nodes ORDER BY 1",
     );
     let got = rows(
         world,
@@ -4291,11 +4106,8 @@ fn read_wem(world: &mut World) {
 fn wem_chunks(world: &World) {
     let tags: Vec<String> = riff_chunks(&world.unit).into_iter().map(|c| c.0).collect();
     assert!(tags.contains(&"fmt ".to_owned()) && tags.contains(&"data".to_owned()));
-    let expected: Vec<(String, i64)> = tags
-        .iter()
-        .map(|tag| ("chunk".to_owned(), label("wem", tag)))
-        .collect();
-    let got: Vec<(String, i64)> = children(world, 0)
+    let expected: Vec<(i64, i64)> = tags.iter().map(|tag| (CHUNK, label("wem", tag))).collect();
+    let got: Vec<(i64, i64)> = children(world, 0)
         .into_iter()
         .map(|(_, tag, class)| (tag, class))
         .collect();
@@ -4395,7 +4207,7 @@ fn kids(world: &World, kind: &str, parent: i64, name: &str) -> Vec<i64> {
     rows(
         world,
         &format!(
-            "SELECT node FROM spice_node WHERE parent = {parent} AND tag = 'record' \
+            "SELECT node FROM nodes WHERE parent = {parent} AND kind = {RECORD} \
              AND class_id = {} ORDER BY node",
             label(kind, name)
         ),

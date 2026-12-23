@@ -45,13 +45,6 @@ Feature: Every GOM object is recorded with its header facts, its mixed-in classe
     When read_header reads it
     Then spice_object records its payload flag as 0x0F
 
-  @criterion-01a24289-b6e3-7183-9a0f-f9861e3d1fa5
-  # crate: kessel-proc
-  Scenario: The template id is recorded
-    Given a bucket object
-    When read_header reads it
-    Then spice_object records its template id from header bytes 16-23
-
   @criterion-01a24289-b6e3-7183-9a0f-f993471080bf
   # crate: kessel-proc
   Scenario: The stream class id and field count are recorded
@@ -121,10 +114,3 @@ Feature: Every GOM object is recorded with its header facts, its mixed-in classe
     Given a bucket object from the live install whose hdr[32] is 0
     When read_header reads it
     Then spice_object records its stream class id and field count as null
-
-  @criterion-01a24309-6f18-7b10-8218-d47b433f6a33
-  # crate: kessel-proc
-  Scenario: A conversation records only what its PROT header proves
-    Given a .node file from the live install under /resources/systemgenerated/prototypes/
-    When read_prot reads it
-    Then spice_object records its payload flag, template id, stream class id and field count as null

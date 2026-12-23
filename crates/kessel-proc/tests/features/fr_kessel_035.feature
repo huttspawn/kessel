@@ -24,19 +24,12 @@ Feature: Each client.gom's types, class fields and enum members are recorded
     When read_client_gom reads it
     Then spice_gom_type records its kind as field
 
-  @criterion-01a24289-b833-7b82-87aa-8058f1dbe51c
-  # crate: kessel-proc
-  Scenario: A class's parents are recorded
-    Given a class record of client.gom
-    When read_client_gom reads it
-    Then spice_gom_type records the parent ids at its offsets 0x18 and 0x20
-
   @criterion-01a24289-b833-7b82-87aa-8064a8a3ea01
   # crate: kessel-proc
-  Scenario: A field's declared tag is recorded and its default is null
+  Scenario: A field's declared tag is recorded
     Given a field record of the live install's client.gom
     When read_client_gom reads it
-    Then spice_gom_type records the raw byte at the record's offset 0x20 as its declared tag and records its default as null
+    Then spice_gom_type records the raw byte at the record's offset 0x20 as its declared tag
 
   @criterion-01a24289-b833-7b82-87aa-8075e5903e16
   # crate: kessel-proc

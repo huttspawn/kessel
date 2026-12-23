@@ -84,12 +84,17 @@
     {
       "type": "table",
       "name": "spice_fact",
-      "sql": "CREATE TABLE \"spice_fact\" (\"tree\" TEXT NOT NULL, \"node\" INTEGER NOT NULL, \"slot\" INTEGER NOT NULL, \"field\" INTEGER, \"value\" TEXT, \"key\" TEXT, \"child\" INTEGER, PRIMARY KEY (\"tree\", \"node\", \"slot\"))"
+      "sql": "CREATE TABLE \"spice_fact\" (\"tree\" INTEGER NOT NULL, \"node\" INTEGER NOT NULL, \"slot\" INTEGER NOT NULL, \"field\" INTEGER, \"key\" INTEGER, \"value\" INTEGER, \"child\" INTEGER, PRIMARY KEY (\"tree\", \"node\", \"slot\")) WITHOUT ROWID"
     },
     {
       "type": "table",
       "name": "spice_file",
-      "sql": "CREATE TABLE \"spice_file\" (\"build\" TEXT NOT NULL, \"archive\" TEXT NOT NULL, \"key\" INTEGER NOT NULL, \"crc32\" INTEGER, \"compression\" INTEGER, \"packed_size\" INTEGER, \"size\" INTEGER, \"content\" TEXT, \"head\" TEXT, PRIMARY KEY (\"build\", \"archive\", \"key\"))"
+      "sql": "CREATE TABLE \"spice_file\" (\"build\" TEXT NOT NULL, \"archive\" TEXT NOT NULL, \"key\" INTEGER NOT NULL, \"crc32\" INTEGER, \"compression\" INTEGER, \"packed_size\" INTEGER, \"size\" INTEGER, \"content\" TEXT, PRIMARY KEY (\"build\", \"archive\", \"key\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_gom_base",
+      "sql": "CREATE TABLE \"spice_gom_base\" (\"gom\" TEXT NOT NULL, \"class_id\" INTEGER NOT NULL, \"position\" INTEGER NOT NULL, \"base_id\" INTEGER, PRIMARY KEY (\"gom\", \"class_id\", \"position\"))"
     },
     {
       "type": "table",
@@ -104,7 +109,12 @@
     {
       "type": "table",
       "name": "spice_gom_type",
-      "sql": "CREATE TABLE \"spice_gom_type\" (\"gom\" TEXT NOT NULL, \"id\" INTEGER NOT NULL, \"kind\" TEXT, \"name_hash\" INTEGER, \"flags\" INTEGER, \"parent1\" INTEGER, \"parent2\" INTEGER, \"declared_tag\" INTEGER, \"default\" TEXT, \"enum_type\" INTEGER, PRIMARY KEY (\"gom\", \"id\"))"
+      "sql": "CREATE TABLE \"spice_gom_type\" (\"gom\" TEXT NOT NULL, \"id\" INTEGER NOT NULL, \"kind\" TEXT, \"name_hash\" INTEGER, \"flags\" INTEGER, \"script1\" INTEGER, \"script2\" INTEGER, \"declared_tag\" INTEGER, \"enum_type\" INTEGER, PRIMARY KEY (\"gom\", \"id\"))"
+    },
+    {
+      "type": "table",
+      "name": "spice_id",
+      "sql": "CREATE TABLE \"spice_id\" (\"n\" INTEGER, \"id\" INTEGER NOT NULL UNIQUE, PRIMARY KEY (\"n\"))"
     },
     {
       "type": "table",
@@ -119,12 +129,12 @@
     {
       "type": "table",
       "name": "spice_node",
-      "sql": "CREATE TABLE \"spice_node\" (\"tree\" TEXT NOT NULL, \"node\" INTEGER NOT NULL, \"parent\" INTEGER, \"tag\" TEXT, \"class_id\" INTEGER, PRIMARY KEY (\"tree\", \"node\"))"
+      "sql": "CREATE TABLE \"spice_node\" (\"tree\" INTEGER NOT NULL, \"node\" INTEGER NOT NULL, \"parent\" INTEGER, \"kind\" INTEGER NOT NULL, \"class\" INTEGER, PRIMARY KEY (\"tree\", \"node\")) WITHOUT ROWID"
     },
     {
       "type": "table",
       "name": "spice_object",
-      "sql": "CREATE TABLE \"spice_object\" (\"content\" TEXT NOT NULL, \"guid\" INTEGER, \"fqn\" TEXT, \"kind\" TEXT, \"layout\" TEXT, \"payload_flag\" INTEGER, \"template_id\" INTEGER, \"stream_class_id\" INTEGER, \"field_count\" INTEGER, \"guid_proved\" INTEGER, \"tree\" TEXT, PRIMARY KEY (\"content\"))"
+      "sql": "CREATE TABLE \"spice_object\" (\"content\" TEXT NOT NULL, \"guid\" INTEGER, \"fqn\" TEXT, \"kind\" TEXT, \"layout\" TEXT, \"payload_flag\" INTEGER, \"class_id\" INTEGER, \"stream_class_id\" INTEGER, \"field_count\" INTEGER, \"guid_proved\" INTEGER, \"tree\" INTEGER, PRIMARY KEY (\"content\"))"
     },
     {
       "type": "table",
@@ -153,8 +163,13 @@
     },
     {
       "type": "table",
+      "name": "spice_tree",
+      "sql": "CREATE TABLE \"spice_tree\" (\"tree\" INTEGER, \"hash\" BLOB NOT NULL UNIQUE, PRIMARY KEY (\"tree\"))"
+    },
+    {
+      "type": "table",
       "name": "spice_unit",
-      "sql": "CREATE TABLE \"spice_unit\" (\"content\" TEXT NOT NULL, \"kind\" TEXT, \"size\" INTEGER, \"tree\" TEXT, PRIMARY KEY (\"content\"))"
+      "sql": "CREATE TABLE \"spice_unit\" (\"content\" TEXT NOT NULL, \"kind\" TEXT, \"size\" INTEGER, \"tree\" INTEGER, PRIMARY KEY (\"content\"))"
     },
     {
       "type": "table",
@@ -164,7 +179,7 @@
     {
       "type": "table",
       "name": "spice_value",
-      "sql": "CREATE TABLE \"spice_value\" (\"value\" TEXT NOT NULL, \"tag\" INTEGER, \"int\" INTEGER, \"real\" REAL, \"text\" TEXT, \"x\" REAL, \"y\" REAL, \"z\" REAL, \"w\" REAL, PRIMARY KEY (\"value\"))"
+      "sql": "CREATE TABLE \"spice_value\" (\"value\" INTEGER, \"hash\" BLOB NOT NULL UNIQUE, \"tag\" INTEGER NOT NULL, \"int\" INTEGER, \"real\" REAL, \"text\" TEXT, \"x\" REAL, \"y\" REAL, \"z\" REAL, \"w\" REAL, PRIMARY KEY (\"value\"))"
     }
   ]
 }

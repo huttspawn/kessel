@@ -8,20 +8,6 @@ Feature: Names and references resolve by join within the same build, never by co
     When it is joined to spice_string within its build
     Then it reaches the entry whose id2 is the value shifted right 32 bits and whose id1 is its low 32 bits
 
-  @criterion-01a24289-b786-7682-9a6c-bfca10338449
-  # crate: kessel-spice
-  Scenario: A GUID resolves to its object
-    Given a GUID value in an object of a build
-    When it is joined to spice_object within that build
-    Then it reaches the object whose guid is that value
-
-  @criterion-01a24289-b786-7682-9a6c-bfd4f0041e1e
-  # crate: kessel-spice
-  Scenario: A class ref resolves to its type
-    Given a class-ref value in an object of a build
-    When it is joined to spice_gom_type within that build
-    Then it reaches the type record with that id in the build's client.gom
-
   @criterion-01a24289-b786-7682-9a6c-bfe13fe546d2
   # crate: kessel-spice
   Scenario: An enum resolves one-based

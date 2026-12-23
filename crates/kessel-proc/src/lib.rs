@@ -10,7 +10,7 @@
 //!   units (a bucket into its objects, any other file into one unit), writes the bytes of each
 //!   unit spice lacks to the byte store, decodes each such unit with its kind's kessel-decode
 //!   readers, and writes the file's `spice_file` and `spice_unit_in` rows, the new units and
-//!   their trees together. A unit whose reader fails is kept with an empty tree and a failed
+//!   their trees together. A unit whose reader fails is kept with no tree and a failed
 //!   `spice_decode` row naming that reader, and the file's other units are kept with it.
 //! - `check` reads spice through a read-only connection of its own and sends the build's
 //!   `spice_check` rows.
@@ -294,8 +294,7 @@ const HOLDS_UNIT: &str = "SELECT 1 FROM spice_unit WHERE content = ?1";
 /// `read_stb`, given its `path`; client.gom, prototypes.info and buckets.info by
 /// `read_client_gom`, `read_pinf` and `read_pbck`, which give rows and no tree; version.txt by
 /// `read_version`, whose values the producer sends, so only its unit's row is written. A unit
-/// whose reader fails has the empty text as its tree and a failed `spice_decode` row naming
-/// that reader.
+/// whose reader fails has no tree and a failed `spice_decode` row naming that reader.
 fn decode(kind: &str, unit: &[u8], content: &str, path: Value) -> Result<Rows, String> {
     type Reader =
         fn(&[u8], &Map<String, Value>) -> Result<Map<String, Value>, kessel_decode::Error>;
@@ -331,7 +330,6 @@ fn decode(kind: &str, unit: &[u8], content: &str, path: Value) -> Result<Rows, S
             rows.extend(Rows::from(read));
         }
         Err(e) => {
-            tree = json!("");
             rows.push(
                 "spice_decode",
                 json!({ "content": content, "decoder": name, "status": "failed",
@@ -401,4 +399,34 @@ fn row<const N: usize>(columns: [(&str, Value); N]) -> Value {
 /// The output fields `fields` as a processor gives them.
 fn gives<const N: usize>(fields: [(&str, Value); N]) -> Map<String, Value> {
     fields.into_iter().map(|(f, v)| (f.to_owned(), v)).collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// FR-KESSEL-032, fd4f5219f4b6.
+    #[test]
+    fn a_failed_decode_names_no_tree() {
+        // A stored object, dec.synthetic, of class 1 holding one field of tag 0x0A, which the
+        // grammar does not have: its header, its name and one 00, then the stream.
+        let stream = [1, 1, 5, 0x0A, 1];
+        let name = b"dec.synthetic\0\0";
+        let start = u16::try_from(42 + name.len() + 8).unwrap().to_le_bytes();
+        let mut unit = vec![0; 42];
+        unit[8] = 0x0E;
+        for at in [10, 30, 36] {
+            unit[at..at + 2].copy_from_slice(&start);
+        }
+        unit[32] = u8::try_from(stream.len()).unwrap();
+        unit.extend(name);
+        unit.extend(stream);
+        let rows = decode("object", &unit, "c", Value::Null).unwrap().0;
+        assert_eq!(rows["spice_decode"][0]["status"], "failed");
+        for table in ["spice_unit", "spice_object"] {
+            assert_eq!(rows[table][0]["content"], "c", "{table}");
+            assert_eq!(rows[table][0]["tree"], Value::Null, "{table}");
+        }
+    }
 }

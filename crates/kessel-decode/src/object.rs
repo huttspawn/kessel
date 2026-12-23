@@ -78,7 +78,7 @@ pub fn read_header(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, V
         ("fqn", json!(fqn)),
         ("layout", json!(layout)),
         ("payload_flag", json!(flag)),
-        ("template_id", json!(u64_at(b, 16, "template id")?)),
+        ("class_id", json!(u64_at(b, 16, "class id")?)),
         ("stream_class_id", class_id),
         ("field_count", field_count),
     ]);
@@ -150,7 +150,7 @@ pub fn read_prot(b: &[u8], input: &Map<String, Value>) -> Result<Map<String, Val
         ("fqn", json!(fqn)),
         ("layout", json!("prot")),
         ("payload_flag", Value::Null),
-        ("template_id", Value::Null),
+        ("class_id", Value::Null),
         ("stream_class_id", Value::Null),
         ("field_count", Value::Null),
     ]);
@@ -244,6 +244,30 @@ mod tests {
             0xE000_5F3D_F6E9_4941_u64.cast_signed()
         ));
         assert!(!folds("cnv.test.alex.taxi", 0));
+    }
+
+    /// FR-KESSEL-031, f9861e3d1fa5.
+    #[test]
+    fn an_objects_class_is_header_bytes_16_to_23() {
+        let mut b = stored("dec.x", &[0], &[1, 1]);
+        let class = 0x4000_0009_6745_3DBA_u64;
+        b[16..24].copy_from_slice(&class.to_le_bytes());
+        assert_eq!(object(&b).unwrap()["class_id"], json!(class.cast_signed()));
+    }
+
+    /// FR-KESSEL-031, d47b433f6a33.
+    #[test]
+    fn a_conversation_records_what_its_prot_header_proves_and_the_rest_null() {
+        let b = include_bytes!("../../kessel-proc/tests/fixtures/conversation.node");
+        assert_eq!(
+            read_prot(b, &input()).unwrap()["spice_object"],
+            json!({
+                "content": "c", "guid": 0xE000_5F3D_F6E9_4941_u64.cast_signed(),
+                "kind": "cnv", "guid_proved": true, "fqn": "cnv.test.alex.taxi",
+                "layout": "prot", "payload_flag": null, "class_id": null,
+                "stream_class_id": null, "field_count": null,
+            })
+        );
     }
 
     #[test]
