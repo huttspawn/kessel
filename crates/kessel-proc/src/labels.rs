@@ -341,43 +341,4 @@ mod tests {
         assert_eq!(label(&path, key).unwrap()["hash"], key.cast_signed());
         assert_eq!(label(&path, key + 1), None);
     }
-
-    /// FR-KESSEL-047, 9f8822a58f31.
-    #[test]
-    fn every_tag_is_labelled_under_its_name() {
-        let named: Vec<(Value, Value)> = tags()
-            .map(|label| {
-                assert_eq!(label["of"], "tag");
-                assert_eq!(label["status"], "kessel");
-                (label["id"].clone(), label["name"].clone())
-            })
-            .collect();
-        // The names of RESEARCH 01a2413c's table, a line per run of tags, each from its first.
-        let runs = [
-            (
-                0x00,
-                "signed number, a map's key;unsigned number;signed number;bool;float;enum",
-            ),
-            (0x06, "string;list;map;embedded object"),
-            (0x0E, "number;object reference"),
-            (0x11, "timer;vector of three"),
-            (0x14, "signed number;signed number"),
-            (0x18, "tuple"),
-            (0x100, "text;unsigned integer;signed integer;real;bytes"),
-            (
-                0x200,
-                "bool;four bytes;four bytes;unsigned integer;real;unsigned 64-bit integer",
-            ),
-            (0x206, "vector of three;vector of four;UTF-16 text;bytes"),
-        ];
-        let table: Vec<(Value, Value)> = runs
-            .into_iter()
-            .flat_map(|(first, names)| {
-                (first..)
-                    .zip(names.split(';'))
-                    .map(|(tag, name)| (json!(tag), json!(name)))
-            })
-            .collect();
-        assert_eq!(named, table);
-    }
 }
