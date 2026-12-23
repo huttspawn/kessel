@@ -1,5 +1,5 @@
 {
-  "version": 20261221000001,
+  "version": 20261223000001,
   "objects": [
     {
       "type": "index",
@@ -28,18 +28,28 @@
     },
     {
       "type": "index",
-      "name": "ryll_edge_dst",
-      "sql": "CREATE INDEX \"ryll_edge_dst\" ON \"ryll_edge\" (\"dst\")"
+      "name": "pts_edge_dst",
+      "sql": "CREATE INDEX \"pts_edge_dst\" ON \"pts_edge\" (\"dst\", \"field\", \"src\", \"valid_ms\", \"weight\")"
     },
     {
       "type": "index",
-      "name": "ryll_edge_src",
-      "sql": "CREATE INDEX \"ryll_edge_src\" ON \"ryll_edge\" (\"src\")"
+      "name": "ryll_edge_dst",
+      "sql": "CREATE INDEX \"ryll_edge_dst\" ON \"ryll_edge\" (\"dst\", \"field\", \"src\", \"valid_ms\", \"weight\")"
     },
     {
       "type": "table",
       "name": "_events",
       "sql": "CREATE TABLE \"_events\" (\"id\" TEXT, \"source\" TEXT, \"ty\" INTEGER NOT NULL, \"data\" TEXT NOT NULL, \"run_at\" TEXT, \"status\" INTEGER NOT NULL CHECK (status IN (-1, 0, 1, 2)), PRIMARY KEY (\"id\"))"
+    },
+    {
+      "type": "table",
+      "name": "pts_edge",
+      "sql": "CREATE TABLE \"pts_edge\" (\"src\" TEXT NOT NULL, \"field\" INTEGER NOT NULL, \"dst\" TEXT NOT NULL, \"valid_ms\" INTEGER NOT NULL, \"recorded_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"src\", \"field\", \"dst\", \"valid_ms\")) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "pts_node",
+      "sql": "CREATE TABLE \"pts_node\" (\"thing\" TEXT NOT NULL, \"class\" INTEGER, \"tree\" INTEGER, \"valid_ms\" INTEGER NOT NULL, \"recorded_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"thing\", \"valid_ms\")) WITHOUT ROWID"
     },
     {
       "type": "table",
@@ -49,12 +59,12 @@
     {
       "type": "table",
       "name": "ryll_edge",
-      "sql": "CREATE TABLE \"ryll_edge\" (\"src\" TEXT NOT NULL, \"dst\" TEXT NOT NULL, \"name\" TEXT NOT NULL, \"valid_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"src\", \"dst\", \"name\", \"valid_ms\"))"
+      "sql": "CREATE TABLE \"ryll_edge\" (\"src\" TEXT NOT NULL, \"field\" INTEGER NOT NULL, \"dst\" TEXT NOT NULL, \"valid_ms\" INTEGER NOT NULL, \"recorded_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"src\", \"field\", \"dst\", \"valid_ms\")) WITHOUT ROWID"
     },
     {
       "type": "table",
       "name": "ryll_node",
-      "sql": "CREATE TABLE \"ryll_node\" (\"thing\" TEXT NOT NULL, \"type\" TEXT NOT NULL, \"valid_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"thing\", \"type\", \"valid_ms\"))"
+      "sql": "CREATE TABLE \"ryll_node\" (\"thing\" TEXT NOT NULL, \"class\" INTEGER, \"tree\" INTEGER, \"valid_ms\" INTEGER NOT NULL, \"recorded_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"thing\", \"valid_ms\")) WITHOUT ROWID"
     },
     {
       "type": "table",

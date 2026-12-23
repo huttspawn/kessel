@@ -18,9 +18,9 @@
 //! the build for every read event the producer sent, [`send_check`] sends the build's check event,
 //! which runs `check`. After it, each of the build's domain events
 //! (`eras`), then `graph`, `ryll` and `views` run in the default lane, each taking `{"build"}`:
-//! the domain steps record the build's decoded facts, graph records every thing's type and its
-//! references, ryll records what changed in them and the graph's nodes and edges, and the views
-//! step writes the line's views file in the folder the registry is given.
+//! the domain steps record the build's decoded facts, graph writes what the build changes in its
+//! line's objects and the links between them, ryll records what changed in the facts, and the
+//! views step writes the line's views file in the folder the registry is given.
 
 mod build;
 mod kinds;
@@ -152,7 +152,7 @@ const PROCESSORS: &[(&str, u16)] = &[
 
 /// The app's processors, for rannoch: each kessel-proc processor registered under its name and
 /// the type of the events it runs. The read step reads the archives in `assets` and keeps units'
-/// bytes in `store`, from which the eras and graph steps read them; each sends its rows to `rows`; every step
+/// bytes in `store`, from which the eras step reads them; each sends its rows to `rows`; every step
 /// but the build event's reads the spice database at `spice`; the views step writes each line's
 /// views file in `views`.
 ///
