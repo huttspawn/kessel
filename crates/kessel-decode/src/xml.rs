@@ -7,8 +7,10 @@
 //! dropped. Each element is an element node whose class id is the label id of its name (FNV-1a 64
 //! of "xml:<name>", status client); its facts are its attributes, each a text value (tag 0x100)
 //! as the document writes it, then its child elements and its text in document order. A child's
-//! field is its name's label id; text has no field. Reading ends at the root element's end, and
-//! the bytes after it are unread.
+//! field is its name's label id; text has no field. An element's text that begins with < is a
+//! document of its own, escaped, and its root is a child element in the text's place, to any depth;
+//! one that does not read as XML stays text. Reading ends at the root element's end, and the bytes
+//! after it are unread, an inner document's among them, counted as UTF-8.
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -104,6 +106,7 @@ pub fn read_xml(b: &[u8]) -> Result<Tree, Error> {
     let mut slots = Slots::client("xml");
     // The open elements, each with its name's label id.
     let mut open: Vec<(u64, Node)> = Vec::new();
+    let mut inner_unread = 0;
     loop {
         let xml = |e: quick_xml::Error| Error::Layout(format!("xml: {e}"));
         let closed = match reader.read_event().map_err(xml)? {
@@ -116,7 +119,16 @@ pub fn read_xml(b: &[u8]) -> Result<Tree, Error> {
             Event::Text(t) => {
                 if let Some((_, parent)) = open.last_mut() {
                     let t = t.unescape().map_err(xml)?.into_owned();
-                    parent.push_unnamed(Held::Value(Scalar::text(TEXT, t)));
+                    let inner = t.starts_with('<').then(|| read_xml(t.as_bytes()));
+                    if let Some(Ok(inner)) = inner
+                        && let Some(field) = inner.root.class_id
+                    {
+                        parent.push(field, Held::Child(inner.root));
+                        slots.names.extend(inner.slots.names);
+                        inner_unread += inner.unread;
+                    } else {
+                        parent.push_unnamed(Held::Value(Scalar::text(TEXT, t)));
+                    }
                 }
                 continue;
             }
@@ -128,7 +140,7 @@ pub fn read_xml(b: &[u8]) -> Result<Tree, Error> {
             return Ok(Tree {
                 root: closed.1,
                 slots,
-                unread: b.len().saturating_sub(read),
+                unread: b.len().saturating_sub(read) + inner_unread,
                 blobs: Vec::new(),
             });
         };
@@ -217,6 +229,40 @@ mod tests {
     fn the_bytes_after_the_root_are_unread() {
         assert_eq!(read(b"<a/>\r\n<b/>").unwrap().unread, 6);
         assert_eq!(read(&encode_utf16("<a/>\r\n", true)).unwrap().unread, 4);
+    }
+
+    /// FR-KESSEL-056, rule 7d489a60f612.
+    #[test]
+    fn xml_written_as_text_is_read_in_its_place_to_any_depth() {
+        let escape = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;");
+        let notes = escape("<node><f name='x'>1</f></node>");
+        let pairs = escape(&format!("<v><k>7</k><e>{notes}</e></v>"));
+        let tree = read(format!("<v><k>mapNotes</k><e>{pairs}</e></v>").as_bytes()).unwrap();
+        // The one tree the same elements give when none is written as text.
+        let plain =
+            "<v><k>mapNotes</k><e><v><k>7</k><e><node><f name='x'>1</f></node></e></v></e></v>";
+        let content = serde_json::json!("c");
+        let rows = |tree| crate::gives_tree("read_xml", &content, Ok(tree));
+        let (got, want) = (rows(tree), rows(read(plain.as_bytes()).unwrap()));
+        for table in [
+            "tree",
+            "spice_node",
+            "spice_fact",
+            "spice_label",
+            "spice_decode",
+        ] {
+            assert_eq!(got[table], want[table], "{table}");
+        }
+        // A text that does not read as XML stays the text it is, and none of its names is a label;
+        // the bytes after an inner document's root are unread.
+        let tree = read(b"<a>&lt;x>&lt;y<d/>&lt;b/>&#233;</a>").unwrap();
+        let texts = tree.root.values();
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].1.text.as_deref(), Some("<x><y"));
+        assert_eq!(tree.unread, 2);
+        let mut names: Vec<&String> = tree.slots.names.values().collect();
+        names.sort();
+        assert_eq!(names, ["a", "b", "d"]);
     }
 
     #[test]
