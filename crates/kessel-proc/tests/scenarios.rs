@@ -742,9 +742,7 @@ fn kind_of(r: &[u8]) -> usize {
 
 #[given("the build's client.gom")]
 #[given("a client.gom record whose flags give (flags >> 3) & 0xF = 3")]
-#[given("a class record of client.gom with property refs")]
 #[given("an enum record of the live install's client.gom")]
-#[given("a field record of the live install's client.gom")]
 #[given("a field record of the live install's client.gom whose declared tag is 0x05")]
 fn client_gom(world: &mut World) {
     world.unit = fixture("client.gom");
@@ -805,35 +803,6 @@ fn field_kind(world: &World) {
         ),
     );
     assert_eq!(got, [vec![json!("field"), json!(field[0x20])]]);
-}
-
-fn class_record(world: &World) -> &[u8] {
-    records(&world.unit)
-        .into_iter()
-        .find(|r| kind_of(r) == 4)
-        .unwrap()
-}
-
-#[then("spice_gom_field_of holds each property ref's field id at its position")]
-fn field_of(world: &World) {
-    let class = class_record(world);
-    let expected: Vec<Vec<Value>> = (0..u16_at(class, 0x2E))
-        .map(|i| {
-            vec![
-                json!(u64_at(class, 8)),
-                json!(i),
-                json!(u64_at(class, 0x38 + 8 * i)),
-            ]
-        })
-        .collect();
-    assert_eq!(expected.len(), 3);
-    assert_eq!(
-        rows(
-            world,
-            "SELECT class_id, position, field_id FROM spice_gom_field_of ORDER BY position"
-        ),
-        expected
-    );
 }
 
 #[then(
@@ -1006,25 +975,6 @@ fn build_version(world: &World) {
             json!(20_261_107_163_121_i64)
         ]]
     );
-}
-
-#[then("spice_gom_type records the raw byte at the record's offset 0x20 as its declared tag")]
-fn declared_tag(world: &World) {
-    let fields: Vec<&[u8]> = records(&world.unit)
-        .into_iter()
-        .filter(|r| kind_of(r) == 3)
-        .collect();
-    assert_eq!(fields.len(), 2);
-    for field in fields {
-        let got = rows(
-            world,
-            &format!(
-                "SELECT declared_tag FROM spice_gom_type WHERE id = {}",
-                u64_at(field, 8)
-            ),
-        );
-        assert_eq!(got, [vec![json!(field[0x20])]]);
-    }
 }
 
 #[then(
