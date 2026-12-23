@@ -28,6 +28,9 @@
 //! the era specs of the singleton qstErasPrototype. The graph's decoders (FR-KESSEL-078,
 //! FR-KESSEL-079) give every thing's `type` ([`types`]) and its references in the fields the edge
 //! list kessel-decode carries proves ([`references`], [`on_edge_list`]).
+//!
+//! [`names`] gives the names kessel-decode carries by id, each a label where client.gom's own hash
+//! proves it (FR-KESSEL-037).
 
 mod acb;
 mod amx;
@@ -45,6 +48,7 @@ mod graph;
 mod jba;
 mod mph;
 mod myp;
+mod names;
 mod object;
 mod registers;
 mod room;
@@ -74,6 +78,7 @@ pub use graph::{on_edge_list, references, types};
 pub use jba::read_jba;
 pub use mph::read_mph;
 pub use myp::{Archive, Entry};
+pub use names::names;
 pub use object::{read_header, read_prot};
 pub use registers::{read_pbck, read_pinf, read_version};
 pub use room::read_room;

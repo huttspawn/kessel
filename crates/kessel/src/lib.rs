@@ -16,11 +16,11 @@
 //! read step, which reads the entry from its archive and, when spice does not hold a file of its
 //! sha256, cuts, decodes and keeps it in one transaction. Once spice holds a `spice_file` row of
 //! the build for every read event the producer sent, [`send_check`] sends the build's check event,
-//! which runs `check`. After it, each of the build's domain events
+//! which runs `check`. After it `labels`, then each of the build's domain events
 //! (`eras`), then `graph`, `ryll` and `views` run in the default lane, each taking `{"build"}`:
-//! the domain steps record the build's decoded facts, graph records every thing's type and its
-//! references, ryll records what changed in them and the graph's nodes and edges, and the views
-//! step writes the line's views file in the folder the registry is given.
+//! labels names what the build holds where a hash proves the name, the domain steps record the
+//! build's decoded facts, graph records every thing's type and its references, ryll records what
+//! changed in them and the graph's nodes and edges, and the views step writes the line's views file in the folder the registry is given.
 
 mod build;
 mod kinds;
@@ -48,11 +48,14 @@ pub mod ty {
     pub const READ: u16 = 2;
     /// The build's check event, `{"build"}`, sent once the load lanes have nothing left to do.
     pub const CHECK: u16 = 5;
+    /// The build's labels event, `{"build"}`, sent once its check event has its 2.
+    pub const LABELS: u16 = 6;
     /// The build's ryll event, `{"build"}`, sent once its graph event has its 2.
     pub const RYLL: u16 = 20;
     /// The build's views event, `{"build"}`, sent once its ryll event has its 2.
     pub const VIEWS: u16 = 21;
-    /// The build's eras event, `{"build"}`, its first domain event, sent once the check has its 2.
+    /// The build's eras event, `{"build"}`, its first domain event, sent once its labels event has
+    /// its 2.
     pub const ERAS: u16 = 30;
     /// The build's graph event, `{"build"}`, sent once its eras event has its 2.
     pub const GRAPH: u16 = 31;
@@ -144,6 +147,7 @@ const PROCESSORS: &[(&str, u16)] = &[
     ("build", ty::BUILD),
     ("read", ty::READ),
     ("check", ty::CHECK),
+    ("labels", ty::LABELS),
     ("eras", ty::ERAS),
     ("graph", ty::GRAPH),
     ("ryll", ty::RYLL),
