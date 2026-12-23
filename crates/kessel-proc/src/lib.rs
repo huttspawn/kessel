@@ -15,7 +15,9 @@
 //! - `check` reads spice through a read-only connection of its own and sends the build's
 //!   `spice_check` rows.
 //!
-//! After the check, four steps take a build (`{"build": <spice build key>}`):
+//! After the check, five steps take a build (`{"build": <spice build key>}`):
+//! - `labels` names the build's fields, classes, enums, associations and files, each where a hash
+//!   the client holds proves the name, and every value tag, as `spice_label` rows.
 //! - `eras` decodes the build's era specs into `spice_named_fact` rows, with its `spice_check`
 //!   record of the fields it left and the specs it could not decode.
 //! - `graph` decodes every thing's `type` and its references in the fields the edge list proves
@@ -34,6 +36,7 @@
 mod check;
 mod eras;
 mod graph;
+mod labels;
 mod lookup3;
 mod ryll;
 mod views;
@@ -61,6 +64,8 @@ enum Run {
     Read(Box<Read>),
     /// Sends the build's `spice_check` rows.
     Check,
+    /// Sends the labels of what the build holds.
+    Labels,
     /// Sends the build's era specs' decoded facts and their record.
     Eras,
     /// Sends the build's things' types and references as decoded facts, and their record.
@@ -123,6 +128,7 @@ impl Processor {
                 reads: Mutex::default(),
             })),
             "check" => Run::Check,
+            "labels" => Run::Labels,
             "eras" => Run::Eras,
             "graph" => Run::Graph,
             "ryll" => Run::Ryll,
@@ -152,6 +158,7 @@ impl Processor {
                 .collect(),
             Run::Read(read) => read.rows(&self.path, input),
             Run::Check => check::check(&self.path, input),
+            Run::Labels => labels::labels(&self.path, input),
             Run::Eras => eras::eras(&self.store, &self.path, input),
             Run::Graph => graph::graph(&self.store, &self.path, input),
             Run::Ryll => ryll::ryll(&self.path, input, step),

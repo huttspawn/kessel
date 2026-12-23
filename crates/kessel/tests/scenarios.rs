@@ -1,10 +1,10 @@
 //! Runs the kessel app's scenarios from `tests/features/`: FR-KESSEL-027's byte store, FR-KESSEL-028's
 //! build, archive and file rows, FR-KESSEL-029's units and kinds, FR-KESSEL-030's read events,
 //! delta and check event, FR-KESSEL-032's stopped load, FR-KESSEL-039's read step, FR-KESSEL-041's load
-//! lanes, FR-KESSEL-043's `kessel load` and the builds it refuses, FR-KESSEL-038's objects gone
-//! missing between builds, FR-KESSEL-048's rev 6 kinds kept and art left out, FR-KESSEL-050's area,
-//! room, data and script files read, and FR-KESSEL-070 to
-//! 072's eras: decoded in the load's flows, compared by ryll and published in the live line's
+//! lanes, FR-KESSEL-037's labels, FR-KESSEL-043's `kessel load` and the builds it refuses,
+//! FR-KESSEL-038's objects gone missing between builds, FR-KESSEL-048's rev 6 kinds kept and art
+//! left out, FR-KESSEL-050's area, room, data and script files read, and
+//! FR-KESSEL-070 to 072's eras: decoded in the load's flows, compared by ryll and published in the live line's
 //! views file, and FR-KESSEL-078's and 079's nodes and edges, written by ryll from the graph step's
 //! facts.
 //!
@@ -611,6 +611,7 @@ impl Spice {
             ("build", ty::BUILD),
             ("read", ty::READ),
             ("check", ty::CHECK),
+            ("labels", ty::LABELS),
             ("eras", ty::ERAS),
             ("graph", ty::GRAPH),
             ("ryll", ty::RYLL),
@@ -806,7 +807,7 @@ async fn run_steps(
 ) -> Value {
     kessel::ended(reads, since, ty::CHECK, build).await.unwrap();
     let mut written = Value::Null;
-    for ty in [ty::ERAS, ty::GRAPH, ty::RYLL, ty::VIEWS] {
+    for ty in [ty::LABELS, ty::ERAS, ty::GRAPH, ty::RYLL, ty::VIEWS] {
         written = send_step(sender, reads, ty, build).await;
     }
     written
@@ -4666,6 +4667,63 @@ fn walks(world: &mut World) {
     // The target is still in 8.0: what ends is the reference, not the thing.
     let ty = typed(world, LIVE_79.2)[HOOK].as_str().unwrap().to_owned();
     assert_eq!(node_rows(world, HOOK), [(ty, then, 1)]);
+}
+
+// FR-KESSEL-037: what a build holds, by name.
+
+#[given(
+    "a build made for the test, whose client.gom holds a class and a field whose hashes prove names kessel carries, and which holds a string table its manifest lists"
+)]
+fn a_build_of_proven_names(world: &mut World) {
+    // The cut client.gom holds the class character_class and the field dockMode, and the live
+    // manifest lists abl.stb.
+    small_install(world, &[]);
+}
+
+#[when("kessel loads it")]
+fn kessel_loads_it(world: &mut World) {
+    run_kessel_load(world);
+    assert!(cli(world).status.success(), "{:?}", cli(world));
+}
+
+#[then("the class and the field read by those names, each proved by its hash")]
+fn read_by_name(world: &mut World) {
+    let named = rows(
+        world,
+        "SELECT t.kind, l.name, l.status, l.proved_by, l.hash = t.name_hash \
+         FROM spice_gom_type t JOIN spice_label l ON l.id = t.id AND l.of = t.kind \
+         WHERE t.kind IN ('class', 'field') AND l.name IN ('character_class', 'dockMode') \
+         ORDER BY t.kind",
+    );
+    assert_eq!(
+        named,
+        [
+            [
+                json!("class"),
+                json!("character_class"),
+                json!("named"),
+                json!("hash"),
+                json!(1)
+            ],
+            [
+                json!("field"),
+                json!("dockMode"),
+                json!("named"),
+                json!("hash"),
+                json!(1)
+            ],
+        ]
+    );
+}
+
+#[then("the string table reads by its path")]
+fn reads_by_path(world: &mut World) {
+    let named = rows(
+        world,
+        "SELECT l.name, l.proved_by FROM spice_file f JOIN spice_stb s ON s.content = f.content \
+         JOIN spice_label l ON l.id = f.key AND l.of = 'file' WHERE s.path = 'abl'",
+    );
+    assert_eq!(named, [[json!(ABL), json!("hash")]]);
 }
 
 scenarios!("tests/features", fixtures = [world: World]);
