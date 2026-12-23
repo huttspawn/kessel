@@ -16,11 +16,12 @@
 //! read step, which reads the entry from its archive and, when spice does not hold a file of its
 //! sha256, cuts, decodes and keeps it in one transaction. Once spice holds a `spice_file` row of
 //! the build for every read event the producer sent, [`send_check`] sends the build's check event,
-//! which runs `check`. After it, each of the build's domain events
+//! which runs `check`. After it `labels`, then each of the build's domain events
 //! (`eras`), then `graph`, `ryll` and `views` run in the default lane, each taking `{"build"}`:
-//! the domain steps record the build's decoded facts, graph writes what the build changes in its
-//! line's objects and the links between them, ryll records what changed in the facts, and the
-//! views step writes the line's views file in the folder the registry is given.
+//! labels names what the build holds where a hash proves the name, the domain steps record the
+//! build's decoded facts, graph writes what the build changes in its line's objects and the links
+//! between them, ryll records what changed in the facts, and the views step writes the line's views
+//! file in the folder the registry is given.
 
 mod build;
 mod kinds;
@@ -48,11 +49,14 @@ pub mod ty {
     pub const READ: u16 = 2;
     /// The build's check event, `{"build"}`, sent once the load lanes have nothing left to do.
     pub const CHECK: u16 = 5;
+    /// The build's labels event, `{"build"}`, sent once its check event has its 2.
+    pub const LABELS: u16 = 6;
     /// The build's ryll event, `{"build"}`, sent once its graph event has its 2.
     pub const RYLL: u16 = 20;
     /// The build's views event, `{"build"}`, sent once its ryll event has its 2.
     pub const VIEWS: u16 = 21;
-    /// The build's eras event, `{"build"}`, its first domain event, sent once the check has its 2.
+    /// The build's eras event, `{"build"}`, its first domain event, sent once its labels event has
+    /// its 2.
     pub const ERAS: u16 = 30;
     /// The build's graph event, `{"build"}`, sent once its eras event has its 2.
     pub const GRAPH: u16 = 31;
@@ -144,6 +148,7 @@ const PROCESSORS: &[(&str, u16)] = &[
     ("build", ty::BUILD),
     ("read", ty::READ),
     ("check", ty::CHECK),
+    ("labels", ty::LABELS),
     ("eras", ty::ERAS),
     ("graph", ty::GRAPH),
     ("ryll", ty::RYLL),
@@ -214,7 +219,7 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<(String, String,
     let mut sent = 0;
     for (a, archive) in archives.iter().enumerate() {
         for (e, entry) in archive.entries.iter().enumerate() {
-            let Some(kind) = kinds.of(a, e, entry.key).filter(|k| k.read()) else {
+            let Some(kind) = kinds.of(a, e, entry.key) else {
                 continue;
             };
             let mut read = json!({ "build": build, "archive": archive.name,
@@ -426,14 +431,14 @@ const FILES: &str = "SELECT count(*) FROM spice_file WHERE build = ?1";
 /// event names, with the -1's reason. A retry's data is its failed attempt's result, so the entry
 /// is read from the chain's first event, whose source is none.
 const READ_FAILED: &str = "WITH RECURSIVE failed AS (SELECT e.id, e.source, s.data AS why \
-    FROM _events e JOIN _events s ON s.source = e.id AND s.status = -1 \
-    WHERE e.id > ?1 AND e.ty = ?2 AND e.status = 0 AND NOT EXISTS \
-    (SELECT 1 FROM _events r WHERE r.source = e.id AND r.status = 0) ORDER BY e.id LIMIT 1), \
+    FROM _events s CROSS JOIN _events e ON e.id = s.source AND +e.status = 0 \
+    WHERE s.status = -1 AND e.id > ?1 AND e.ty = ?2 AND NOT EXISTS \
+    (SELECT 1 FROM _events r WHERE r.source = e.id AND +r.status = 0) ORDER BY e.id LIMIT 1), \
     chain(id, source) AS (SELECT id, source FROM failed UNION ALL \
-    SELECT e.id, e.source FROM _events e JOIN chain c ON e.id = c.source AND e.status = 0) \
+    SELECT e.id, e.source FROM _events e JOIN chain c ON e.id = c.source AND +e.status = 0) \
     SELECT f.id, printf('read %s %016x: %s', json_extract(r.data, '$.archive'), \
     json_extract(r.data, '$.key'), f.why ->> '$') \
-    FROM failed f, chain c JOIN _events r ON r.id = c.id AND r.status = 0 WHERE c.source IS NULL";
+    FROM failed f, chain c JOIN _events r ON r.id = c.id AND +r.status = 0 WHERE c.source IS NULL";
 
 /// How long [`send_check`] waits between its reads of spice.
 const BUSY_WAIT: Duration = Duration::from_millis(250);

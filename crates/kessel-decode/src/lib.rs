@@ -26,6 +26,9 @@
 //! thing (an object's FQN or a singleton row's row name) with its raw value, and says in its
 //! [`Decoded`] which fields it left undecoded and which things it could not decode: [`eras`] reads
 //! the era specs of the singleton qstErasPrototype.
+//!
+//! [`names`] gives the names kessel-decode carries by id, each a label where client.gom's own hash
+//! proves it (FR-KESSEL-037).
 
 mod acb;
 mod amx;
@@ -42,6 +45,7 @@ mod gr2;
 mod jba;
 mod mph;
 mod myp;
+mod names;
 mod object;
 mod registers;
 mod room;
@@ -70,6 +74,7 @@ pub use gr2::read_gr2;
 pub use jba::read_jba;
 pub use mph::read_mph;
 pub use myp::{Archive, Entry};
+pub use names::names;
 pub use object::{read_header, read_prot};
 pub use registers::{read_pbck, read_pinf, read_version};
 pub use room::read_room;

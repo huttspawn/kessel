@@ -1,9 +1,10 @@
 //! Runs the kessel app's scenarios from `tests/features/`: FR-KESSEL-027's byte store, FR-KESSEL-028's
 //! build, archive and file rows, FR-KESSEL-029's units and kinds, FR-KESSEL-030's read events,
 //! delta and check event, FR-KESSEL-032's stopped load, FR-KESSEL-039's read step, FR-KESSEL-041's load
-//! lanes, FR-KESSEL-043's `kessel load` and the builds it refuses, FR-KESSEL-038's objects gone
-//! missing between builds, FR-KESSEL-048's rev 6 kinds kept, and FR-KESSEL-070 to
-//! 072's eras: decoded in the load's flows, compared by ryll and published in the live line's
+//! lanes, FR-KESSEL-037's labels, FR-KESSEL-043's `kessel load` and the builds it refuses,
+//! FR-KESSEL-038's objects gone missing between builds, FR-KESSEL-048's rev 6 kinds kept and art
+//! left out, FR-KESSEL-050's area, room, data and script files read, and
+//! FR-KESSEL-070 to 072's eras: decoded in the load's flows, compared by ryll and published in the live line's
 //! views file, and FR-KESSEL-078's and 079's objects and links, by change.
 //!
 //! The settings are the repository's kessel.toml, its flow folder named by its full path, loaded
@@ -41,8 +42,9 @@
 //!   each holding its two smallest such tables as they are, the file count at 24 set to the six
 //!   kept.
 //! - `mixed/swtor_main_global_1.tor`, cut from the live install on 2026-12-20: its version.txt,
-//!   the smallest bucket (596.bkt) and the smallest file of the live `swtor_main_global_1.tor` of
-//!   no kind kessel reads (a 67-byte SCPT script, key 02be38dfd718c3f6), as they are.
+//!   the smallest bucket (596.bkt) and a 67-byte SCPT script (key 02be38dfd718c3f6), as they are.
+//!   The scenarios of a file of no kind kessel reads load a copy whose script entry holds the
+//!   bytes of `live/`'s global.dep.
 //! - `quest/`, cut from the live install on 2026-12-20: its version.txt, stb.manifest and the
 //!   en-us string table str.gui.quest (/resources/en-us/str/gui/quest.stb), as they are, each in
 //!   an archive named as the live one holding it.
@@ -596,6 +598,7 @@ impl Spice {
             ("build", ty::BUILD),
             ("read", ty::READ),
             ("check", ty::CHECK),
+            ("labels", ty::LABELS),
             ("eras", ty::ERAS),
             ("graph", ty::GRAPH),
             ("ryll", ty::RYLL),
@@ -791,7 +794,7 @@ async fn run_steps(
 ) -> Value {
     kessel::ended(reads, since, ty::CHECK, build).await.unwrap();
     let mut written = Value::Null;
-    for ty in [ty::ERAS, ty::GRAPH, ty::RYLL, ty::VIEWS] {
+    for ty in [ty::LABELS, ty::ERAS, ty::GRAPH, ty::RYLL, ty::VIEWS] {
         written = send_step(sender, reads, ty, build).await;
     }
     written
@@ -1288,11 +1291,15 @@ fn one_build_event(world: &mut World) {
     "a fixture assets directory cut from the live install holding a file of no kind kessel reads"
 )]
 fn the_mixed_fixture(world: &mut World) {
-    world.install = fixtures("mixed");
+    let unread = Entry {
+        key: MIXED_UNREAD,
+        ..entry(&fixtures("live"), GLOBAL_DEP)
+    };
+    copy_of(world, &fixtures("mixed"), &[unread], &[], false);
     MIXED_BUCKET.clone_into(&mut world.path);
 }
 
-/// The bucket the mixed fixture holds, and its file of no kind kessel reads.
+/// The bucket the mixed fixture holds, and the entry its copy makes a file of no kind kessel reads.
 const MIXED_BUCKET: &str = "/resources/systemgenerated/buckets/596.bkt";
 const MIXED_UNREAD: u64 = 0x02be_38df_d718_c3f6;
 
@@ -2051,7 +2058,10 @@ fn units_of(world: &World, path: &str) -> Vec<Value> {
 )]
 fn only_the_changed_object_decoded(world: &mut World) {
     let changed = sha256(&world.unit);
-    let decoded = rows(world, "SELECT DISTINCT content FROM spice_decode");
+    let decoded = rows(
+        world,
+        "SELECT content FROM spice_decode WHERE decoder = 'decode_stream'",
+    );
     assert_eq!(decoded, [[json!(changed)]]);
     let before = world.before.clone().unwrap();
     let after = units_of(world, &world.path);
@@ -2256,22 +2266,12 @@ fn a_rev6_file(world: &mut World) {
 
 #[then("it keeps that rev 6 kind")]
 fn keeps_rev6(world: &mut World) {
-    // The producer sent one read event for mount.stb, carrying kind stb, and no event of the load
-    // carries a rev 7 kind. read_stb fails on mount.stb's <stb/>, which is kept as a unit of kind
+    // The producer sent one read event for mount.stb, carrying kind stb. read_stb fails on mount.stb's <stb/>, which is kept as a unit of kind
     // stb with its failed spice_decode row; the file's other rows are written.
     let reads = read_events_of(world, kessel_proc::lookup3(MOUNT));
     assert_eq!(reads.len(), 1, "{reads:?}");
     assert_eq!(reads[0]["kind"], json!("stb"));
     assert_eq!(reads[0]["path"], json!(MOUNT));
-    const REV7: &[&str] = &[
-        "area", "room", "acb", "xml", "facefx", "scpt", "sdef", "dds", "bnk", "wem", "gr2", "jba",
-        "mph", "amx", "clo",
-    ];
-    assert!(
-        read_events(world)
-            .iter()
-            .all(|e| !REV7.iter().any(|k| e["kind"] == json!(k)))
-    );
     let units = placements_of(world, &world.path);
     assert_eq!(units.len(), 1, "{units:?}");
     assert_eq!(units[0], (0, sha256(b"<stb/>")));
@@ -2284,6 +2284,193 @@ fn keeps_rev6(world: &mut World) {
     );
     assert_eq!(kind, [[json!("stb")]]);
     failed_unit(world, &units[0].1, "read_stb");
+}
+
+// FR-KESSEL-048 and FR-KESSEL-050: art left out, and area, room, data and script files read.
+
+/// An install of the live fixtures' version.txt and `files`, each its path and its bytes.
+fn install_of(world: &mut World, files: &[(&str, Vec<u8>)]) {
+    let entries: Vec<Entry> = files
+        .iter()
+        .map(|(path, bytes)| Entry::zstd(kessel_proc::lookup3(path), 0, bytes))
+        .collect();
+    let dir = fresh_dir();
+    let zed = "swtor_main_zed_1.tor";
+    fs::copy(fixtures("live").join(zed), dir.join(zed)).unwrap();
+    write_archive(&dir.join(GLOBAL), &entries);
+    world.install.clone_from(&dir);
+    world.dirs.push(dir);
+}
+
+/// A file of kessel-proc's fixtures.
+fn proc_fixture(name: &str) -> Vec<u8> {
+    fs::read(fixtures("../../../kessel-proc/tests/fixtures").join(name)).unwrap()
+}
+
+#[given("an assets directory holding an XML file whose root element is Material and a texture")]
+fn art_alone(world: &mut World) {
+    let material = proc_fixture("sky_dro_skydome.mat");
+    assert!(String::from_utf8_lossy(&material).contains("<Material"));
+    install_of(
+        world,
+        &[
+            ("/resources/art/sky_dro_skydome.mat", material),
+            (
+                "/resources/art/darkgreen.tiny.dds",
+                proc_fixture("darkgreen.tiny.dds"),
+            ),
+        ],
+    );
+}
+
+#[then("spice holds no row for either")]
+fn no_row_for_art(world: &mut World) {
+    // Every row of a file, a placement and a unit is version.txt's.
+    let version = json!(sha256(&entry(&world.install, VERSION).bytes()));
+    for (table, content) in [
+        ("spice_file", "content"),
+        ("spice_unit_in", "unit"),
+        ("spice_unit", "content"),
+    ] {
+        let held = rows(world, &format!("SELECT {content} FROM {table}"));
+        assert_eq!(held, [[version.clone()]], "{table}");
+    }
+}
+
+const AREA: &str = "/resources/world/areas/4611686019802841877/area.dat";
+const ROOM: &str = "/resources/world/areas/4611686019802841877/cine_soundstage_hyperspace.dat";
+const NOTES: &str = "/resources/world/areas/4611686019802841877/mapnotes.not";
+const SCRIPT: &str = "/resources/systemgenerated/compilednative/14988206292365018106";
+const SCRIPTS: &str = "/resources/systemgenerated/scriptdef.list";
+
+#[given(
+    "an assets directory holding one area file and one room file, from the repository's fixtures"
+)]
+fn an_area_and_a_room(world: &mut World) {
+    let files = [
+        (AREA, proc_fixture("area.dat")),
+        (ROOM, proc_fixture("cine_soundstage_hyperspace.dat")),
+    ];
+    install_of(world, &files);
+}
+
+/// The scalars of the tree of the file at `path`, its one unit of kind `kind`, in node and slot
+/// order: each its node, its slot's name and its number or text.
+fn scalars(world: &World, path: &str, kind: &str) -> Vec<(i64, String, Value)> {
+    assert_eq!(one_unit_kind(world, path), kind);
+    let content = file_content(world, path);
+    let content = content.as_str().unwrap();
+    rows(
+        world,
+        &format!(
+            "SELECT f.node, coalesce(l.name, ''), coalesce(v.int, v.text) FROM spice_unit u \
+             JOIN spice_fact f ON f.tree = u.tree JOIN spice_value v ON v.value = f.value \
+             LEFT JOIN spice_id i ON i.n = f.field \
+             LEFT JOIN spice_label l ON l.id = i.id AND l.of = '{kind}' \
+             WHERE u.content = '{content}' ORDER BY f.node, f.slot"
+        ),
+    )
+    .into_iter()
+    .map(|r| {
+        let name = r[1].as_str().unwrap().to_owned();
+        (r[0].as_i64().unwrap(), name, r[2].clone())
+    })
+    .collect()
+}
+
+/// The values of the slots named `name` among `scalars`, in their order.
+fn slots_named(scalars: &[(i64, String, Value)], name: &str) -> Vec<Value> {
+    let named = scalars.iter().filter(|s| s.1 == name);
+    named.map(|s| s.2.clone()).collect()
+}
+
+#[then("spice holds the area's tree, with its room names and its asset table")]
+fn the_area_tree(world: &mut World) {
+    // The file as the test reads it: from 0x56 a u32 count of room names, then a u32 count of
+    // assets, each a u64 id and a path; a text is a u32 length counting its NUL, then the text.
+    let b = entry(&world.install, AREA).bytes();
+    let mut at = 0x56;
+    let int = |at: &mut usize| {
+        *at += 4;
+        usize::try_from(u32_at(&b, *at - 4)).unwrap()
+    };
+    let text = |at: &mut usize| {
+        let len = int(at);
+        *at += len;
+        json!(std::str::from_utf8(&b[*at - len..*at - 1]).unwrap())
+    };
+    let names: Vec<Value> = (0..int(&mut at)).map(|_| text(&mut at)).collect();
+    let (mut ids, mut paths) = (Vec::new(), Vec::new());
+    for _ in 0..int(&mut at) {
+        ids.push(json!(u64_at(&b, at).cast_signed()));
+        at += 8;
+        paths.push(text(&mut at));
+    }
+    assert!(!names.is_empty() && !ids.is_empty());
+    let held = scalars(world, AREA, "area");
+    assert_eq!(slots_named(&held, "room"), names);
+    assert_eq!(slots_named(&held, "id"), ids);
+    assert_eq!(slots_named(&held, "path"), paths);
+}
+
+#[then("spice holds the room's tree, with one record for each placed instance")]
+fn the_room_tree(world: &mut World) {
+    // The room's bytes hold each instance's magic, then a u8, its id and its asset's id.
+    let b = entry(&world.install, ROOM).bytes();
+    let ids: Vec<[Value; 2]> = (0..b.len() - 4)
+        .filter(|&at| b[at..].starts_with(&[0x34, 0x12, 0xCD, 0xAB]))
+        .map(|at| [at + 5, at + 13].map(|at| json!(u64_at(&b, at).cast_signed())))
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let held = scalars(world, ROOM, "room");
+    let mut records: Vec<i64> = held.iter().map(|s| s.0).collect();
+    records.dedup();
+    assert_eq!(records.len(), 2);
+    let pairs = slots_named(&held, "instance_id")
+        .into_iter()
+        .zip(slots_named(&held, "asset_id"))
+        .map(|(id, asset)| [id, asset]);
+    assert_eq!(pairs.collect::<Vec<_>>(), ids);
+}
+
+#[given(
+    "an assets directory holding one data XML file, one compiled script and scriptdef.list, from the repository's fixtures or made by the test"
+)]
+fn data_and_scripts(world: &mut World) {
+    let notes = "<v><k>mapNotes</k><e>&lt;v>&lt;k>7&lt;/k>&lt;/v></e></v>";
+    let files = [
+        (NOTES, notes.as_bytes().to_vec()),
+        (SCRIPT, proc_fixture("compilednative_14988206292365018106")),
+        (SCRIPTS, proc_fixture("scriptdef.list")),
+    ];
+    install_of(world, &files);
+}
+
+#[then("spice holds the XML file's tree, and the script's tree with its body's offset and size")]
+fn the_xml_and_script_trees(world: &mut World) {
+    // Two texts, the second in the document written as the first e's text.
+    let xml = scalars(world, NOTES, "xml");
+    let texts: Vec<(i64, Value)> = xml.into_iter().map(|s| (s.0, s.2)).collect();
+    assert_eq!(texts, [(1, json!("mapNotes")), (4, json!("7"))]);
+    // The body follows the 37-byte header to the file's end.
+    let script = entry(&world.install, SCRIPT).bytes();
+    let held = scalars(world, SCRIPT, "scpt");
+    assert_eq!(slots_named(&held, "offset"), [json!(37)]);
+    assert_eq!(slots_named(&held, "size"), [json!(script.len() - 37)]);
+}
+
+#[then("spice_script_listed holds a row for each record of scriptdef.list")]
+fn the_scripts_listed(world: &mut World) {
+    // C9 and a u16 after the magic and version count the list's records.
+    let list = entry(&world.install, SCRIPTS).bytes();
+    assert_eq!(list[8], 0xC9);
+    let count = u16::from_be_bytes([list[9], list[10]]);
+    assert_eq!(one_unit_kind(world, SCRIPTS), "sdef");
+    let held = rows(
+        world,
+        "SELECT DISTINCT sdef, count(*) FROM spice_script_listed",
+    );
+    assert_eq!(held, [[file_content(world, SCRIPTS), json!(count)]]);
 }
 
 /// The units the file at `path` places, as (position, unit), from its `spice_unit_in` rows.
@@ -4439,6 +4626,63 @@ fn a_build_of_200_000_links_loads() {
     load_made(&mut world, 0);
     let counts = "SELECT (SELECT count(*) FROM ryll_node), (SELECT count(*) FROM ryll_edge)";
     assert_eq!(rows(&world, counts), [[json!(500), json!(200_000)]]);
+}
+
+// FR-KESSEL-037: what a build holds, by name.
+
+#[given(
+    "a build made for the test, whose client.gom holds a class and a field whose hashes prove names kessel carries, and which holds a string table its manifest lists"
+)]
+fn a_build_of_proven_names(world: &mut World) {
+    // The cut client.gom holds the class character_class and the field dockMode, and the live
+    // manifest lists abl.stb.
+    small_install(world, &[]);
+}
+
+#[when("kessel loads it")]
+fn kessel_loads_it(world: &mut World) {
+    run_kessel_load(world);
+    assert!(cli(world).status.success(), "{:?}", cli(world));
+}
+
+#[then("the class and the field read by those names, each proved by its hash")]
+fn read_by_name(world: &mut World) {
+    let named = rows(
+        world,
+        "SELECT t.kind, l.name, l.status, l.proved_by, l.hash = t.name_hash \
+         FROM spice_gom_type t JOIN spice_label l ON l.id = t.id AND l.of = t.kind \
+         WHERE t.kind IN ('class', 'field') AND l.name IN ('character_class', 'dockMode') \
+         ORDER BY t.kind",
+    );
+    assert_eq!(
+        named,
+        [
+            [
+                json!("class"),
+                json!("character_class"),
+                json!("named"),
+                json!("hash"),
+                json!(1)
+            ],
+            [
+                json!("field"),
+                json!("dockMode"),
+                json!("named"),
+                json!("hash"),
+                json!(1)
+            ],
+        ]
+    );
+}
+
+#[then("the string table reads by its path")]
+fn reads_by_path(world: &mut World) {
+    let named = rows(
+        world,
+        "SELECT l.name, l.proved_by FROM spice_file f JOIN spice_stb s ON s.content = f.content \
+         JOIN spice_label l ON l.id = f.key AND l.of = 'file' WHERE s.path = 'abl'",
+    );
+    assert_eq!(named, [[json!(ABL), json!("hash")]]);
 }
 
 scenarios!("tests/features", fixtures = [world: World]);

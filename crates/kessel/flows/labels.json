@@ -1,0 +1,8 @@
+{
+  "name": "labels",
+  "steps": [
+    {
+      "do": "labels"
+    }
+  ]
+}

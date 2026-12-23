@@ -15,7 +15,9 @@
 //! - `check` reads spice through a read-only connection of its own and sends the build's
 //!   `spice_check` rows.
 //!
-//! After the check, four steps take a build (`{"build": <spice build key>}`):
+//! After the check, five steps take a build (`{"build": <spice build key>}`):
+//! - `labels` names the build's fields, classes, enums, associations and files, each where a hash
+//!   the client holds proves the name, and every value tag, as `spice_label` rows.
 //! - `eras` decodes the build's era specs into `spice_named_fact` rows, with its `spice_check`
 //!   record of the fields it left and the specs it could not decode.
 //! - `graph` finds the build's objects and every reference one makes to another in spice's rows,
@@ -33,6 +35,7 @@
 mod check;
 mod eras;
 mod graph;
+mod labels;
 mod lookup3;
 mod ryll;
 mod views;
@@ -60,6 +63,8 @@ enum Run {
     Read(Box<Read>),
     /// Sends the build's `spice_check` rows.
     Check,
+    /// Sends the labels of what the build holds.
+    Labels,
     /// Sends the build's era specs' decoded facts and their record.
     Eras,
     /// Writes what the build changes in its line's objects and links.
@@ -122,6 +127,7 @@ impl Processor {
                 reads: Mutex::default(),
             })),
             "check" => Run::Check,
+            "labels" => Run::Labels,
             "eras" => Run::Eras,
             "graph" => Run::Graph,
             "ryll" => Run::Ryll,
@@ -151,6 +157,7 @@ impl Processor {
                 .collect(),
             Run::Read(read) => read.rows(&self.path, input),
             Run::Check => check::check(&self.path, input),
+            Run::Labels => labels::labels(&self.path, input),
             Run::Eras => eras::eras(&self.store, &self.path, input),
             Run::Ryll => ryll::ryll(&self.path, input, step),
             Run::Graph | Run::Views => Ok(Map::new()),
@@ -236,7 +243,7 @@ impl Read {
             }
             self.store.put(unit).map_err(|e| failed(&e))?;
             let path = input.get("path").cloned().unwrap_or_default();
-            rows.extend(decode(kind, unit, &content, path)?);
+            rows.extend(decode(kind, unit, &content, path, &self.store)?);
         }
         Ok(rows.0)
     }
@@ -294,12 +301,45 @@ const HOLDS_UNIT: &str = "SELECT 1 FROM spice_unit WHERE content = ?1";
 /// object, singletons included) is read by `read_header` and a conversation by `read_prot`, then
 /// each by `decode_stream`, whose tree their `spice_object` row is stored with; a string table by
 /// `read_stb`, given its `path`; client.gom, prototypes.info and buckets.info by
-/// `read_client_gom`, `read_pinf` and `read_pbck`, which give rows and no tree; version.txt by
-/// `read_version`, whose values the producer sends, so only its unit's row is written. A unit
-/// whose reader fails has no tree and a failed `spice_decode` row naming that reader.
-fn decode(kind: &str, unit: &[u8], content: &str, path: Value) -> Result<Rows, String> {
+/// `read_client_gom`, `read_pinf` and `read_pbck`, and scriptdef.list by `read_sdef`, which give
+/// rows and no tree; version.txt by `read_version`, whose values the producer sends, so only its
+/// unit's row is written. Each of these registers' readers that reads its unit has an ok
+/// `spice_decode` row with the number of rows it gave. An area, a room, an XML file and a script are
+/// read by `read_area`, `read_room`, `read_xml` and `read_scpt` into a tree with its slots' labels,
+/// a room's blobs going into `store`. A unit whose reader fails has no tree and a failed
+/// `spice_decode` row naming that reader.
+fn decode(
+    kind: &str,
+    unit: &[u8],
+    content: &str,
+    path: Value,
+    store: &ByteStore,
+) -> Result<Rows, String> {
     type Reader =
         fn(&[u8], &Map<String, Value>) -> Result<Map<String, Value>, kessel_decode::Error>;
+    type TreeReader = fn(&[u8]) -> Result<kessel_decode::Tree, kessel_decode::Error>;
+    let unit_row =
+        |tree: Value| json!({ "content": content, "kind": kind, "size": unit.len(), "tree": tree });
+    let tree_reader: Option<(&str, TreeReader)> = match kind {
+        "area" => Some(("read_area", kessel_decode::read_area)),
+        "room" => Some(("read_room", kessel_decode::read_room)),
+        "xml" => Some(("read_xml", kessel_decode::read_xml)),
+        "scpt" => Some(("read_scpt", kessel_decode::read_scpt)),
+        _ => None,
+    };
+    if let Some((name, reader)) = tree_reader {
+        let read = reader(unit);
+        for (_, blob) in read.iter().flat_map(kessel_decode::Tree::blobs) {
+            store
+                .put(blob)
+                .map_err(|e| format!("{name} {content}: {e}"))?;
+        }
+        let mut given = kessel_decode::gives_tree(name, &json!(content), read);
+        let tree = given.remove("tree").unwrap_or_default();
+        let mut rows = Rows::from(given);
+        rows.push("spice_unit", unit_row(tree));
+        return Ok(rows);
+    }
     let (name, reader, object): (&str, Reader, bool) = match kind {
         "object" => ("read_header", kessel_decode::read_header, true),
         "node" => ("read_prot", kessel_decode::read_prot, true),
@@ -308,6 +348,7 @@ fn decode(kind: &str, unit: &[u8], content: &str, path: Value) -> Result<Rows, S
         "prototypes_info" => ("read_pinf", kessel_decode::read_pinf, false),
         "buckets_info" => ("read_pbck", kessel_decode::read_pbck, false),
         "version_txt" => ("read_version", kessel_decode::read_version, false),
+        "sdef" => ("read_sdef", kessel_decode::read_sdef, false),
         _ => return Err(format!("read: kessel reads no kind {kind}")),
     };
     let input = Map::from_iter([
@@ -318,7 +359,6 @@ fn decode(kind: &str, unit: &[u8], content: &str, path: Value) -> Result<Rows, S
     let mut rows = Rows::default();
     let mut tree = Value::Null;
     match reader(unit, &input) {
-        Ok(_) if kind == "version_txt" => {}
         Ok(mut read) => {
             if object {
                 let mut decoded = kessel_decode::decode_stream(unit, &input)
@@ -328,6 +368,15 @@ fn decode(kind: &str, unit: &[u8], content: &str, path: Value) -> Result<Rows, S
                     o.insert("tree".to_owned(), tree.clone());
                 }
                 rows.extend(Rows::from(decoded));
+            } else {
+                // version.txt's reader gives its values as fields, and no row.
+                read.retain(|_, given| given.is_object() || given.is_array());
+                let given = |rows: &Value| rows.as_array().map_or(1, Vec::len);
+                rows.push(
+                    "spice_decode",
+                    json!({ "content": content, "decoder": name, "status": "ok",
+                        "values_read": read.values().map(given).sum::<usize>() }),
+                );
             }
             rows.extend(Rows::from(read));
         }
@@ -339,10 +388,7 @@ fn decode(kind: &str, unit: &[u8], content: &str, path: Value) -> Result<Rows, S
             );
         }
     }
-    rows.push(
-        "spice_unit",
-        json!({ "content": content, "kind": kind, "size": unit.len(), "tree": tree }),
-    );
+    rows.push("spice_unit", unit_row(tree));
     Ok(rows)
 }
 
@@ -424,11 +470,101 @@ mod tests {
         unit[32] = u8::try_from(stream.len()).unwrap();
         unit.extend(name);
         unit.extend(stream);
-        let rows = decode("object", &unit, "c", Value::Null).unwrap().0;
+        let rows = decode("object", &unit, "c", Value::Null, &ByteStore::new(""))
+            .unwrap()
+            .0;
         assert_eq!(rows["spice_decode"][0]["status"], "failed");
         for table in ["spice_unit", "spice_object"] {
             assert_eq!(rows[table][0]["content"], "c", "{table}");
             assert_eq!(rows[table][0]["tree"], Value::Null, "{table}");
+        }
+    }
+
+    /// FR-KESSEL-047, rule c16e90510219.
+    #[test]
+    fn a_trees_rows_hold_the_label_of_each_slot_its_reader_fills() {
+        let area: &[u8] = include_bytes!("../tests/fixtures/area.dat");
+        let room: &[u8] = include_bytes!("../tests/fixtures/cine_soundstage_hyperspace.dat");
+        let area_slots = ["area", "asset", "id", "path", "room"];
+        let room_slots = [
+            "asset_id",
+            "instance",
+            "instance_id",
+            "property_byte_length",
+            "property_count",
+            "room",
+            "u8_a",
+            "u8_b",
+            "u8_c",
+        ];
+        for (kind, bytes, slots) in [
+            ("area", area, area_slots.as_slice()),
+            ("room", room, room_slots.as_slice()),
+        ] {
+            let rows = decode(kind, bytes, "c", Value::Null, &ByteStore::new(""))
+                .unwrap()
+                .0;
+            let mut names = Vec::new();
+            for label in rows["spice_label"].as_array().unwrap() {
+                assert_eq!(label["of"], kind);
+                assert_eq!(label["status"], "kessel");
+                names.push(label["name"].as_str().unwrap());
+            }
+            names.sort_unstable();
+            assert_eq!(names, slots);
+        }
+    }
+
+    /// FR-KESSEL-050, rule 8e6828ca390b.
+    #[test]
+    fn a_register_read_is_an_ok_decode_run_of_the_rows_it_gave() {
+        let registers: [(&str, &[u8], &str, usize); 6] = [
+            (
+                "stb",
+                include_bytes!("../tests/fixtures/mount.stb"),
+                "read_stb",
+                6,
+            ),
+            (
+                "client_gom",
+                include_bytes!("../tests/fixtures/client.gom"),
+                "read_client_gom",
+                15,
+            ),
+            (
+                "prototypes_info",
+                include_bytes!("../tests/fixtures/prototypes.info"),
+                "read_pinf",
+                9,
+            ),
+            (
+                "buckets_info",
+                include_bytes!("../tests/fixtures/buckets.info"),
+                "read_pbck",
+                997,
+            ),
+            (
+                "version_txt",
+                include_bytes!("../tests/fixtures/version.txt"),
+                "read_version",
+                0,
+            ),
+            (
+                "sdef",
+                include_bytes!("../tests/fixtures/scriptdef.list"),
+                "read_sdef",
+                2_392,
+            ),
+        ];
+        for (kind, bytes, reader, given) in registers {
+            let path = json!("/resources/en-us/str/abl/player/mount.stb");
+            let rows = decode(kind, bytes, "c", path, &ByteStore::new(""))
+                .unwrap()
+                .0;
+            let run = json!([{ "content": "c", "decoder": reader, "status": "ok",
+                "values_read": given }]);
+            assert_eq!(rows["spice_decode"], run, "{kind}");
+            assert_eq!(rows["spice_unit"][0]["tree"], Value::Null, "{kind}");
         }
     }
 }
