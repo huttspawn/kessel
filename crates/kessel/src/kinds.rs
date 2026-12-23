@@ -4,10 +4,9 @@
 //! fixed paths; string tables by the lookup3 of every path stb.manifest names and every dialogue
 //! path derived from a conversation's FQN, for each locale the build ships.
 //!
-//! Every other format the client ships is told by its bytes alone, after the rev 6 kinds and in
-//! the order of the form's "Every format" (01a2413c rev 20): area, room, acb, xml, facefx, scpt,
-//! sdef, dds, bnk, wem, gr2, jba, mph, amx, clo. Kessel reads the rev 6 kinds; the rev 7 kinds
-//! are read from the rev 7 load on, and art and sound never.
+//! Area, room, xml, scpt and sdef files are told by their bytes alone, after those kinds
+//! (FR-KESSEL-048): each by its first bytes, and xml only when its root element names neither art
+//! nor the interface. A file no rule tells is of no kind kessel reads.
 
 use std::collections::HashMap;
 
@@ -21,16 +20,25 @@ pub(crate) const CLIENT_GOM: &str = "/resources/systemgenerated/client.gom";
 pub(crate) const STB_MANIFEST: &str = "/resources/gamedata/str/stb.manifest";
 /// The locales a build can ship (FR-KESSEL-029).
 const LOCALES: [&str; 3] = ["en-us", "fr-fr", "de-de"];
-/// The most of a file's first bytes a rule reads: area and room's u32 length 24 and the 23 bytes
-/// of their signature.
-const HEAD: u64 = 27;
-/// The starts that tell xml: FF FE 3C 00, FE FF, EF BB BF then <, 3C 00, or <.
-const XML: [&[u8]; 5] = [
-    &[0xFF, 0xFE, 0x3C, 0x00],
-    &[0xFE, 0xFF],
-    &[0xEF, 0xBB, 0xBF, b'<'],
-    &[0x3C, 0x00],
-    b"<",
+/// The most of a file's first bytes a rule reads: an XML file's root element is within them.
+const HEAD: u64 = 512;
+/// The root elements of the XML files that are art or the interface, which kessel does not read.
+const ART: [&str; 15] = [
+    "TextureObject",
+    "Material",
+    "nodeWClasses",
+    "Appearance",
+    "Palette",
+    "EnvironmentMaterial",
+    "aam",
+    "Assets",
+    "AssetIndexFiles",
+    "LODSchemaGroup",
+    "ScaleformFontMapping",
+    "createControlType",
+    "GUIProfile",
+    "GUIProfiles",
+    "GUIProfileVersions",
 ];
 
 /// A kind of file spice reads.
@@ -46,19 +54,9 @@ pub(crate) enum Kind {
     VersionTxt,
     Area,
     Room,
-    Acb,
     Xml,
-    Facefx,
     Scpt,
     Sdef,
-    Dds,
-    Bnk,
-    Wem,
-    Gr2,
-    Jba,
-    Mph,
-    Amx,
-    Clo,
 }
 
 impl Kind {
@@ -74,34 +72,10 @@ impl Kind {
             Self::VersionTxt => "version_txt",
             Self::Area => "area",
             Self::Room => "room",
-            Self::Acb => "acb",
             Self::Xml => "xml",
-            Self::Facefx => "facefx",
             Self::Scpt => "scpt",
             Self::Sdef => "sdef",
-            Self::Dds => "dds",
-            Self::Bnk => "bnk",
-            Self::Wem => "wem",
-            Self::Gr2 => "gr2",
-            Self::Jba => "jba",
-            Self::Mph => "mph",
-            Self::Amx => "amx",
-            Self::Clo => "clo",
         }
-    }
-
-    /// Whether kessel reads files of this kind: the rev 6 kinds.
-    pub(crate) fn read(self) -> bool {
-        matches!(
-            self,
-            Self::Bucket
-                | Self::Node
-                | Self::Stb
-                | Self::ClientGom
-                | Self::PrototypesInfo
-                | Self::BucketsInfo
-                | Self::VersionTxt
-        )
     }
 
     /// The kind whose magic `head` starts with.
@@ -115,105 +89,56 @@ impl Kind {
         }
     }
 
-    /// The rev 7 kind a file of `size` bytes starting `head` is, trying each in the form's order;
-    /// `whole` gives the file's bytes for the acb test, read only when `size` admits a container.
-    fn by_bytes(
-        head: &[u8],
-        size: u32,
-        whole: impl FnOnce() -> Result<Vec<u8>, Error>,
-    ) -> Result<Option<Self>, Error> {
-        let starts = |magic: &[u8]| head.starts_with(magic);
-        let signed = |name: &[u8]| starts(&[0x18, 0, 0, 0]) && head[4..].starts_with(name);
+    /// The kind the first bytes of a file, `head`, tell it as.
+    fn by_bytes(head: &[u8]) -> Option<Self> {
+        let signed =
+            |name: &[u8]| head.starts_with(&[0x18, 0, 0, 0]) && head[4..].starts_with(name);
         if signed(b"AREA_DAT_BINARY_FORMAT_") {
-            return Ok(Some(Self::Area));
-        }
-        if signed(b"ROOM_DAT_BINARY_FORMAT_") {
-            return Ok(Some(Self::Room));
-        }
-        if may_tile(head, size) && tiles(&whole()?) {
-            return Ok(Some(Self::Acb));
-        }
-        let kind = if XML.iter().any(|x| starts(x)) {
-            Self::Xml
-        } else if starts(b"FACE") {
-            Self::Facefx
-        } else if starts(b"SCPT") {
-            Self::Scpt
-        } else if starts(b"SDEF") {
-            Self::Sdef
-        } else if starts(b"DDS ") {
-            Self::Dds
-        } else if starts(b"BKHD") {
-            Self::Bnk
-        } else if starts(b"RIFF") && head.get(8..12) == Some(b"WAVE".as_slice()) {
-            Self::Wem
-        } else if starts(b"GAWB") {
-            Self::Gr2
-        } else if starts(b"JAWB") {
-            Self::Jba
-        } else if starts(b"MAWB") {
-            Self::Mph
-        } else if starts(b"AMX ") {
-            Self::Amx
-        } else if starts(b"OLCB") {
-            Self::Clo
+            Some(Self::Area)
+        } else if signed(b"ROOM_DAT_BINARY_FORMAT_") {
+            Some(Self::Room)
+        } else if head.starts_with(b"SCPT") {
+            Some(Self::Scpt)
+        } else if head.starts_with(b"SDEF") {
+            Some(Self::Sdef)
         } else {
-            return Ok(None);
-        };
-        Ok(Some(kind))
-    }
-}
-
-/// The u64 at `at` of `b`, if `b` holds one there.
-fn u64_at(b: &[u8], at: usize) -> Option<u64> {
-    let eight = b.get(at..at.checked_add(8)?)?;
-    <[u8; 8]>::try_from(eight).ok().map(u64::from_le_bytes)
-}
-
-/// Whether a file of `size` bytes starting `head` is long enough for the records its u64 count
-/// names to tile it: each record takes at least a NUL and two u64s, and each entry at least RIFF.
-fn may_tile(head: &[u8], size: u32) -> bool {
-    u64_at(head, 0)
-        .and_then(|count| count.checked_mul(21)?.checked_add(8))
-        .is_some_and(|least| least <= u64::from(size))
-}
-
-/// Whether `b` is a u64 count whose records (name, NUL, u64 size, u64 offset) tile it exactly,
-/// each at RIFF: taken in offset order, the entries run from the records' end to the file's.
-fn tiles(b: &[u8]) -> bool {
-    let Some(count) = u64_at(b, 0) else {
-        return false;
-    };
-    let mut at = 8;
-    let mut entries = Vec::new();
-    for _ in 0..count {
-        let nul = b
-            .get(at..)
-            .and_then(|rest| rest.iter().position(|&c| c == 0));
-        let Some(nul) = nul.map(|n| at + n) else {
-            return false;
-        };
-        let (Some(size), Some(offset)) = (u64_at(b, nul + 1), u64_at(b, nul + 9)) else {
-            return false;
-        };
-        entries.push((offset, size));
-        at = nul + 17;
-    }
-    entries.sort_unstable();
-    let mut end = at as u64;
-    for (offset, size) in entries {
-        let riff = usize::try_from(offset)
-            .ok()
-            .and_then(|o| b.get(o..o.checked_add(4)?));
-        if offset != end || riff != Some(b"RIFF".as_slice()) {
-            return false;
+            let root = root(head)?;
+            (!ART.contains(&root.as_str())).then_some(Self::Xml)
         }
-        let Some(next) = end.checked_add(size) else {
-            return false;
-        };
-        end = next;
     }
-    b.len() as u64 == end
+}
+
+/// The name of the root element of the XML file starting `head`, read in the file's encoding: its
+/// first tag after any declaration and comments. None when `head` does not begin as XML does (FF
+/// FE 3C 00, FE FF, EF BB BF then <, 3C 00, or <) or holds no such tag.
+fn root(head: &[u8]) -> Option<String> {
+    let wide = |b: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = b.as_chunks().0.iter().map(|&pair| unit(pair)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    let text = match head {
+        [0xFF, 0xFE, 0x3C, 0x00, ..] => wide(&head[2..], u16::from_le_bytes),
+        [0xFE, 0xFF, ..] => wide(&head[2..], u16::from_be_bytes),
+        [0x3C, 0x00, ..] => wide(head, u16::from_le_bytes),
+        [0xEF, 0xBB, 0xBF, b'<', ..] => String::from_utf8_lossy(&head[3..]).into_owned(),
+        [b'<', ..] => String::from_utf8_lossy(head).into_owned(),
+        _ => return None,
+    };
+    let mut rest = text.as_str();
+    loop {
+        rest = rest.split_once('<')?.1;
+        let end = if rest.starts_with("!--") {
+            "-->"
+        } else if rest.starts_with(['?', '!']) {
+            ">"
+        } else {
+            break;
+        };
+        rest = rest.split_once(end)?.1;
+    }
+    let name = |c: char| c.is_alphanumeric() || "_:-.".contains(c);
+    let root: String = rest.chars().take_while(|&c| name(c)).collect();
+    (!root.is_empty()).then_some(root)
 }
 
 /// The locales the build ships: those with an archive named `swtor_<locale>_*.tor`, or
@@ -284,8 +209,8 @@ impl Kinds {
         }
     }
 
-    /// Reads every entry's first bytes for its kind, each possible acb whole, and each
-    /// conversation's PROT header for the dialogue tables its FQN names.
+    /// Reads every entry's first bytes for its kind, and each conversation's PROT header for the
+    /// dialogue tables its FQN names.
     pub(crate) fn tell(&mut self, archives: &mut [Archive]) -> Result<(), Error> {
         for archive in archives.iter_mut() {
             let mut told = Vec::with_capacity(archive.entries.len());
@@ -296,11 +221,7 @@ impl Kinds {
                     continue;
                 }
                 let head = archive.head(&entry, HEAD)?;
-                let mut kind = Kind::by_magic(&head);
-                if kind.is_none() {
-                    let whole = || archive.read(&entry).map_err(Error::from);
-                    kind = Kind::by_bytes(&head, entry.size, whole)?;
-                }
+                let kind = Kind::by_magic(&head).or_else(|| Kind::by_bytes(&head));
                 if kind == Some(Kind::Node) {
                     let input = serde_json::Map::from_iter([("content".to_owned(), Value::Null)]);
                     let read = kessel_decode::read_prot(&archive.read(&entry)?, &input)
@@ -348,52 +269,70 @@ mod tests {
         assert_eq!(locales(&["swtor_main_de-de_1.tor"]), [] as [&str; 0]);
     }
 
-    /// A container of entries `sizes` long, each a RIFF, its records in file order.
-    fn container(sizes: &[u64]) -> Vec<u8> {
-        let mut b = (sizes.len() as u64).to_le_bytes().to_vec();
-        let mut offset = 8 + 18 * sizes.len() as u64;
-        for size in sizes {
-            b.extend_from_slice(b"a\0");
-            b.extend_from_slice(&size.to_le_bytes());
-            b.extend_from_slice(&offset.to_le_bytes());
-            offset += size;
-        }
-        for size in sizes {
-            b.extend_from_slice(b"RIFF");
-            b.resize(b.len() + usize::try_from(*size).unwrap() - 4, 0);
-        }
-        b
-    }
-
-    fn told(b: &[u8]) -> Option<Kind> {
-        let size = u32::try_from(b.len()).unwrap();
-        Kind::by_bytes(&b[..b.len().min(27)], size, || Ok(b.to_vec())).unwrap()
-    }
-
+    /// FR-KESSEL-048, rule 2c454e761b6a.
     #[test]
-    fn a_container_is_told_only_when_its_entries_tile_it() {
-        let whole = container(&[8, 12]);
-        assert_eq!(told(&whole), Some(Kind::Acb));
-        let mut past = whole.clone();
-        past.push(0);
-        assert_eq!(told(&past), None);
-        let mut not_riff = whole.clone();
-        not_riff[8 + 36] = b'X';
-        assert_eq!(told(&not_riff), None);
-        assert!(!may_tile(&whole, 8 + 21 * 2 - 1));
+    fn an_area_file_is_told_by_its_signature() {
+        let area = include_bytes!("../../kessel-proc/tests/fixtures/area.dat");
+        assert_eq!(Kind::by_bytes(area), Some(Kind::Area));
     }
 
+    /// FR-KESSEL-048, rule 2c5c83027348.
     #[test]
-    fn the_first_kind_in_order_is_told() {
-        let mut both = container(&[8; 60]);
-        assert!(both.starts_with(&[0x3C, 0x00]));
-        assert_eq!(told(&both), Some(Kind::Acb));
-        both.push(0);
-        assert_eq!(told(&both), Some(Kind::Xml));
-        assert_eq!(told(b"RIFF\0\0\0\0WAVE"), Some(Kind::Wem));
-        assert_eq!(told(b"RIFF\0\0\0\0AVI "), None);
-        assert_eq!(told(b"\xEF\xBB\xBF<x/>"), Some(Kind::Xml));
-        assert_eq!(told(b"\x89PNG"), None);
+    fn a_room_file_is_told_by_its_signature() {
+        let room =
+            include_bytes!("../../kessel-proc/tests/fixtures/cine_soundstage_hyperspace.dat");
+        assert_eq!(Kind::by_bytes(room), Some(Kind::Room));
+    }
+
+    /// FR-KESSEL-048, rule 2c62424991d4.
+    #[test]
+    fn an_xml_file_is_told_by_a_root_that_is_neither_art_nor_the_interface() {
+        let utf8 = |root: &str| format!("<?xml version=\"1.0\"?><!-- <aam> --><{root} a=\"1\"/>");
+        let wide = |mark: &[u8], unit: fn(u16) -> [u8; 2], root: &str| {
+            let units = utf8(root);
+            let units = units.encode_utf16().flat_map(unit);
+            mark.iter().copied().chain(units).collect::<Vec<u8>>()
+        };
+        let told = |root: &str| {
+            [
+                utf8(root).into_bytes(),
+                [b"\xEF\xBB\xBF", utf8(root).as_bytes()].concat(),
+                wide(&[0xFF, 0xFE], u16::to_le_bytes, root),
+                wide(&[0xFE, 0xFF], u16::to_be_bytes, root),
+                wide(&[], u16::to_le_bytes, root),
+            ]
+            .map(|b| Kind::by_bytes(&b))
+        };
+        assert_eq!(told("v"), [Some(Kind::Xml); 5]);
+        for art in ART {
+            assert_eq!(told(art), [None; 5], "{art}");
+        }
+    }
+
+    /// FR-KESSEL-048, rule 2c857e5a46bd.
+    #[test]
+    fn a_script_is_told_by_scpt() {
+        let script =
+            include_bytes!("../../kessel-proc/tests/fixtures/compilednative_14988206292365018106");
+        assert_eq!(Kind::by_bytes(script), Some(Kind::Scpt));
+    }
+
+    /// FR-KESSEL-048, rule 2c958f7c1031.
+    #[test]
+    fn scriptdef_list_is_told_by_sdef() {
+        let list = include_bytes!("../../kessel-proc/tests/fixtures/scriptdef.list");
+        assert_eq!(Kind::by_bytes(list), Some(Kind::Sdef));
+    }
+
+    /// FR-KESSEL-048, rule 5a17134c178a.
+    #[test]
+    fn a_container_whose_count_begins_as_xml_does_is_of_no_kind() {
+        // A count of 60, then its first record: a name, a NUL, a size and an offset.
+        let mut container = 60_u64.to_le_bytes().to_vec();
+        container.extend_from_slice(b"line_1.wem\0");
+        container.extend_from_slice(&[0; 16]);
+        assert!(container.starts_with(&[0x3C, 0x00]));
+        assert_eq!(Kind::by_bytes(&container), None);
     }
 
     #[test]

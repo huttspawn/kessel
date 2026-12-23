@@ -214,7 +214,7 @@ pub fn load(load: &Load, sender: &Sender<u16, Value>) -> Result<(String, String,
     let mut sent = 0;
     for (a, archive) in archives.iter().enumerate() {
         for (e, entry) in archive.entries.iter().enumerate() {
-            let Some(kind) = kinds.of(a, e, entry.key).filter(|k| k.read()) else {
+            let Some(kind) = kinds.of(a, e, entry.key) else {
                 continue;
             };
             let mut read = json!({ "build": build, "archive": archive.name,

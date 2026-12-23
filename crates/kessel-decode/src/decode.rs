@@ -128,7 +128,7 @@ pub(crate) struct Fact {
 #[derive(Debug)]
 pub(crate) struct Node {
     pub(crate) kind: Kind,
-    class_id: Option<u64>,
+    pub(crate) class_id: Option<u64>,
     pub(crate) facts: Vec<Fact>,
 }
 
@@ -613,7 +613,7 @@ pub(crate) struct Slots {
     kind: &'static str,
     /// Whose names they are: kessel's (a binary slot) or the client's own text (an XML name).
     status: &'static str,
-    names: BTreeMap<u64, String>,
+    pub(crate) names: BTreeMap<u64, String>,
 }
 
 impl Slots {
