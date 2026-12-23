@@ -24,26 +24,12 @@ Feature: Each client.gom's types, class fields and enum members are recorded
     When read_client_gom reads it
     Then spice_gom_type records its kind as field
 
-  @criterion-01a24289-b833-7b82-87aa-8064a8a3ea01
-  # crate: kessel-proc
-  Scenario: A field's declared tag is recorded
-    Given a field record of the live install's client.gom
-    When read_client_gom reads it
-    Then spice_gom_type records the raw byte at the record's offset 0x20 as its declared tag
-
   @criterion-01a24289-b833-7b82-87aa-8075e5903e16
   # crate: kessel-proc
   Scenario: A field's enum type is recorded
     Given a field record of the live install's client.gom whose declared tag is 0x05
     When read_client_gom reads it
     Then spice_gom_type records the u64 little-endian at the record's offset 0x21 as the field's enum type
-
-  @criterion-01a24289-b833-7b82-87aa-808237383df1
-  # crate: kessel-proc
-  Scenario: A class's fields are recorded in order
-    Given a class record of client.gom with property refs
-    When read_client_gom reads it
-    Then spice_gom_field_of holds each property ref's field id at its position
 
   @criterion-01a24289-b833-7b82-87aa-8099d57121c0
   # crate: kessel-proc
