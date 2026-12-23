@@ -5,8 +5,7 @@
 //! FR-KESSEL-038's objects gone missing between builds, FR-KESSEL-048's rev 6 kinds kept and art
 //! left out, FR-KESSEL-050's area, room, data and script files read, and
 //! FR-KESSEL-070 to 072's eras: decoded in the load's flows, compared by ryll and published in the live line's
-//! views file, and FR-KESSEL-078's and 079's nodes and edges, written by ryll from the graph step's
-//! facts.
+//! views file, and FR-KESSEL-078's and 079's objects and links, by change.
 //!
 //! The settings are the repository's kessel.toml, its flow folder named by its full path, loaded
 //! once for the process, so every scenario runs in the load lanes it names and rannoch reads the
@@ -65,22 +64,13 @@
 //!   buckets for 8.0 and 828 in 563 for 7.9. The eras scenarios load them as `kessel load` does,
 //!   running the build's steps after the check, `--valid` 2026-11-19 for 7.9 and 2026-12-15 for
 //!   8.0.
-//! - `27318942_tython/` and `27318942_enemy_force/`, cut on 2026-12-21 from the same kept live 8.0
-//!   build: `swtor_main_zed_1.tor`, version.txt's entry as it is, and `swtor_main_global_1.tor`,
-//!   one new bucket per bucket of the build that holds an object they keep, holding those objects'
-//!   bytes unchanged in their order, each followed by an 8-byte footer giving the next one's size,
-//!   filed under that bucket's key and crc32 and compressed anew. `27318942_tython/` keeps Tython's
-//!   missions (FQN starting `qst.location.tython.`), its codex entries (starting `cdx.` and
-//!   holding `.tython.`) and qstErasPrototype: 108 objects in 104 buckets.
-//!   `27318942_enemy_force/` keeps `qst.location.tython.class.jedi_knight.enemy_force` and the
-//!   five map-note templates its qstTaskMapNoteList names: 6 objects in 6 buckets.
-//! - `26759779_dropped/` and `27318942_dropped/`, cut the same way on 2026-12-21 from the kept
-//!   live 7.9 and 8.0 builds: each build's copy of the mission
-//!   `qst.location.tython.class.jedi_knight.reward_weapon_of_the_jedi_dark` and of the Hydra
-//!   script `hyd.tutorial.item_modification.inst_start_tutorial`, which its quest hook names in
-//!   7.9 and no longer names in 8.0: 2 objects in 2 buckets each. Comparing every mission's
-//!   references in the two builds found five a listed field drops, each a reward mission's hook
-//!   to this script.
+//! - `27318942_tython/`, cut on 2026-12-21 from the same kept live 8.0 build:
+//!   `swtor_main_zed_1.tor`, version.txt's entry as it is, and `swtor_main_global_1.tor`, one new
+//!   bucket per bucket of the build that holds an object it keeps, holding those objects' bytes
+//!   unchanged in their order, each followed by an 8-byte footer giving the next one's size, filed
+//!   under that bucket's key and crc32 and compressed anew. It keeps Tython's missions (FQN
+//!   starting `qst.location.tython.`), its codex entries (starting `cdx.` and holding `.tython.`)
+//!   and qstErasPrototype: 108 objects in 104 buckets.
 //!
 //! Neither install holds a zlib entry, so the zlib scenario writes one. The live install's one
 //! scan that reads text as a name (a '.' at byte 70,663 of bucket 755) lies in a zstd payload,
@@ -170,8 +160,6 @@ struct World {
     views_before: Option<[Vec<Vec<Value>>; 2]>,
     /// The second views file a scenario writes.
     second: Option<PathBuf>,
-    /// The 7.9 and 8.0 fixtures a scenario loads in turn.
-    kept: [Kept; 2],
     /// The folders of the stores a scenario runs `kessel load` with.
     stores: Vec<PathBuf>,
 }
@@ -201,7 +189,6 @@ fn world() -> World {
         written: Vec::new(),
         views_before: None,
         second: None,
-        kept: [LIVE_79, LIVE_80],
         stores: Vec::new(),
     }
 }
@@ -4342,331 +4329,303 @@ fn no_era_state(world: &mut World) {
     assert_eq!(named, expected);
 }
 
-// FR-KESSEL-078 and 079: ryll's nodes and edges, by change.
+// FR-KESSEL-078 and 079: ryll's objects and the links between them, by change. Their builds are
+// made here: each object a stored one in a bucket file of its own.
 
-/// The live 8.0 build 27318942's fixtures cut for the graph: Tython's missions, its codex entries
-/// and `qstErasPrototype`; and `enemy_force` with the map-note templates its tasks name.
-const TYTHON_80: Kept = ("27318942_tython", LIVE_80.1, LIVE_80.2);
-const ENEMY_FORCE_80: Kept = ("27318942_enemy_force", LIVE_80.1, LIVE_80.2);
-const ENEMY_FORCE: &str = "qst.location.tython.class.jedi_knight.enemy_force";
-/// The map-note templates `enemy_force`'s tasks name in 8.0, by its `qstTaskMapNoteList`.
-const ENEMY_FORCE_NOTES: [&str; 5] = [
-    "mpn.location.tython.class.jedi_knight.enemy_force.ancient_shrine",
-    "mpn.location.tython.class.jedi_knight.enemy_force.bela_kiwiiks",
-    "mpn.location.tython.class.jedi_knight.enemy_force.sector_01",
-    "mpn.location.tython.class.jedi_knight.enemy_force.sector_02",
-    "mpn.location.tython.class.jedi_knight.enemy_force.sector_03",
-];
+/// The class every made object's header names, and two fields one may hold.
+const CLASS: u64 = 0x4000_0000_0000_00c1;
+const FIELDS: [u64; 2] = [0x4000_0000_0000_00f1, 0x4000_0000_0000_00f2];
+/// The days two made builds are loaded on, one line's or a live build's and its PTS build's.
+const DAYS: [&str; 2] = [DAY, NEXT_DAY];
 
-/// The live 7.9 and 8.0 fixtures cut for a reference 8.0 drops: the mission `REWARD` and the
-/// Hydra script `HOOK` its quest hook names in 7.9 and no longer names in 8.0.
-const DROPPED_79: Kept = ("26759779_dropped", LIVE_79.1, LIVE_79.2);
-const DROPPED_80: Kept = ("27318942_dropped", LIVE_80.1, LIVE_80.2);
-const REWARD: &str = "qst.location.tython.class.jedi_knight.reward_weapon_of_the_jedi_dark";
-const HOOK: &str = "hyd.tutorial.item_modification.inst_start_tutorial";
-const HOOK_EDGE: &str = "a quest hook's Hydra script, fired with the event named in cdeb4375";
-
-/// The `valid_ms` of `build`.
-fn valid_at(world: &World, build: &str) -> i64 {
-    rows(
-        world,
-        &format!("SELECT valid_ms FROM spice_build WHERE build = '{build}'"),
-    )[0][0]
-        .as_i64()
-        .unwrap()
+/// The GUID of the made object numbered `n`: its last byte 0, so no GUID ends in the bytes a
+/// bucket's cut takes for an object's start.
+fn guid(n: u64) -> u64 {
+    0xE000 << 48 | n << 8
 }
 
-/// Each thing of `build` with a `type` fact, and that type.
-fn typed(world: &World, build: &str) -> Map<String, Value> {
-    rows(
-        world,
-        &format!(
-            "SELECT thing, value FROM spice_named_fact WHERE build = '{build}' AND name = 'type'"
-        ),
-    )
-    .into_iter()
-    .map(|r| {
-        let ty: Value = serde_json::from_str(r[1].as_str().unwrap()).unwrap();
-        (r[0].as_str().unwrap().to_owned(), ty)
-    })
-    .collect()
+/// `n` as a GOM number of eight bytes.
+fn gom(n: u64) -> Vec<u8> {
+    [&[0xCF], n.to_be_bytes().as_slice()].concat()
 }
 
-/// The `ryll_node` rows of `thing`: its type, `valid_ms` and weight, by `valid_ms` and type.
-fn node_rows(world: &World, thing: &str) -> Vec<(String, i64, i64)> {
-    rows(
-        world,
-        &format!(
-            "SELECT type, valid_ms, weight FROM ryll_node WHERE thing = '{thing}' \
-             ORDER BY valid_ms, type"
-        ),
-    )
-    .into_iter()
-    .map(|r| {
-        let ty = r[0].as_str().unwrap().to_owned();
-        (ty, r[1].as_i64().unwrap(), r[2].as_i64().unwrap())
-    })
-    .collect()
+/// A number, tagged 0x01, as a field holds it.
+fn number(n: u64) -> Vec<u8> {
+    [vec![0x01], gom(n)].concat()
 }
 
-/// The FQNs of the objects of the scenario's 8.0 build whose FQN is like `like`.
-fn objects_like(world: &World, like: &str) -> Vec<String> {
-    let names = rows(
-        world,
-        &format!(
-            "SELECT DISTINCT o.fqn FROM spice_object o JOIN spice_unit_in u ON u.unit = o.content \
-             JOIN spice_file f ON f.content = u.file WHERE f.build = '{}' AND o.fqn LIKE '{like}' \
-             ORDER BY o.fqn",
-            LIVE_80.2
-        ),
-    );
-    names
-        .into_iter()
-        .map(|r| r[0].as_str().unwrap().to_owned())
-        .collect()
-}
-
-/// Asserts that every object of the 8.0 build whose FQN is like `like` has one node row, of
-/// type `ty`, weight 1 at 8.0's valid time.
-fn all_typed(world: &World, like: &str, ty: &str) {
-    let things = objects_like(world, like);
-    assert!(!things.is_empty(), "no object like {like}");
-    let at = valid_at(world, LIVE_80.2);
-    for thing in things {
-        assert_eq!(
-            node_rows(world, &thing),
-            [(ty.to_owned(), at, 1)],
-            "{thing}"
-        );
+/// A list of `items`, each a value of `tag` without it, as a field holds it.
+fn list(tag: u8, items: &[Vec<u8>]) -> Vec<u8> {
+    let count = gom(items.len() as u64);
+    let mut held = [vec![0x07, tag], count.clone(), count].concat();
+    for (at, item) in (0..).zip(items) {
+        held.extend(gom(at));
+        held.extend(item);
     }
+    held
 }
 
-/// The things `thing` reaches through edges whose weights up to `valid_ms` do not sum to zero.
-fn walk(world: &World, thing: &str, valid_ms: i64) -> std::collections::BTreeSet<String> {
-    let conn = db(world);
-    let mut next = conn
-        .prepare(
-            "SELECT dst FROM ryll_edge WHERE src = ?1 AND valid_ms <= ?2 \
-             GROUP BY dst, name HAVING sum(weight) <> 0",
-        )
-        .unwrap();
-    let mut reached = std::collections::BTreeSet::new();
-    let mut queue = vec![thing.to_owned()];
-    while let Some(at) = queue.pop() {
-        let dsts: Vec<String> = next
-            .query_map(rusqlite::params![at, valid_ms], |r| r.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        for dst in dsts {
-            if reached.insert(dst.clone()) {
-                queue.push(dst);
-            }
-        }
+/// The object named `fqn` of the GUID numbered `n`, holding `fields` in the first of [`FIELDS`].
+fn made(fqn: &str, n: u64, fields: &[Vec<u8>]) -> Vec<u8> {
+    let mut stream = [gom(CLASS), gom(fields.len() as u64)].concat();
+    let mut last = 0;
+    for (id, held) in FIELDS.iter().zip(fields) {
+        stream.extend(gom(id - last));
+        stream.extend(held);
+        last = *id;
     }
-    reached
-}
-
-#[given(
-    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding Tython's missions, its codex entries and qstErasPrototype"
-)]
-fn the_tython_fixture(world: &mut World) {
-    kept_fixture(world, TYTHON_80);
-}
-
-#[given(
-    "a fixture cut from the live 8.0 build 27318942 (~/swtor/builds/27318942/Assets) holding qst.location.tython.class.jedi_knight.enemy_force and the map-note templates it names"
-)]
-fn the_enemy_force_fixture(world: &mut World) {
-    kept_fixture(world, ENEMY_FORCE_80);
-}
-
-#[given("fixtures cut from the live 7.9 build 26759779 and the live 8.0 build 27318942")]
-fn the_kept_fixtures(world: &mut World) {
-    world.kept = [LIVE_79, LIVE_80];
-    kept_fixture(world, LIVE_79);
-}
-
-#[given(
-    "fixtures cut from the live 7.9 build 26759779 and the live 8.0 build 27318942 holding an object whose reference in a listed field 8.0 drops"
-)]
-fn the_dropped_fixtures(world: &mut World) {
-    world.kept = [DROPPED_79, DROPPED_80];
-    kept_fixture(world, DROPPED_79);
-}
-
-#[when("kessel loads 7.9, then 8.0")]
-fn loads_79_then_80(world: &mut World) {
-    for build in world.kept {
-        kept_fixture(world, build);
-        load(world);
+    let mut object = stored_header(fqn, stream.len());
+    object[..8].copy_from_slice(&guid(n).to_le_bytes());
+    object[16..24].copy_from_slice(&CLASS.to_le_bytes());
+    // One 00 stands between the name's NUL and the payload, as in an object of plain layout.
+    let payload = u16::try_from(42 + fqn.len() + 2 + 8).unwrap();
+    for at in [10, 30, 36] {
+        object[at..at + 2].copy_from_slice(&payload.to_le_bytes());
     }
+    object.extend_from_slice(fqn.as_bytes());
+    object.extend_from_slice(&[0, 0]);
+    object.extend(stream);
+    object
 }
 
-#[when("kessel loads 7.9, then 8.0, then 8.0 again")]
-fn loads_79_then_80_twice(world: &mut World) {
-    loads_79_then_80(world);
-    world.before = Some(
-        rows(
-            world,
-            "SELECT * FROM ryll_node ORDER BY thing, type, valid_ms",
-        )
-        .into_iter()
-        .map(Value::from)
-        .collect(),
-    );
+/// The build numbered `n` of a made line, holding `objects`: its install is the scenario's next.
+fn made_build(world: &mut World, n: u32, objects: &[Vec<u8>]) {
+    let version = format!("apesVersion=1.0.{n}\ncodeChangelist={n}\ndbVersion={n}\n");
+    let mut entries = vec![Entry::zstd(
+        kessel_proc::lookup3(VERSION),
+        n,
+        version.as_bytes(),
+    )];
+    for (at, object) in (0..).zip(objects) {
+        let key = kessel_proc::lookup3(&bucket_path(at));
+        entries.push(Entry::zstd(key, n, &bucket_of(object)));
+    }
+    let dir = fresh_dir();
+    write_archive(&dir.join(GLOBAL), &entries);
+    world.dirs.push(dir);
+}
+
+/// Loads the scenario's made build at `at`, from 0, on its day, as `kessel load` does.
+fn load_made(world: &mut World, at: usize) {
+    world.install.clone_from(&world.dirs[at]);
+    DAYS[at].clone_into(&mut world.valid);
+    world.check = true;
+    world.steps = true;
     load(world);
 }
 
-#[then("every mission of the fixture is a node of type qstQuestDefinition")]
-fn missions_typed(world: &mut World) {
-    all_typed(world, "qst.%", "qstQuestDefinition");
+/// The `valid_ms` of the scenario's builds, in order.
+fn valid(world: &World) -> [i64; 2] {
+    let days = rows(world, "SELECT valid_ms FROM spice_build ORDER BY valid_ms");
+    [0, 1].map(|at: usize| days[at][0].as_i64().unwrap())
 }
 
-#[then("every codex entry is a node of type cdxType")]
-fn codex_typed(world: &mut World) {
-    all_typed(world, "cdx.%", "cdxType");
+/// The integer of each tree spice holds of the object `fqn`, in the order they were made.
+fn trees(world: &World, fqn: &str) -> Vec<Value> {
+    let sql = format!("SELECT tree FROM spice_object WHERE fqn = '{fqn}' ORDER BY tree");
+    let trees = rows(world, &sql);
+    trees.into_iter().map(|r| r[0].clone()).collect()
 }
 
-#[then("every era of qstErasPrototype is a node of type 'row of qstErasPrototype'")]
-fn eras_typed(world: &mut World) {
-    let eras = rows(
-        world,
-        &format!(
-            "SELECT DISTINCT thing FROM spice_named_fact WHERE build = '{}' AND name = 'order' \
-             AND thing LIKE 'qstErasPrototype#400000459584dda3#%'",
-            LIVE_80.2
-        ),
+/// The rows of `fqn` in `table`: class, tree, `valid_ms` and weight.
+fn node_rows(world: &World, table: &str, fqn: &str) -> Vec<Vec<Value>> {
+    let sql = format!(
+        "SELECT class, tree, valid_ms, weight FROM {table} WHERE thing = '{fqn}' ORDER BY valid_ms"
     );
-    assert_eq!(eras.len(), 23);
-    let at = valid_at(world, LIVE_80.2);
-    for era in eras {
-        let era = era[0].as_str().unwrap();
-        let row = ("row of qstErasPrototype".to_owned(), at, 1);
-        assert_eq!(node_rows(world, era), [row], "{era}");
-    }
+    rows(world, &sql)
 }
 
-#[then("a thing 8.0 adds has one node row, weight 1, at 8.0's valid time")]
-fn added_nodes(world: &mut World) {
-    let (was, is) = (typed(world, LIVE_79.2), typed(world, LIVE_80.2));
-    let at = valid_at(world, LIVE_80.2);
-    let added: Vec<&String> = is.keys().filter(|t| !was.contains_key(*t)).collect();
-    assert!(added.contains(&&MOTF.to_owned()), "{added:?}");
-    for thing in added {
-        let ty = is[thing].as_str().unwrap().to_owned();
-        assert_eq!(node_rows(world, thing), [(ty, at, 1)], "{thing}");
-    }
+/// The row of an object that begins or changes at `at`, holding `tree`.
+fn begins(tree: &Value, at: i64) -> Vec<Value> {
+    vec![json!(CLASS), tree.clone(), json!(at), json!(1)]
 }
 
-#[then("a thing 8.0 drops has a row of weight -1 at 8.0's valid time")]
-fn dropped_nodes(world: &mut World) {
-    let (was, is) = (typed(world, LIVE_79.2), typed(world, LIVE_80.2));
-    let (then, at) = (valid_at(world, LIVE_79.2), valid_at(world, LIVE_80.2));
-    let dropped: Vec<&String> = was.keys().filter(|t| !is.contains_key(*t)).collect();
-    assert!(!dropped.is_empty());
-    for thing in dropped {
-        let ty = was[thing].as_str().unwrap().to_owned();
-        let expected = [(ty.clone(), then, 1), (ty, at, -1)];
-        assert_eq!(node_rows(world, thing), expected, "{thing}");
-    }
-}
-
-#[then("a thing both builds hold has its one row from 7.9 and none from 8.0")]
-fn held_nodes(world: &mut World) {
-    let (was, is) = (typed(world, LIVE_79.2), typed(world, LIVE_80.2));
-    let then = valid_at(world, LIVE_79.2);
-    let held: Vec<&String> = was.keys().filter(|t| is.get(*t) == was.get(*t)).collect();
-    assert!(held.contains(&&JEDI_KNIGHT.to_owned()), "{held:?}");
-    for thing in held {
-        let ty = was[thing].as_str().unwrap().to_owned();
-        assert_eq!(node_rows(world, thing), [(ty, then, 1)], "{thing}");
-    }
-}
-
-#[then("the second load of 8.0 writes no node row")]
-fn reload_writes_no_node(world: &mut World) {
-    let after: Vec<Value> = rows(
-        world,
-        "SELECT * FROM ryll_node ORDER BY thing, type, valid_ms",
-    )
-    .into_iter()
-    .map(Value::from)
-    .collect();
-    assert_eq!(Some(after), world.before);
-}
-
-#[then("enemy_force has an edge to each map note its tasks name, named qstTaskMapNoteList")]
-fn enemy_force_notes(world: &mut World) {
-    assert_eq!(objects_like(world, "mpn.%"), ENEMY_FORCE_NOTES);
-    let at = valid_at(world, LIVE_80.2);
-    let edges = rows(
-        world,
-        &format!(
-            "SELECT dst, valid_ms, weight FROM ryll_edge WHERE src = '{ENEMY_FORCE}' \
-             AND name = 'qstTaskMapNoteList' ORDER BY dst"
-        ),
+/// Each link of `src` as of `valid_ms`: the field and the object it goes to.
+fn links(world: &World, src: &str, valid_ms: i64) -> Vec<Vec<Value>> {
+    let sql = format!(
+        "SELECT field, dst FROM ryll_edge WHERE src = '{src}' AND valid_ms <= {valid_ms} \
+         GROUP BY field, dst HAVING sum(weight) <> 0 ORDER BY field, dst"
     );
-    let expected: Vec<Vec<Value>> = ENEMY_FORCE_NOTES
-        .iter()
-        .map(|note| vec![json!(note), json!(at), json!(1)])
-        .collect();
-    assert_eq!(edges, expected);
+    rows(world, &sql)
 }
 
-#[then("enemy_force has no edge in a field the edge list does not hold")]
-fn enemy_force_proven_only(world: &mut World) {
-    let list = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../kessel-decode/data/edges.tsv"),
-    )
-    .unwrap();
-    let proven: Vec<(String, String, String)> = list
-        .lines()
-        .skip(1)
-        .map(|line| {
-            let c: Vec<&str> = line.split('\t').collect();
-            (c[0].to_owned(), c[1].to_owned(), c[3].to_owned())
-        })
-        .collect();
-    let edges = rows(
+#[given(
+    "two builds of one line made for the test, the second lacking an object of the first, holding one the first lacks, holding one with a changed value, and holding one as it was"
+)]
+fn a_line_of_two_builds(world: &mut World) {
+    let same = made("made.same", 1, &[number(1)]);
+    let changed = |to| made("made.changed", 2, &[number(to)]);
+    let missing = made("made.missing", 3, &[number(1)]);
+    let new = made("made.new", 4, &[number(1)]);
+    made_build(world, 1, &[same.clone(), changed(1), missing]);
+    made_build(world, 2, &[same, changed(2), new]);
+}
+
+#[when("kessel loads the first, then the second, then the second again")]
+fn loads_the_second_twice(world: &mut World) {
+    loads_the_first_then_the_second(world);
+    world.before = Some(everything(world));
+    load_made(world, 1);
+}
+
+#[when("kessel loads the first, then the second")]
+fn loads_the_first_then_the_second(world: &mut World) {
+    load_made(world, 0);
+    load_made(world, 1);
+}
+
+/// How many rows each of spice's and ryll's tables holds, and ryll's objects and links.
+fn everything(world: &World) -> Vec<Value> {
+    let mut all = table_counts(world);
+    for table in ["ryll_node", "ryll_edge"] {
+        let held = rows(world, &format!("SELECT * FROM {table}"));
+        all.extend(held.into_iter().map(Value::from));
+    }
+    all
+}
+
+#[then("the new object begins at the second build")]
+fn the_new_begins(world: &mut World) {
+    let [_, second] = valid(world);
+    let tree = &trees(world, "made.new")[0];
+    let got = node_rows(world, "ryll_node", "made.new");
+    assert_eq!(got, [begins(tree, second)]);
+}
+
+#[then("the missing one ends there")]
+fn the_missing_ends(world: &mut World) {
+    let [first, second] = valid(world);
+    let tree = &trees(world, "made.missing")[0];
+    let ended = vec![Value::Null, Value::Null, json!(second), json!(-1)];
+    let got = node_rows(world, "ryll_node", "made.missing");
+    assert_eq!(got, [begins(tree, first), ended]);
+}
+
+#[then("the changed one has a row for each build, naming its tree in each")]
+fn the_changed_has_two(world: &mut World) {
+    let [first, second] = valid(world);
+    let trees = trees(world, "made.changed");
+    assert_eq!(trees.len(), 2);
+    let got = node_rows(world, "ryll_node", "made.changed");
+    assert_eq!(got, [begins(&trees[0], first), begins(&trees[1], second)]);
+}
+
+#[then("the one that did not change has the first build's row alone")]
+fn the_same_has_one(world: &mut World) {
+    let [first, _] = valid(world);
+    let tree = &trees(world, "made.same")[0];
+    let got = node_rows(world, "ryll_node", "made.same");
+    assert_eq!(got, [begins(tree, first)]);
+}
+
+#[then("the third load writes nothing")]
+fn the_third_writes_nothing(world: &mut World) {
+    assert_eq!(Some(everything(world)), world.before);
+}
+
+#[given(
+    "kessel has loaded a live build, and a PTS build of a later day that holds one object the live one does not"
+)]
+fn a_live_build_and_a_pts_build(world: &mut World) {
+    let same = made("made.same", 1, &[number(1)]);
+    let new = made("made.new", 2, &[number(1)]);
+    made_build(world, 1, std::slice::from_ref(&same));
+    made_build(world, 2, &[same, new]);
+    load_made(world, 0);
+}
+
+#[when("kessel loads the PTS build")]
+fn loads_the_pts_build(world: &mut World) {
+    world.branch = Branch::Pts;
+    load_made(world, 1);
+}
+
+#[then("no ryll_ table holds a row at the PTS build's valid time")]
+fn no_pts_row_in_live(world: &mut World) {
+    let [_, pts] = valid(world);
+    let dated = rows(
         world,
-        &format!("SELECT dst, name FROM ryll_edge WHERE src = '{ENEMY_FORCE}'"),
+        "SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c \
+         ON c.name = 'valid_ms' WHERE m.type = 'table' AND m.name GLOB 'ryll_*' ORDER BY m.name",
     );
-    assert!(!edges.is_empty());
-    for edge in edges {
-        let (dst, name) = (edge[0].as_str().unwrap(), edge[1].as_str().unwrap());
-        let kind = dst.split('.').next().unwrap().to_owned();
-        let row = ("qst".to_owned(), kind, name.to_owned());
-        assert!(proven.contains(&row), "{dst} {name}");
+    assert_eq!(dated, [[json!("ryll_edge")], [json!("ryll_node")]]);
+    for table in dated {
+        let table = table[0].as_str().unwrap();
+        let sql = format!("SELECT count(*) FROM {table} WHERE valid_ms = {pts}");
+        assert_eq!(rows(world, &sql), [[json!(0)]], "{table}");
     }
 }
 
-#[then("that edge has a row of weight -1 at 8.0's valid time")]
-fn dropped_edge(world: &mut World) {
-    let (then, at) = (valid_at(world, LIVE_79.2), valid_at(world, LIVE_80.2));
-    let edge: Vec<(i64, i64)> = db(world)
-        .prepare(
-            "SELECT valid_ms, weight FROM ryll_edge WHERE src = ?1 AND dst = ?2 AND name = ?3 \
-             ORDER BY valid_ms",
-        )
-        .unwrap()
-        .query_map([REWARD, HOOK, HOOK_EDGE], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(edge, [(then, 1), (at, -1)]);
+#[then("the pts_ table of objects holds one row, the object live does not hold")]
+fn one_pts_object(world: &mut World) {
+    let [_, pts] = valid(world);
+    let all = rows(world, "SELECT count(*) FROM pts_node");
+    assert_eq!(all, [[json!(1)]]);
+    let tree = &trees(world, "made.new")[0];
+    let got = node_rows(world, "pts_node", "made.new");
+    assert_eq!(got, [begins(tree, pts)]);
+}
+
+#[given(
+    "two builds of one line made for the test: in the first an object names a second by its GUID in one field and a third by its FQN in a list another field holds; in the second build it no longer names the third"
+)]
+fn a_reference_dropped(world: &mut World) {
+    let named = [
+        made("made.second", 2, &[number(1)]),
+        made("made.third", 3, &[number(1)]),
+    ];
+    let by_guid = [vec![0x0F], gom(guid(2))].concat();
+    let third = "made.third";
+    let by_fqn = [gom(third.len() as u64), third.as_bytes().to_vec()].concat();
+    for (n, texts) in [(1, vec![by_fqn]), (2, vec![])] {
+        let first = made("made.first", 1, &[by_guid.clone(), list(0x06, &texts)]);
+        made_build(world, n, &[first, named[0].clone(), named[1].clone()]);
+    }
 }
 
 #[then(
-    "a walk from the object as of 8.0 does not reach the dropped target, and a walk as of 7.9 does"
+    "as of the first build the object links to the second and to the third, each by the field that holds it"
 )]
-fn walks(world: &mut World) {
-    let (then, at) = (valid_at(world, LIVE_79.2), valid_at(world, LIVE_80.2));
-    assert!(walk(world, REWARD, then).contains(HOOK));
-    assert!(!walk(world, REWARD, at).contains(HOOK));
-    // The target is still in 8.0: what ends is the reference, not the thing.
-    let ty = typed(world, LIVE_79.2)[HOOK].as_str().unwrap().to_owned();
-    assert_eq!(node_rows(world, HOOK), [(ty, then, 1)]);
+fn links_to_both(world: &mut World) {
+    let [first, _] = valid(world);
+    let both = [
+        [json!(FIELDS[0]), json!("made.second")],
+        [json!(FIELDS[1]), json!("made.third")],
+    ];
+    assert_eq!(links(world, "made.first", first), both);
+}
+
+#[then("as of the second build a walk from the object reaches the second object and not the third")]
+fn walks_to_the_second(world: &mut World) {
+    let [_, second] = valid(world);
+    let mut reached = Vec::new();
+    let mut next = vec!["made.first".to_owned()];
+    while let Some(at) = next.pop() {
+        for link in links(world, &at, second) {
+            let dst = link[1].as_str().unwrap().to_owned();
+            if !reached.contains(&dst) {
+                reached.push(dst.clone());
+                next.push(dst);
+            }
+        }
+    }
+    assert_eq!(reached, ["made.second"]);
+}
+
+/// A made build of 200,000 links loads: 500 objects, each naming the 400 after it by GUID.
+#[test]
+fn a_build_of_200_000_links_loads() {
+    let mut world = world();
+    let objects: Vec<Vec<u8>> = (0..500)
+        .map(|n| {
+            let named: Vec<Vec<u8>> = (1..=400).map(|to| gom(guid((n + to) % 500))).collect();
+            made(&format!("made.object_{n}"), n, &[list(0x0F, &named)])
+        })
+        .collect();
+    made_build(&mut world, 1, &objects);
+    load_made(&mut world, 0);
+    let counts = "SELECT (SELECT count(*) FROM ryll_node), (SELECT count(*) FROM ryll_edge)";
+    assert_eq!(rows(&world, counts), [[json!(500), json!(200_000)]]);
 }
 
 // FR-KESSEL-037: what a build holds, by name.

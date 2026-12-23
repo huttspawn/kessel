@@ -75,7 +75,96 @@ impl Spice {
         written?;
         truncate_log(conn)
     }
+
+    /// Writes what `build` changes in its line's objects and links (FR-KESSEL-078, FR-KESSEL-079),
+    /// each row at the build's `valid_ms` and recorded at `recorded_ms`, in one transaction. `nodes`
+    /// is every object of the build once, its name with its class and its tree, and `edges` every
+    /// link of the build once: the object it goes from, the field and the object it goes to.
+    ///
+    /// Both are put in temporary tables and compared with what the line held before the build. A
+    /// live build is compared with live as of the build before it and written to the `ryll_`
+    /// tables; a PTS build with live as of its own day, and written to the `pts_` tables. What the
+    /// build begins, and an object whose class or tree it changes, is a row of weight 1; what it
+    /// no longer holds is a row of weight -1, an object's with no class or tree. A row whose key the
+    /// table holds is left as it was.
+    ///
+    /// After the commit, a large write-ahead log is truncated as [`Spice::write`] does.
+    ///
+    /// # Errors
+    /// [`Error::Sql`] when spice holds no such build, `nodes` or `edges` names one twice, or SQLite
+    /// refuses the transaction, and nothing is written then, or refuses the checkpoint after it.
+    pub fn write_graph<'n>(
+        &self,
+        build: &str,
+        recorded_ms: i64,
+        nodes: impl IntoIterator<Item = (&'n str, Option<i64>, Option<i64>)>,
+        edges: impl IntoIterator<Item = (&'n str, i64, &'n str)>,
+    ) -> Result<(), Error> {
+        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let conn = &mut writer.conn;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // The line's tables, and the last valid_ms of live the build is compared with.
+        let (line, valid_ms, before): (String, i64, i64) = tx.query_row(
+            "SELECT iif(branch = 'pts', 'pts', 'ryll'), valid_ms, valid_ms - (branch <> 'pts') \
+             FROM spice_build WHERE build = ?1",
+            [build],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        tx.execute_batch(NOW)?;
+        {
+            let mut node = tx.prepare("INSERT INTO now_node VALUES (?1, ?2, ?3)")?;
+            for (thing, class, tree) in nodes {
+                node.execute(params![thing, class, tree])?;
+            }
+            let mut edge = tx.prepare("INSERT INTO now_edge VALUES (?1, ?2, ?3)")?;
+            for (src, field, dst) in edges {
+                edge.execute(params![src, field, dst])?;
+            }
+        }
+        for change in CHANGES {
+            tx.execute(
+                &change.replace("{line}", &line),
+                params![valid_ms, recorded_ms, before],
+            )?;
+        }
+        tx.execute_batch("DROP TABLE now_node; DROP TABLE now_edge;")?;
+        tx.commit()?;
+        truncate_log(conn)
+    }
 }
+
+/// A build's objects and links, while it is compared with its line.
+const NOW: &str = "\
+    CREATE TEMP TABLE now_node (thing TEXT PRIMARY KEY, class INTEGER, tree INTEGER) WITHOUT ROWID; \
+    CREATE TEMP TABLE now_edge (src TEXT, field INTEGER, dst TEXT, PRIMARY KEY (src, field, dst)) \
+    WITHOUT ROWID;";
+
+/// What a build changes in the tables of its `{line}`, at the `valid_ms` `?1` and the
+/// `recorded_ms` `?2`, against live as of `?3`: the objects it begins or changes, those it ends,
+/// the links it begins and those it ends.
+const CHANGES: [&str; 4] = [
+    "INSERT INTO {line}_node (thing, class, tree, valid_ms, recorded_ms, weight) \
+     SELECT n.thing, n.class, n.tree, ?1, ?2, 1 FROM now_node n LEFT JOIN \
+     (SELECT thing, class, tree, weight, max(valid_ms) FROM ryll_node WHERE valid_ms <= ?3 \
+     GROUP BY thing) r ON r.thing = n.thing AND r.weight = 1 \
+     WHERE r.thing IS NULL OR r.class IS NOT n.class OR r.tree IS NOT n.tree \
+     ON CONFLICT DO NOTHING",
+    "INSERT INTO {line}_node (thing, valid_ms, recorded_ms, weight) \
+     SELECT r.thing, ?1, ?2, -1 FROM \
+     (SELECT thing, weight, max(valid_ms) FROM ryll_node WHERE valid_ms <= ?3 GROUP BY thing) r \
+     WHERE r.weight = 1 AND NOT EXISTS (SELECT 1 FROM now_node n WHERE n.thing = r.thing) \
+     ON CONFLICT DO NOTHING",
+    "INSERT INTO {line}_edge (src, field, dst, valid_ms, recorded_ms, weight) \
+     SELECT n.src, n.field, n.dst, ?1, ?2, 1 FROM now_edge n WHERE \
+     (SELECT coalesce(sum(r.weight), 0) FROM ryll_edge r WHERE r.src = n.src \
+     AND r.field = n.field AND r.dst = n.dst AND r.valid_ms <= ?3) = 0 \
+     ON CONFLICT DO NOTHING",
+    "INSERT INTO {line}_edge (src, field, dst, valid_ms, recorded_ms, weight) \
+     SELECT r.src, r.field, r.dst, ?1, ?2, -1 FROM ryll_edge r WHERE r.valid_ms <= ?3 \
+     GROUP BY r.src, r.field, r.dst HAVING sum(r.weight) <> 0 AND NOT EXISTS \
+     (SELECT 1 FROM now_edge n WHERE n.src = r.src AND n.field = r.field AND n.dst = r.dst) \
+     ON CONFLICT DO NOTHING",
+];
 
 /// The integer of each value, by its sha256, and of each field, class and label id that this
 /// writer has made or read.

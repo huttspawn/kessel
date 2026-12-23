@@ -25,9 +25,7 @@
 //! A domain decoder turns a unit's bytes into the domain's named facts, each a [`Fact`] about a
 //! thing (an object's FQN or a singleton row's row name) with its raw value, and says in its
 //! [`Decoded`] which fields it left undecoded and which things it could not decode: [`eras`] reads
-//! the era specs of the singleton qstErasPrototype. The graph's decoders (FR-KESSEL-078,
-//! FR-KESSEL-079) give every thing's `type` ([`types`]) and its references in the fields the edge
-//! list kessel-decode carries proves ([`references`], [`on_edge_list`]).
+//! the era specs of the singleton qstErasPrototype.
 //!
 //! [`names`] gives the names kessel-decode carries by id, each a label where client.gom's own hash
 //! proves it (FR-KESSEL-037).
@@ -44,7 +42,6 @@ mod decode;
 mod eras;
 mod facefx;
 mod gr2;
-mod graph;
 mod jba;
 mod mph;
 mod myp;
@@ -74,7 +71,6 @@ pub use decode::{Tree, decode_stream, gives_tree};
 pub use eras::eras;
 pub use facefx::read_facefx;
 pub use gr2::read_gr2;
-pub use graph::{on_edge_list, references, types};
 pub use jba::read_jba;
 pub use mph::read_mph;
 pub use myp::{Archive, Entry};
@@ -296,11 +292,6 @@ fn number(b: &[u8], at: usize, what: &'static str) -> Result<(i64, usize), Error
     let digits = take(b, at + 1, usize::from(len), what)?;
     let value = digits.iter().fold(0_u64, |v, &d| v << 8 | u64::from(d));
     Ok((value.cast_signed(), at + 1 + usize::from(len)))
-}
-
-/// Whether the object named `fqn` is a singleton: its name has no dot (FR-KESSEL-031).
-fn is_singleton(fqn: &str) -> bool {
-    !fqn.contains('.')
 }
 
 /// The row name (FR-KESSEL-071) of the entry keyed `key` of the map the singleton `fqn` holds at

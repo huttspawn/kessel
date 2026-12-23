@@ -20,12 +20,11 @@
 //!   the client holds proves the name, and every value tag, as `spice_label` rows.
 //! - `eras` decodes the build's era specs into `spice_named_fact` rows, with its `spice_check`
 //!   record of the fields it left and the specs it could not decode.
-//! - `graph` decodes every thing's `type` and its references in the fields the edge list proves
-//!   into `spice_named_fact` rows, with its `spice_check` record of the objects it could not
-//!   decode.
+//! - `graph` finds the build's objects and every reference one makes to another in spice's rows,
+//!   and kessel-spice writes those the build begins, changes or ends in its line's node and edge
+//!   tables.
 //! - `ryll` compares the build's decoded facts with those of the line's build before it and sends
-//!   what changed as `ryll_change` rows, and the nodes and edges the build adds or no longer holds
-//!   as `ryll_node` and `ryll_edge` rows.
+//!   what changed as `ryll_change` rows.
 //! - `views` writes the line's views file from the latest build's decoded facts, through a
 //!   connection of its own to that file, and gives what it wrote as its output.
 //!
@@ -68,7 +67,7 @@ enum Run {
     Labels,
     /// Sends the build's era specs' decoded facts and their record.
     Eras,
-    /// Sends the build's things' types and references as decoded facts, and their record.
+    /// Writes what the build changes in its line's objects and links.
     Graph,
     /// Sends what changed in the build's decoded facts since the line's build before it.
     Ryll,
@@ -107,7 +106,7 @@ pub struct Processor {
 
 impl Processor {
     /// The processor registered under `name`: `read` reads the archives in `assets` and keeps
-    /// units' bytes in `store`, from which `eras` and `graph` read them; each sends its rows to `spice`;
+    /// units' bytes in `store`, from which `eras` reads them; each sends its rows to `spice`;
     /// every one but `build` reads the spice database at `path`; `views` writes each line's views
     /// file in `views`. `None` when kessel-proc has no processor of that name.
     #[must_use]
@@ -160,9 +159,8 @@ impl Processor {
             Run::Check => check::check(&self.path, input),
             Run::Labels => labels::labels(&self.path, input),
             Run::Eras => eras::eras(&self.store, &self.path, input),
-            Run::Graph => graph::graph(&self.store, &self.path, input),
             Run::Ryll => ryll::ryll(&self.path, input, step),
-            Run::Views => Ok(Map::new()),
+            Run::Graph | Run::Views => Ok(Map::new()),
         }
     }
 }
@@ -174,6 +172,10 @@ impl rannoch_processor::Processor for Processor {
     fn up(&self, input: Map<String, Value>, step: Uuid) -> Result<Value, String> {
         if let Run::Views = self.run {
             return views::views(&self.path, &self.views, &input);
+        }
+        if let Run::Graph = self.run {
+            graph::graph(&self.path, &self.spice, &input, step)?;
+            return Ok(Value::Null);
         }
         let rows = self.rows(&input, step)?;
         self.spice
