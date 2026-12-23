@@ -32,7 +32,7 @@ pub(crate) fn row(load: &Load, version: &[u8]) -> Result<(String, Value), Error>
 }
 
 /// 00:00 UTC of the day `day` (`YYYY-MM-DD`), in milliseconds since the Unix epoch.
-fn valid_ms(day: &str) -> Result<i64, Error> {
+pub(crate) fn valid_ms(day: &str) -> Result<i64, Error> {
     let bad = || Error::Valid(day.to_owned());
     let parts: Vec<&str> = day.split('-').collect();
     let [y, m, d] = parts.as_slice() else {
@@ -94,8 +94,26 @@ fn steam_buildid(assets: &Path, branch: Branch) -> Result<Value, Error> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
-    use super::valid_ms;
+    use super::{row, valid_ms};
+    use crate::{Branch, Load};
+
+    /// FR-KESSEL-043, rule 01a2428e-d09b-7430-b77a-608726b0d6f1.
+    #[test]
+    fn a_build_is_loaded_as_the_branch_given() {
+        let load = Load {
+            assets: env!("CARGO_MANIFEST_DIR").as_ref(),
+            branch: Branch::Live,
+            valid: "2026-12-04",
+            spice: "".as_ref(),
+        };
+        let version = b"apesVersion=3106.1.2\ncodeChangelist=1078953\ndbVersion=20261107163121\n";
+        let (build, row) = row(&load, version).unwrap();
+        assert_eq!(build, "live:1078953:20261107163121");
+        assert_eq!(row["build"], build);
+        assert_eq!(row["branch"], "live");
+    }
 
     #[test]
     fn a_day_is_its_midnight_utc() {

@@ -956,7 +956,7 @@ mod tests {
             .map(|n| picked(list("spice_fact"), "node", &n[0], &["slot", "field"]))
             .filter(|facts| facts.len() == 3)
             .collect();
-        assert!(!slots.is_empty());
+        assert_ne!(slots.len(), 0);
         for facts in slots {
             assert_eq!(facts, [1, 2, 3].map(|slot| [json!(slot), Value::Null]));
         }
