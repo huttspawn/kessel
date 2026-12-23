@@ -69,6 +69,8 @@ Versions follow [Cargo semver](https://doc.rust-lang.org/cargo/reference/semver.
 
 ### Fixed
 
+- **kessel-decode: `read_client_gom` reads a class's base classes (#490)** -- a class record's base classes and own fields are each read from the offset the record gives, counted from its start, where the fields were read from 0x38 and took the base classes for fields (FR-KESSEL-035 rev 11). `spice_gom_base` holds each class's base classes in order, `spice_gom_field_of` its own fields alone, and `script1` and `script2` of `spice_gom_type` its two D000 ids. `8064a8a3ea01` and `808237383df1` move from Gherkin to unit tests.
+
 - **Dialogue speakers come from each line's node (#430)** -- `conversation_dialogue` guessed the speaker by scanning a line's bytes for the first NPC GUID. That credited player choices to the NPC being addressed and often gave an NPC line to the next node's speaker: on PTS 26657845 only 222,827 of 387,495 lines had the right speaker. The speaker now comes from the line's own node in the conversation graph: `259e02f8` marks a player line, `ada8873c` holds the speaker and `ada8873f` the addressee. `speaker_role` is now `player`, `npc`, `object` (a placeable or another non-NPC kind) or `unknown` (the speaker is not in the extract, or no speaker is known). The table gains three columns, `speaker_fqn`, `addressee_guid` and `addressee_fqn`, and `speaker_npc_fqn` is set only for `npc`. A database written by an older kessel lacks the new columns: re-extract.
 
 ## [0.0.6] - 2026-05-29
