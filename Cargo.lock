@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "kessel"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "kessel-decode",
@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "kessel-decode"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "quick-xml",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "kessel-proc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "kessel-decode",
  "kessel-spice",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "kessel-spice"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "migratr",
  "rstest",
