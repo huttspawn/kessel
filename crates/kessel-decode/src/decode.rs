@@ -342,12 +342,13 @@ impl Stream<'_> {
         Ok(Held::Value(scalar))
     }
 
-    /// An embedded object: its class id, its field count, then per field a field-id delta, a tag
-    /// and a value; each field id is the running sum of the deltas.
+    /// An embedded object: its class number, its field count, then per field a field-id delta, a
+    /// tag and a value; each field id is the running sum of the deltas. The class number is a place
+    /// in the build's own list of classes and moves between builds, so the node has no class.
     fn object(&mut self) -> Result<Node, Error> {
-        let class_id = self.unsigned("class id")?;
+        self.unsigned("class number")?;
         let count = self.unsigned("field count")?;
-        let mut node = Node::new(Kind::Object, Some(class_id), count);
+        let mut node = Node::new(Kind::Object, None, count);
         let mut field = 0_u64;
         for _ in 0..count {
             field = field.wrapping_add(self.unsigned("field id")?);
@@ -921,16 +922,28 @@ mod tests {
 
     /// FR-KESSEL-032, 993d9aef3022.
     #[test]
-    fn a_container_is_a_node_with_its_parent_kind_and_class() {
-        // An object of class 1 whose field 5 holds a list of 10 and 20.
+    fn a_container_is_a_node_with_its_parent_and_kind_and_no_class() {
+        // An object of class number 1 whose field 5 holds a list of 10 and 20.
         let rows = rows(&[1, 1, 5, 0x07, 1, 2, 2, 0, 10, 1, 20]);
         assert_eq!(
             rows.nodes,
             [
-                json!({ "tree": "t", "node": 0, "parent": null, "kind": 1, "class_id": 1 }),
+                json!({ "tree": "t", "node": 0, "parent": null, "kind": 1, "class_id": null }),
                 json!({ "tree": "t", "node": 1, "parent": 0, "kind": 2, "class_id": null }),
             ]
         );
+    }
+
+    /// FR-KESSEL-032, 407b6412dd2d.
+    #[test]
+    fn objects_that_differ_only_in_class_numbers_are_one_tree() {
+        // An object whose field 5 holds an embedded object whose field 6 is 9, by the class number
+        // of each.
+        let tree = |root, embedded| {
+            let stream = [root, 1, 5, 0x09, embedded, 1, 6, 0x01, 9];
+            read(&stream).unwrap().tree()
+        };
+        assert_eq!(tree(161, 20), tree(163, 21));
     }
 
     /// FR-KESSEL-032, 9944f1849cf8.

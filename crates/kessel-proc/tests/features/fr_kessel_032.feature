@@ -132,13 +132,6 @@ Feature: Each distinct decoded tree is stored once as nodes and facts, and each 
     When decode_stream decodes them
     Then the timer's one-byte real-time flag is a spice_value with tag 0x101
 
-  @criterion-01a24321-f1db-73e3-99bd-407b6412dd2d
-  # crate: kessel-proc
-  Scenario: Kind and class id are part of a tree's meaning
-    Given two trees with the same facts whose root nodes differ in class id
-    When their hashes are computed
-    Then the two hashes differ
-
   @criterion-01a24321-f1db-73e3-99bd-4087281dfb0f
   # crate: kessel-proc
   Scenario: A decode run is recorded under decode_stream

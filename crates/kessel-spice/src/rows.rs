@@ -597,8 +597,8 @@ mod tests {
     const CLASS: u64 = 0x8000_0009_6745_3DBA;
     const GUID: u64 = 0xE000_0000_56C4_ED0B;
 
-    /// The unit `content` of an object of `build` as the read step sends it, its tree one node of
-    /// `CLASS` whose `FIELD` holds `int` under `tag`, in a file of its own.
+    /// The unit `content` of an object of `build` as the read step sends it, its tree one node
+    /// whose `FIELD` holds `int` under `tag`, in a file of its own.
     fn object(build: &str, content: &str, tag: i64, int: i64) -> Map<String, Value> {
         let (tree, value) = (hash(1), hash(2));
         rows(json!({
@@ -607,7 +607,7 @@ mod tests {
             "spice_unit": { "content": content, "kind": "object", "tree": tree },
             "spice_object": { "content": content, "guid": bits(GUID), "tree": tree },
             "spice_node": [{ "tree": tree, "node": 0, "parent": null, "kind": 1,
-                "class_id": bits(CLASS) }],
+                "class_id": null }],
             "spice_fact": [{ "tree": tree, "node": 0, "slot": 0, "field": bits(FIELD),
                 "key": null, "value": value, "child": null }],
             "spice_value": [{ "value": value, "tag": tag, "int": int }],
@@ -678,32 +678,6 @@ mod tests {
             );
             assert_eq!(reached, [json!(["a"])], "tag {tag:#04x}");
         }
-    }
-
-    /// FR-KESSEL-033, bfd4f0041e1e.
-    #[test]
-    fn a_nodes_class_resolves_to_its_builds_class_record() {
-        let spice = migrated();
-        spice.write(&object("live", "a", 1, 7)).unwrap();
-        // Another build's client.gom holds the same id; the join must reach this build's.
-        for (key, build) in [(2, "live"), (3, "pts")] {
-            let gom = format!("{build} gom");
-            spice
-                .write(&rows(json!({
-                    "spice_file": { "build": build, "archive": "main", "key": key, "content": gom },
-                    "spice_unit_in": { "file": gom, "position": 0, "unit": gom },
-                    "spice_gom_type": { "gom": gom, "id": bits(CLASS), "kind": "class" },
-                })))
-                .unwrap();
-        }
-        let reached = got(
-            &spice,
-            &format!(
-                "SELECT t.gom, t.kind, t.id FROM spice_node n JOIN spice_id i ON i.n = n.class \
-                 JOIN spice_gom_type t ON t.id = i.id WHERE t.gom IN {UNITS}"
-            ),
-        );
-        assert_eq!(reached, [json!(["live gom", "class", bits(CLASS)])]);
     }
 
     /// The kinds of unit outside the GOM.
