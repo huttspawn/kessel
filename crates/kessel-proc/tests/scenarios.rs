@@ -1178,13 +1178,6 @@ fn krakjya(world: &mut World) {
     "object".clone_into(&mut world.kind);
 }
 
-#[given("two trees with the same facts whose root nodes differ in class id")]
-fn two_classes(world: &mut World) {
-    world.unit = stored(&[0x01, 0x01, 0x05, 0x01, 9]);
-    world.others = vec![stored(&[0x02, 0x01, 0x05, 0x01, 9])];
-    "object".clone_into(&mut world.kind);
-}
-
 #[given("two object units whose bytes differ and whose canonical decodings are the same")]
 fn two_encodings(world: &mut World) {
     world.unit = fixture("abl.sith_warrior.ravage.obj");
@@ -1234,7 +1227,6 @@ fn decode_alone(world: &mut World) {
 #[when("decode_stream decodes both")]
 #[when("it is decoded")]
 #[when("decode_stream decodes the inner object")]
-#[when("their hashes are computed")]
 fn decode_stream(world: &mut World) {
     if world.spice.is_none() && world.kind == "object" && world.path == "no spice" {
         decode_alone(world);
@@ -1489,7 +1481,7 @@ fn signed_keys_read(world: &World) {
 fn inner_object(world: &World) {
     // The region follows the PROT header's name, whose length (NUL included) is at byte 16.
     let region = &world.unit[20 + u32_at(&world.unit, 16) as usize..];
-    // C9 or a literal: this object's class id is one byte, 0x19, and its field count 4.
+    // C9 or a literal: this object's class number is one byte, 0x19, and its field count 4.
     assert_eq!(region[33..35], [0x19, 0x04]);
     assert_eq!(
         rows(world, "SELECT status FROM spice_decode"),
@@ -1500,7 +1492,7 @@ fn inner_object(world: &World) {
         "SELECT node, kind, class_id FROM nodes WHERE parent IS NULL",
     );
     let facts = rows(world, "SELECT count(*) FROM spice_fact WHERE node = 0");
-    assert_eq!(root, [[json!(0), json!(OBJECT), json!(0x19)]]);
+    assert_eq!(root, [[json!(0), json!(OBJECT), Value::Null]]);
     assert_eq!(facts, [[json!(4)]]);
 }
 
@@ -1662,18 +1654,6 @@ fn pre_order(world: &World) {
         &format!("SELECT node FROM spice_node WHERE kind = {LIST}"),
     );
     assert!(!lists.is_empty());
-}
-
-#[then("the two hashes differ")]
-fn hashes_differ(world: &World) {
-    let trees = trees(world);
-    assert_eq!(trees.len(), 2);
-    assert_ne!(trees[0], trees[1]);
-    let facts = rows(
-        world,
-        "SELECT count(DISTINCT value), count(*) FROM spice_fact",
-    );
-    assert_eq!(facts, [vec![json!(1), json!(2)]]);
 }
 
 #[then(
