@@ -1,4 +1,4 @@
-# Generated from FR-KESSEL-080 (revision 5). Do not hand-edit.
+# Generated from FR-KESSEL-080 (revision 6). Do not hand-edit.
 # Fixtures: none; each scenario's builds are made by the test.
 Feature: Every placed game thing is linked to its room, its area and its planet, and has its world position
 
@@ -23,7 +23,8 @@ Feature: Every placed game thing is linked to its room, its area and its planet,
   @criterion-01a2ba25-0d89-76ab-bb9f-2cc7580fddde
   # crate: the kessel app
   Scenario: A flashpoint stands on its planet
-    Given a build made for the test that holds two areas' files: the galaxy map names a codex entry for the first only, and a phase names the second as the area it loads and the first as the area it exits to
+    Given a build made for the test that holds two areas' files: the galaxy map names a codex entry for the first only, a phase names the second as the area it loads and the first as the area it exits to, and a trigger in a room of the first names the phase, in property d84fb395, without its phs.
     When kessel loads the build
     Then the phase links to each area by the field that names it
+    And the trigger is a placement of that room, linked to the phase by the property
     And a walk from the second area through the phase and the first area reaches the codex entry

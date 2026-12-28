@@ -32,6 +32,9 @@ const ASSET_ID: i64 = 0x7191_6db1_2386_b1e8;
 const PARENT: i64 = 0x4086_5e7f;
 const POSITION: i64 = 0x4f77_e269;
 const ROTATION: i64 = 0x8c64_af1e;
+/// The properties whose text names a phase without the first segment of its FQN: how the client
+/// marks a phase's door and the space it covers.
+const PHASES: [i64; 3] = [0xd84f_b395, 0x2e1e_ad2b, 0x3980_1eba];
 
 /// The areas of a build, and the tree of each of its area and room files by the file's key.
 pub(crate) struct Areas {
@@ -147,9 +150,10 @@ pub(crate) fn facts(
         PARENT,
         POSITION,
         ROTATION,
-    ]
-    .map(|id| id.to_string())
-    .join(", ");
+    ];
+    let fields = [&fields[..], &PHASES].concat();
+    let fields: Vec<String> = fields.iter().map(i64::to_string).collect();
+    let fields = fields.join(", ");
     let mut facts = conn.prepare(&format!(
         "SELECT f.node, f.field, f.value, v.int, v.text, v.x, v.y, v.z FROM spice_fact f \
          LEFT JOIN spice_value v ON v.value = \
@@ -207,7 +211,7 @@ pub(crate) fn places(
             let held = tree.map_or(Ok(Vec::new()), &mut facts)?;
             let nodes = held.chunk_by(|a, b| a.node == b.node);
             instances.extend(nodes.filter_map(|node| {
-                let mut one = instance(node, room, &assets)?;
+                let mut one = instance(node, room, &assets, fqns)?;
                 // A value may also name an area, which a placement does not link to.
                 let properties = node.iter().flat_map(|fact| {
                     let named = named.get(&fact.value).into_iter().flatten();
@@ -262,8 +266,13 @@ fn by_path(path: &str, fqns: &HashMap<&str, usize>) -> Option<usize> {
 }
 
 /// The instance whose facts are `node`, in the place `room`, naming the object of its asset in
-/// `assets`; None when they hold no instance id.
-fn instance(node: &[Fact], room: usize, assets: &HashMap<i64, usize>) -> Option<Instance> {
+/// `assets` and the phase in `fqns` each of [`PHASES`] names; None when they hold no instance id.
+fn instance(
+    node: &[Fact],
+    room: usize,
+    assets: &HashMap<i64, usize>,
+    fqns: &HashMap<&str, usize>,
+) -> Option<Instance> {
     let id = node.iter().find(|fact| fact.field == INSTANCE_ID)?.int?;
     let mut one = Instance {
         id,
@@ -281,6 +290,11 @@ fn instance(node: &[Fact], room: usize, assets: &HashMap<i64, usize>) -> Option<
             PARENT => one.parent = fact.int.unwrap_or_default(),
             POSITION => one.local[..3].copy_from_slice(&fact.xyz),
             ROTATION => one.local[3] = fact.xyz[1],
+            field if PHASES.contains(&field) => {
+                let fqn = fact.text.as_ref().map(|text| format!("phs.{text}"));
+                let phase = fqn.and_then(|fqn| fqns.get(fqn.as_str()));
+                one.names.extend(phase.map(|&phase| (field, phase)));
+            }
             _ => {}
         }
     }
@@ -319,6 +333,7 @@ mod tests {
     /// An area's id a value names, and one the repository lists, with its folder.
     const NAMED: i64 = 4_611_686_019_802_841_877;
     const IN_SYSTEM: &str = "/resources/world/livecontent/systemgenerated/3758002374/area.dat";
+
     /// The area and room files at `paths`, whose trees are numbered from 0.
     fn files(paths: &[&str]) -> HashMap<i64, Option<i64>> {
         let key = |path| lookup3(path).cast_signed();
@@ -484,6 +499,21 @@ mod tests {
             [format!("area.{NAMED}"), format!("room.{NAMED}.Lower")]
         );
         assert_eq!(links, [(0, ROOM, 1)]);
+    }
+
+    /// FR-KESSEL-080, 8dfd57549c2b.
+    #[test]
+    fn a_text_in_a_phase_property_names_the_phase_it_leaves_phs_out_of() {
+        let fqns = HashMap::from([("phs.made.door", 7)]);
+        let names = |field, held| {
+            let node = [int(1, INSTANCE_ID, 10), text(1, field, held)];
+            instance(&node, 0, &HashMap::new(), &fqns).unwrap().names
+        };
+        for field in [0xd84f_b395, 0x2e1e_ad2b, 0x3980_1eba] {
+            assert_eq!(names(field, "made.door"), [(field, 7)], "{field:#x}");
+            assert_eq!(names(field, "made.gone"), [], "{field:#x}");
+        }
+        assert_eq!(names(0x2a88_7de0, "made.door"), []);
     }
 
     /// FR-KESSEL-080, 2cc974c58181.

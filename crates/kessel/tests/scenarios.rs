@@ -4675,9 +4675,12 @@ fn area_file(id: u64, rooms: &[&str], paths: &[&str]) -> (String, Vec<u8>) {
     (format!("/resources/world/areas/{id}/area.dat"), bytes)
 }
 
-/// An instance a made room places: its id, its asset's id, its parent's id or 0, its position and
-/// its yaw.
-type Instance = (u64, u64, u64, [f32; 3], f32);
+/// An instance a made room places: its id, its asset's id, its parent's id or 0, its position, its
+/// yaw and the text its property [`DOOR`] holds.
+type Instance = (u64, u64, u64, [f32; 3], f32, Option<&'static str>);
+
+/// The property that names a phase on the trigger that is its door.
+const DOOR: u32 = 0xd84f_b395;
 
 /// The file of `room` of the area `area`, placing `instances`: its path and its bytes.
 fn room_file(area: u64, room: &str, instances: &[Instance]) -> (String, Vec<u8>) {
@@ -4685,24 +4688,29 @@ fn room_file(area: u64, room: &str, instances: &[Instance]) -> (String, Vec<u8>)
     let mut bytes = sized("ROOM_DAT_BINARY_FORMAT_");
     bytes.extend(count(32));
     bytes.extend(count(instances.len()));
-    for &(id, asset, parent, position, yaw) in instances {
+    for &(id, asset, parent, position, yaw, door) in instances {
         let vector = |v: [f32; 3]| v.map(f32::to_le_bytes).concat();
-        let mut properties = Vec::new();
-        for (kind, key, value) in [
-            (5, 0x4086_5e7f_u32, parent.to_le_bytes().to_vec()),
+        let mut held = vec![
+            (5, 0x4086_5e7f, parent.to_le_bytes().to_vec()),
             (6, 0x4f77_e269, vector(position)),
             (6, 0x8c64_af1e, vector([0.0, yaw, 0.0])),
-        ] {
-            properties.push(kind);
-            properties.extend(key.to_le_bytes());
-            properties.extend(value);
-        }
+        ];
+        held.extend(door.map(|text| {
+            let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            (8, DOOR, [&count(units.len())[..], &units].concat())
+        }));
         bytes.extend(0xABCD_1234_u32.to_le_bytes());
         bytes.push(0);
         bytes.extend(id.to_le_bytes());
         bytes.extend(asset.to_le_bytes());
         bytes.push(0);
-        bytes.extend(count(3));
+        bytes.extend(count(held.len()));
+        let mut properties = Vec::new();
+        for (kind, key, value) in held {
+            properties.push(kind);
+            properties.extend(key.to_le_bytes());
+            properties.extend(value);
+        }
         bytes.extend(count(properties.len()));
         bytes.push(0);
         bytes.extend(properties);
@@ -4743,8 +4751,8 @@ fn a_build_that_places_an_npc(world: &mut World) {
     ];
     let paths = [r"\enc\made\guards.enc", r"\a:enc.made.guards.spn_c"];
     let instances = [
-        (71, 1, 0, [10.0, 0.0, 5.0], 90.0),
-        (72, 2, 71, [1.0, 0.0, 0.0], 0.0),
+        (71, 1, 0, [10.0, 0.0, 5.0], 90.0, None),
+        (72, 2, 71, [1.0, 0.0, 0.0], 0.0, None),
     ];
     let files = [
         area_file(PLANET, &["Yard"], &paths),
@@ -4800,10 +4808,10 @@ fn a_room_that_changes(world: &mut World) {
     ];
     let paths = [r"\spn\made\moved.spn_c", r"\spn\made\dropped.spn_c"];
     let first = [
-        (71, 1, 0, [1.0, 2.0, 3.0], 0.0),
-        (72, 2, 0, [4.0, 5.0, 6.0], 0.0),
+        (71, 1, 0, [1.0, 2.0, 3.0], 0.0, None),
+        (72, 2, 0, [4.0, 5.0, 6.0], 0.0, None),
     ];
-    let second = [(71, 1, 0, [1.0, 2.0, 7.0], 0.0)];
+    let second = [(71, 1, 0, [1.0, 2.0, 7.0], 0.0, None)];
     for (n, instances) in [(1, &first[..]), (2, &second[..])] {
         let files = [
             area_file(PLANET, &["yard"], &paths),
@@ -4853,7 +4861,7 @@ fn the_other_ends(world: &mut World) {
 }
 
 #[given(
-    "a build made for the test that holds two areas' files: the galaxy map names a codex entry for the first only, and a phase names the second as the area it loads and the first as the area it exits to"
+    "a build made for the test that holds two areas' files: the galaxy map names a codex entry for the first only, a phase names the second as the area it loads and the first as the area it exits to, and a trigger in a room of the first names the phase, in property d84fb395, without its phs."
 )]
 fn a_build_of_a_flashpoint(world: &mut World) {
     let objects = [
@@ -4865,7 +4873,12 @@ fn a_build_of_a_flashpoint(world: &mut World) {
         made("cdx.planets.made", 2, &[number(1)]),
         galaxy_map(&[(PLANET, 2)]),
     ];
-    let files = [PLANET, FLASHPOINT].map(|area| area_file(area, &[], &[]));
+    let door = (71, 1, 0, [1.0, 2.0, 3.0], 0.0, Some("made.flashpoint"));
+    let files = [
+        area_file(PLANET, &["yard"], &[r"\engine\trigger.trg"]),
+        room_file(PLANET, "yard", &[door]),
+        area_file(FLASHPOINT, &[], &[]),
+    ];
     made_build_with(world, 1, &objects, &files);
 }
 
@@ -4878,14 +4891,22 @@ fn the_phase_links_to_each_area(world: &mut World) {
     assert_eq!(links(world, "phs.made.flashpoint", i64::MAX), areas);
 }
 
+#[then("the trigger is a placement of that room, linked to the phase by the property")]
+fn the_trigger_is_the_door(world: &mut World) {
+    let room = format!("room.{PLANET}.yard");
+    assert_eq!(linked_from(world, "placement.71"), [room]);
+    let door = [[json!(DOOR), json!("phs.made.flashpoint")]];
+    assert_eq!(links(world, "placement.71", i64::MAX), door);
+}
+
 #[then("a walk from the second area through the phase and the first area reaches the codex entry")]
 fn walks_from_the_flashpoint(world: &mut World) {
     let (inside, outside) = (format!("area.{FLASHPOINT}"), format!("area.{PLANET}"));
     assert_eq!(linked_from(world, &inside), ["phs.made.flashpoint"]);
     let phase = links(world, "phs.made.flashpoint", i64::MAX);
     assert!(phase.iter().any(|link| link[1] == json!(outside)));
-    let codex = [[json!(LZ_CODEX), json!("cdx.planets.made")]];
-    assert_eq!(links(world, &outside, i64::MAX), codex);
+    let outside = links(world, &outside, i64::MAX);
+    assert!(outside.contains(&vec![json!(LZ_CODEX), json!("cdx.planets.made")]));
 }
 
 /// A made build of 200,000 links loads: 500 objects, each naming the 400 after it by GUID.
