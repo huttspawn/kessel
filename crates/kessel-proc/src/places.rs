@@ -35,6 +35,8 @@ const ROTATION: i64 = 0x8c64_af1e;
 /// The properties whose text names a phase without the first segment of its FQN: how the client
 /// marks a phase's door and the space it covers.
 const PHASES: [i64; 3] = [0xd84f_b395, 0x2e1e_ad2b, 0x3980_1eba];
+/// The property that holds a volume's type, which tells a phase's gateway (4) from its region (3).
+const VOLUME: i64 = 0x80af_3c1a;
 
 /// The areas of a build, and the tree of each of its area and room files by the file's key.
 pub(crate) struct Areas {
@@ -50,12 +52,14 @@ struct Area {
     tree: Option<i64>,
 }
 
-/// A thing that is a place: its name, its file's tree, and a placement's world position and yaw.
+/// A thing that is a place: its name, its file's tree, and a placement's world position and yaw,
+/// and its volume type.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Place {
     pub(crate) name: String,
     pub(crate) tree: Option<i64>,
     pub(crate) stands: Option<[f64; 4]>,
+    pub(crate) volume: Option<i64>,
 }
 
 /// A fact of an area's or a room's tree that holds a value: its node, its field's 64-bit id and
@@ -71,12 +75,13 @@ pub(crate) struct Fact {
 }
 
 /// An instance: its id, the place of its room, its parent, where it stands local to that parent
-/// with its yaw, and each object it names, by the field that names it.
+/// with its yaw, its volume type, and each object it names, by the field that names it.
 struct Instance {
     id: i64,
     room: usize,
     parent: i64,
     local: [f64; 4],
+    volume: Option<i64>,
     names: Vec<(i64, usize)>,
 }
 
@@ -150,6 +155,7 @@ pub(crate) fn facts(
         PARENT,
         POSITION,
         ROTATION,
+        VOLUME,
     ];
     let fields = [&fields[..], &PHASES].concat();
     let fields: Vec<String> = fields.iter().map(i64::to_string).collect();
@@ -188,9 +194,14 @@ pub(crate) fn places(
     objects: usize,
     mut facts: impl FnMut(i64) -> rusqlite::Result<Vec<Fact>>,
 ) -> rusqlite::Result<(Vec<Place>, Vec<Link>)> {
-    let place = |name, tree, stands| Place { name, tree, stands };
+    let file_of = |name, tree| Place {
+        name,
+        tree,
+        stands: None,
+        volume: None,
+    };
     let mut places: Vec<Place> = (areas.held.iter())
-        .map(|area| place(format!("area.{}", area.id), area.tree, None))
+        .map(|area| file_of(format!("area.{}", area.id), area.tree))
         .collect();
     let mut links = Vec::new();
     for (at, area) in areas.held.iter().enumerate() {
@@ -206,7 +217,7 @@ pub(crate) fn places(
                 continue;
             };
             let room = objects + places.len();
-            places.push(place(format!("room.{}.{name}", area.id), tree, None));
+            places.push(file_of(format!("room.{}.{name}", area.id), tree));
             links.push((objects + at, ROOM, room));
             let held = tree.map_or(Ok(Vec::new()), &mut facts)?;
             let nodes = held.chunk_by(|a, b| a.node == b.node);
@@ -225,8 +236,12 @@ pub(crate) fn places(
         let mut numbers = HashMap::new();
         for one in instances.iter().filter(|one| !one.names.is_empty()) {
             numbers.insert(one.id, objects + places.len());
-            let name = format!("placement.{}", one.id.cast_unsigned());
-            places.push(place(name, None, Some(stands(one, &instances, &by_id))));
+            places.push(Place {
+                name: format!("placement.{}", one.id.cast_unsigned()),
+                tree: None,
+                stands: Some(stands(one, &instances, &by_id)),
+                volume: one.volume,
+            });
         }
         for one in instances.iter().filter(|one| !one.names.is_empty()) {
             let at = numbers[&one.id];
@@ -279,6 +294,7 @@ fn instance(
         room,
         parent: 0,
         local: [0.0; 4],
+        volume: None,
         names: Vec::new(),
     };
     for fact in node {
@@ -290,6 +306,7 @@ fn instance(
             PARENT => one.parent = fact.int.unwrap_or_default(),
             POSITION => one.local[..3].copy_from_slice(&fact.xyz),
             ROTATION => one.local[3] = fact.xyz[1],
+            VOLUME => one.volume = fact.int,
             field if PHASES.contains(&field) => {
                 let fqn = fact.text.as_ref().map(|text| format!("phs.{text}"));
                 let phase = fqn.and_then(|fqn| fqns.get(fqn.as_str()));
@@ -514,6 +531,19 @@ mod tests {
             assert_eq!(names(field, "made.gone"), [], "{field:#x}");
         }
         assert_eq!(names(0x2a88_7de0, "made.door"), []);
+    }
+
+    /// FR-KESSEL-080, 96b5d4d431bf: that a build which changes it alone writes a new row is
+    /// kessel-spice's to keep, and tested there.
+    #[test]
+    fn a_placements_volume_type_is_its_property() {
+        let mut volume = placed(1, 10, 1, 0, [0.0; 3], 0.0);
+        volume.push(int(1, 0x80af_3c1a, 4));
+        let other = placed(2, 11, 1, 10, [0.0; 3], 0.0);
+        let (places, _) = area(&[volume, other], &[]);
+        let placements = places.iter().filter(|place| place.stands.is_some());
+        let volumes: Vec<Option<i64>> = placements.map(|place| place.volume).collect();
+        assert_eq!(volumes, [Some(4), None]);
     }
 
     /// FR-KESSEL-080, 2cc974c58181.

@@ -81,7 +81,7 @@ impl Spice {
     /// `recorded_ms`, in one transaction. `nodes` is every thing of the build once, its name with
     /// its class and its tree, `edges` every link of the build once: the thing it goes from, the
     /// field and the thing it goes to, and `places` the world position of every placement once: its
-    /// name with its x, y, z and yaw.
+    /// name with its x, y, z and yaw, and its volume type.
     ///
     /// All are put in temporary tables and compared with what the line held before the build. A
     /// live build is compared with live as of the build before it and written to the `ryll_`
@@ -101,7 +101,7 @@ impl Spice {
         recorded_ms: i64,
         nodes: impl IntoIterator<Item = (&'n str, Option<i64>, Option<i64>)>,
         edges: impl IntoIterator<Item = (&'n str, i64, &'n str)>,
-        places: impl IntoIterator<Item = (&'n str, [f64; 4])>,
+        places: impl IntoIterator<Item = (&'n str, [f64; 4], Option<i64>)>,
     ) -> Result<(), Error> {
         let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let conn = &mut writer.conn;
@@ -123,9 +123,9 @@ impl Spice {
             for (src, field, dst) in edges {
                 edge.execute(params![src, field, dst])?;
             }
-            let mut place = tx.prepare("INSERT INTO now_place VALUES (?1, ?2, ?3, ?4, ?5)")?;
-            for (thing, [x, y, z, yaw]) in places {
-                place.execute(params![thing, x, y, z, yaw])?;
+            let mut place = tx.prepare("INSERT INTO now_place VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+            for (thing, [x, y, z, yaw], volume) in places {
+                place.execute(params![thing, x, y, z, yaw, volume])?;
             }
         }
         for change in CHANGES {
@@ -145,7 +145,8 @@ const NOW: &str = "\
     CREATE TEMP TABLE now_node (thing TEXT PRIMARY KEY, class INTEGER, tree INTEGER) WITHOUT ROWID; \
     CREATE TEMP TABLE now_edge (src TEXT, field INTEGER, dst TEXT, PRIMARY KEY (src, field, dst)) \
     WITHOUT ROWID; \
-    CREATE TEMP TABLE now_place (thing TEXT PRIMARY KEY, x REAL, y REAL, z REAL, yaw REAL) \
+    CREATE TEMP TABLE now_place (thing TEXT PRIMARY KEY, x REAL, y REAL, z REAL, yaw REAL, \
+    volume INTEGER) \
     WITHOUT ROWID;";
 
 /// What a build changes in the tables of its `{line}`, at the `valid_ms` `?1` and the
@@ -173,11 +174,12 @@ const CHANGES: [&str; 6] = [
      GROUP BY r.src, r.field, r.dst HAVING sum(r.weight) <> 0 AND NOT EXISTS \
      (SELECT 1 FROM now_edge n WHERE n.src = r.src AND n.field = r.field AND n.dst = r.dst) \
      ON CONFLICT DO NOTHING",
-    "INSERT INTO {line}_place (thing, x, y, z, yaw, valid_ms, recorded_ms, weight) \
-     SELECT n.thing, n.x, n.y, n.z, n.yaw, ?1, ?2, 1 FROM now_place n LEFT JOIN \
-     (SELECT thing, x, y, z, yaw, weight, max(valid_ms) FROM ryll_place WHERE valid_ms <= ?3 \
+    "INSERT INTO {line}_place (thing, x, y, z, yaw, volume, valid_ms, recorded_ms, weight) \
+     SELECT n.thing, n.x, n.y, n.z, n.yaw, n.volume, ?1, ?2, 1 FROM now_place n LEFT JOIN \
+     (SELECT thing, x, y, z, yaw, volume, weight, max(valid_ms) FROM ryll_place WHERE valid_ms <= ?3 \
      GROUP BY thing) r ON r.thing = n.thing AND r.weight = 1 \
-     WHERE r.thing IS NULL OR (r.x, r.y, r.z, r.yaw) IS NOT (n.x, n.y, n.z, n.yaw) \
+     WHERE r.thing IS NULL OR (r.x, r.y, r.z, r.yaw, r.volume) \
+     IS NOT (n.x, n.y, n.z, n.yaw, n.volume) \
      ON CONFLICT DO NOTHING",
     "INSERT INTO {line}_place (thing, valid_ms, recorded_ms, weight) \
      SELECT r.thing, ?1, ?2, -1 FROM \
@@ -570,7 +572,8 @@ mod tests {
         let tables: String = made
             .connection()
             .query_row(
-                "SELECT group_concat(sql, ';') FROM sqlite_schema WHERE name LIKE 'spice%'",
+                "SELECT group_concat(sql, ';') FROM sqlite_schema WHERE name LIKE 'spice%' \
+                 OR name LIKE 'ryll%'",
                 [],
                 |r| r.get(0),
             )
@@ -680,6 +683,29 @@ mod tests {
         assert_eq!(
             got(&spice, "SELECT tree, value FROM spice_fact"),
             [json!([1, 1]), json!([2, 1])]
+        );
+    }
+
+    /// FR-KESSEL-080, 96b5d4d431bf: that the volume type is the property's is kessel-proc's to
+    /// keep, and tested there.
+    #[test]
+    fn a_build_that_changes_a_volume_type_alone_writes_a_new_position() {
+        let spice = migrated();
+        let at = [1.0, 2.0, 3.0, 90.0];
+        for (day, volume) in [(1, None), (2, Some(3)), (3, Some(3)), (4, Some(4))] {
+            let build = format!("live:{day}");
+            let row = json!({ "build": build, "branch": "live", "valid_ms": day });
+            spice.write(&rows(json!({ "spice_build": row }))).unwrap();
+            let places = [("placement.1", at, volume)];
+            spice.write_graph(&build, 9, [], [], places).unwrap();
+        }
+        assert_eq!(
+            got(
+                &spice,
+                "SELECT x, y, z, yaw, volume, valid_ms, weight FROM ryll_place"
+            ),
+            [(None, 1), (Some(3), 2), (Some(4), 4)]
+                .map(|(volume, day)| json!([1.0, 2.0, 3.0, 90.0, volume, day, 1]))
         );
     }
 

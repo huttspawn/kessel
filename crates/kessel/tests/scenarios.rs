@@ -4676,11 +4676,13 @@ fn area_file(id: u64, rooms: &[&str], paths: &[&str]) -> (String, Vec<u8>) {
 }
 
 /// An instance a made room places: its id, its asset's id, its parent's id or 0, its position, its
-/// yaw and the text its property [`DOOR`] holds.
-type Instance = (u64, u64, u64, [f32; 3], f32, Option<&'static str>);
+/// yaw, and for a phase's door the text its property [`DOOR`] holds and its volume type.
+type Instance = (u64, u64, u64, [f32; 3], f32, Option<(&'static str, u32)>);
 
 /// The property that names a phase on the trigger that is its door.
 const DOOR: u32 = 0xd84f_b395;
+/// The property that holds a volume's type.
+const VOLUME: u32 = 0x80af_3c1a;
 
 /// The file of `room` of the area `area`, placing `instances`: its path and its bytes.
 fn room_file(area: u64, room: &str, instances: &[Instance]) -> (String, Vec<u8>) {
@@ -4695,10 +4697,11 @@ fn room_file(area: u64, room: &str, instances: &[Instance]) -> (String, Vec<u8>)
             (6, 0x4f77_e269, vector(position)),
             (6, 0x8c64_af1e, vector([0.0, yaw, 0.0])),
         ];
-        held.extend(door.map(|text| {
+        if let Some((text, volume)) = door {
             let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-            (8, DOOR, [&count(units.len())[..], &units].concat())
-        }));
+            held.push((8, DOOR, [&count(units.len())[..], &units].concat()));
+            held.push((3, VOLUME, volume.to_le_bytes().to_vec()));
+        }
         bytes.extend(0xABCD_1234_u32.to_le_bytes());
         bytes.push(0);
         bytes.extend(id.to_le_bytes());
@@ -4861,7 +4864,7 @@ fn the_other_ends(world: &mut World) {
 }
 
 #[given(
-    "a build made for the test that holds two areas' files: the galaxy map names a codex entry for the first only, a phase names the second as the area it loads and the first as the area it exits to, and a trigger in a room of the first names the phase, in property d84fb395, without its phs."
+    "a build made for the test that holds two areas' files: the galaxy map names a codex entry for the first only, a phase names the second as the area it loads and the first as the area it exits to, and a trigger in a room of the first names the phase, in property d84fb395, without its phs., with the volume type 4"
 )]
 fn a_build_of_a_flashpoint(world: &mut World) {
     let objects = [
@@ -4873,7 +4876,7 @@ fn a_build_of_a_flashpoint(world: &mut World) {
         made("cdx.planets.made", 2, &[number(1)]),
         galaxy_map(&[(PLANET, 2)]),
     ];
-    let door = (71, 1, 0, [1.0, 2.0, 3.0], 0.0, Some("made.flashpoint"));
+    let door = (71, 1, 0, [1.0, 2.0, 3.0], 0.0, Some(("made.flashpoint", 4)));
     let files = [
         area_file(PLANET, &["yard"], &[r"\engine\trigger.trg"]),
         room_file(PLANET, "yard", &[door]),
@@ -4891,12 +4894,16 @@ fn the_phase_links_to_each_area(world: &mut World) {
     assert_eq!(links(world, "phs.made.flashpoint", i64::MAX), areas);
 }
 
-#[then("the trigger is a placement of that room, linked to the phase by the property")]
+#[then(
+    "the trigger is a placement of that room, linked to the phase by the property, and its position's row has the volume type 4"
+)]
 fn the_trigger_is_the_door(world: &mut World) {
     let room = format!("room.{PLANET}.yard");
     assert_eq!(linked_from(world, "placement.71"), [room]);
     let door = [[json!(DOOR), json!("phs.made.flashpoint")]];
     assert_eq!(links(world, "placement.71", i64::MAX), door);
+    let volume = rows(world, "SELECT thing, volume FROM ryll_place");
+    assert_eq!(volume, [[json!("placement.71"), json!(4)]]);
 }
 
 #[then("a walk from the second area through the phase and the first area reaches the codex entry")]

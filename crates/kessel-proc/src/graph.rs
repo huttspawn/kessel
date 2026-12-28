@@ -90,7 +90,7 @@ pub(crate) fn graph(
                 .map(|&(src, field, dst)| (name(src), field, name(dst))),
             places
                 .iter()
-                .filter_map(|p| Some((p.name.as_str(), p.stands?))),
+                .filter_map(|p| Some((p.name.as_str(), p.stands?, p.volume))),
         )
         .map_err(|e| format!("graph {build}: {e}"))
 }

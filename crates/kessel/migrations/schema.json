@@ -54,7 +54,7 @@
     {
       "type": "table",
       "name": "pts_place",
-      "sql": "CREATE TABLE \"pts_place\" (\"thing\" TEXT NOT NULL, \"x\" REAL, \"y\" REAL, \"z\" REAL, \"yaw\" REAL, \"valid_ms\" INTEGER NOT NULL, \"recorded_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"thing\", \"valid_ms\")) WITHOUT ROWID"
+      "sql": "CREATE TABLE \"pts_place\" (\"thing\" TEXT NOT NULL, \"x\" REAL, \"y\" REAL, \"z\" REAL, \"yaw\" REAL, \"volume\" INTEGER, \"valid_ms\" INTEGER NOT NULL, \"recorded_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"thing\", \"valid_ms\")) WITHOUT ROWID"
     },
     {
       "type": "table",
@@ -74,7 +74,7 @@
     {
       "type": "table",
       "name": "ryll_place",
-      "sql": "CREATE TABLE \"ryll_place\" (\"thing\" TEXT NOT NULL, \"x\" REAL, \"y\" REAL, \"z\" REAL, \"yaw\" REAL, \"valid_ms\" INTEGER NOT NULL, \"recorded_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"thing\", \"valid_ms\")) WITHOUT ROWID"
+      "sql": "CREATE TABLE \"ryll_place\" (\"thing\" TEXT NOT NULL, \"x\" REAL, \"y\" REAL, \"z\" REAL, \"yaw\" REAL, \"volume\" INTEGER, \"valid_ms\" INTEGER NOT NULL, \"recorded_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"thing\", \"valid_ms\")) WITHOUT ROWID"
     },
     {
       "type": "table",
