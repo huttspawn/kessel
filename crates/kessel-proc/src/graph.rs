@@ -10,6 +10,7 @@
 //! build's line and writes what changed.
 
 use std::collections::{BTreeMap, HashMap};
+use std::error::Error;
 use std::path::Path;
 
 use kessel_spice::Spice;
@@ -74,7 +75,8 @@ pub(crate) fn graph(
     let objects = objects(&conn, build).map_err(failed)?;
     let mut areas = Areas::new(places::files(&conn, build).map_err(failed)?)
         .map_err(|e| format!("graph {build}: {e}"))?;
-    let (places, links) = read(&conn, &objects, &mut areas).map_err(failed)?;
+    let (places, links) =
+        read(&conn, &objects, &mut areas).map_err(|e| format!("graph {build}: {e}"))?;
     let name = |thing: usize| match objects.get(thing) {
         Some(object) => object.fqn.as_str(),
         None => &places[thing - objects.len()].name,
@@ -119,7 +121,7 @@ fn read(
     conn: &Connection,
     objects: &[Object],
     areas: &mut Areas,
-) -> rusqlite::Result<(Vec<Place>, Vec<Link>)> {
+) -> Result<(Vec<Place>, Vec<Link>), Box<dyn Error>> {
     let ids: HashMap<i64, i64> = conn
         .prepare("SELECT n, id FROM spice_id")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?

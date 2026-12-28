@@ -5,7 +5,8 @@
 //! An area's and a room's tree is found by its file's path, hashed, among the build's files. Rooms
 //! are read one area at a time, from spice's rows.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::error::Error;
 
 use rusqlite::Connection;
 
@@ -186,14 +187,15 @@ pub(crate) fn facts(
 /// The areas, rooms and placements of a build, the areas first and in the order of `areas`, and
 /// the links from them, each once: a place's number is `objects`, how many objects the build
 /// holds, more than its place here. `fqns` gives an object by its FQN and `named` the objects a
-/// value names, and `facts` a tree's facts by node.
+/// value names, and `facts` a tree's facts by node. Fails when two instances of the build, things
+/// or not, share an id.
 pub(crate) fn places(
     areas: &Areas,
     fqns: &HashMap<&str, usize>,
     named: &Named,
     objects: usize,
     mut facts: impl FnMut(i64) -> rusqlite::Result<Vec<Fact>>,
-) -> rusqlite::Result<(Vec<Place>, Vec<Link>)> {
+) -> Result<(Vec<Place>, Vec<Link>), Box<dyn Error>> {
     let file_of = |name, tree| Place {
         name,
         tree,
@@ -204,6 +206,7 @@ pub(crate) fn places(
         .map(|area| file_of(format!("area.{}", area.id), area.tree))
         .collect();
     let mut links = Vec::new();
+    let mut ids = HashSet::new();
     for (at, area) in areas.held.iter().enumerate() {
         let file = area.tree.map_or(Ok(Vec::new()), &mut facts)?;
         let assets = assets(&file, fqns);
@@ -220,17 +223,22 @@ pub(crate) fn places(
             places.push(file_of(format!("room.{}.{name}", area.id), tree));
             links.push((objects + at, ROOM, room));
             let held = tree.map_or(Ok(Vec::new()), &mut facts)?;
-            let nodes = held.chunk_by(|a, b| a.node == b.node);
-            instances.extend(nodes.filter_map(|node| {
-                let mut one = instance(node, room, &assets, fqns)?;
+            for node in held.chunk_by(|a, b| a.node == b.node) {
+                let Some(mut one) = instance(node, room, &assets, fqns) else {
+                    continue;
+                };
+                if !ids.insert(one.id) {
+                    let id = one.id.cast_unsigned();
+                    return Err(format!("the build places the instance {id} twice").into());
+                }
                 // A value may also name an area, which a placement does not link to.
                 let properties = node.iter().flat_map(|fact| {
                     let named = named.get(&fact.value).into_iter().flatten();
                     named.map(|&object| (fact.field, object))
                 });
                 (one.names).extend(properties.filter(|&(_, object)| object < objects));
-                Some(one)
-            }));
+                instances.push(one);
+            }
         }
         let by_id: HashMap<i64, usize> = (0..).zip(&instances).map(|(n, i)| (i.id, n)).collect();
         let mut numbers = HashMap::new();
@@ -401,6 +409,11 @@ mod tests {
     /// asset 1 a path that names the one object, spn.a, and asset 2 one that names none, when `r`
     /// and `s` are the rooms' instances and value 9 names the object.
     fn area(r: &[Vec<Fact>], s: &[Vec<Fact>]) -> (Vec<Place>, Vec<Link>) {
+        tried(r, s).unwrap()
+    }
+
+    /// As [`area`], or why it fails.
+    fn tried(r: &[Vec<Fact>], s: &[Vec<Fact>]) -> Result<(Vec<Place>, Vec<Link>), Box<dyn Error>> {
         let folder = format!("{AREAS}{NAMED}/");
         let paths = ["area", "r", "s"].map(|name| format!("{folder}{name}.dat"));
         let mut areas = Areas::new(files(&paths.each_ref().map(String::as_str))).unwrap();
@@ -417,7 +430,7 @@ mod tests {
         let fqns = HashMap::from([("spn.a", 0)]);
         let named = Named::from([(9, vec![0])]);
         let facts = |tree: i64| Ok(trees[usize::try_from(tree).unwrap()].clone());
-        places(&areas, &fqns, &named, 1, facts).unwrap()
+        places(&areas, &fqns, &named, 1, facts)
     }
 
     /// Where the placement `id` stands, to a millionth.
@@ -495,6 +508,46 @@ mod tests {
         assert_eq!(at(&places, 11), [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(at(&places, 13), [4.0, 5.0, 6.0, 7.0]);
         assert_eq!(at(&places, 14), [8.0, 9.0, 1.0, 2.0]);
+    }
+
+    /// Issue #474's Answers: the step fails on an instance id used twice, so that it is seen.
+    #[test]
+    fn an_art_instance_that_reuses_a_parents_id_fails_the_step() {
+        let parent = placed(1, 10, 2, 0, [5.0, 0.0, 0.0], 0.0);
+        let child = placed(2, 11, 1, 10, [1.0, 0.0, 0.0], 0.0);
+        let again = placed(3, 10, 2, 0, [9.0, 0.0, 0.0], 0.0);
+        let twice = "the build places the instance 10 twice";
+        let one_room = [parent.clone(), child.clone(), again.clone()];
+        let error = tried(&one_room, &[]).unwrap_err();
+        assert_eq!(error.to_string(), twice);
+        let error = tried(&[parent, child], &[again]).unwrap_err();
+        assert_eq!(error.to_string(), twice);
+    }
+
+    /// Issue #474's Answers, across areas, and for two names of one room's file.
+    #[test]
+    fn an_instance_id_used_in_two_areas_or_by_two_room_names_fails_the_step() {
+        // Each room's file places the art instance 10.
+        let error = |paths: &[&str], rooms: &[&str]| {
+            let mut areas = Areas::new(files(paths)).unwrap();
+            for id in [NAMED, NAMED + 1] {
+                areas.named(id);
+            }
+            let facts = |tree: i64| {
+                let area = paths[usize::try_from(tree).unwrap()].ends_with("/area.dat");
+                let names = rooms.iter().map(|room| text(0, ROOM, room)).collect();
+                let art = placed(1, 10, 2, 0, [0.0; 3], 0.0);
+                Ok(if area { names } else { art })
+            };
+            let placed = places(&areas, &HashMap::new(), &Named::new(), 0, facts);
+            placed.unwrap_err().to_string()
+        };
+        let path = |id: i64, name: &str| format!("{AREAS}{id}/{name}.dat");
+        let [a, r] = ["area", "r"].map(|name| path(NAMED, name));
+        let [b, s] = ["area", "r"].map(|name| path(NAMED + 1, name));
+        let twice = "the build places the instance 10 twice";
+        assert_eq!(error(&[&a, &r, &b, &s], &["r"]), twice);
+        assert_eq!(error(&[&a, &r], &["R", "r"]), twice);
     }
 
     /// FR-KESSEL-080, 27592a63ddfe.
