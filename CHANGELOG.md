@@ -7,6 +7,10 @@ Versions follow [Cargo semver](https://doc.rust-lang.org/cargo/reference/semver.
 
 ## [Unreleased]
 
+### Added
+
+- **kessel: every placed thing in its room, area and planet, with its world position (#474)** -- the `graph` step now also gives ryll the areas and rooms of a build, and each instance a room places that names an object, as `area.<id>`, `room.<area id>.<room name>` and `placement.<instance id>` (FR-KESSEL-080 rev 5). An area is found by hashing the path each integer spice holds above 0x4000000000000000 would give its file, or by one of the twelve in `crates/kessel-proc/data/areas.json`. An area links to its rooms, a room to its placements, a placement to the objects its asset's path and its properties' texts name and to its parent, an area to its codex entry in the galaxy map, and an object to each area whose id its tree holds. `Spice::write_graph` takes the placements' positions too, and the new tables `ryll_place` and `pts_place` hold them by change: x, y, z and yaw in degrees, each parent's yaw applied up the chain. The migration `20261227000001_ryll_place.json` adds the tables, so a store is kept as it is, and its places begin with the next load into it.
+
 ## [0.1.0] - 2026-12-23
 
 The first version of the rebuild that loads the real client. `kessel load` reads a build's archives into one SQLite store: every GOM object, area, room, script, string table and data file, decoded; a link for every reference one object makes to another; and the names the client's own hashes prove. A later build writes only what changed, and a test server build is kept beside live.

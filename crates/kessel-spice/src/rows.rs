@@ -76,29 +76,32 @@ impl Spice {
         truncate_log(conn)
     }
 
-    /// Writes what `build` changes in its line's objects and links (FR-KESSEL-078, FR-KESSEL-079),
-    /// each row at the build's `valid_ms` and recorded at `recorded_ms`, in one transaction. `nodes`
-    /// is every object of the build once, its name with its class and its tree, and `edges` every
-    /// link of the build once: the object it goes from, the field and the object it goes to.
+    /// Writes what `build` changes in its line's things, links and positions (FR-KESSEL-078,
+    /// FR-KESSEL-079, FR-KESSEL-080), each row at the build's `valid_ms` and recorded at
+    /// `recorded_ms`, in one transaction. `nodes` is every thing of the build once, its name with
+    /// its class and its tree, `edges` every link of the build once: the thing it goes from, the
+    /// field and the thing it goes to, and `places` the world position of every placement once: its
+    /// name with its x, y, z and yaw.
     ///
-    /// Both are put in temporary tables and compared with what the line held before the build. A
+    /// All are put in temporary tables and compared with what the line held before the build. A
     /// live build is compared with live as of the build before it and written to the `ryll_`
     /// tables; a PTS build with live as of its own day, and written to the `pts_` tables. What the
-    /// build begins, and an object whose class or tree it changes, is a row of weight 1; what it
-    /// no longer holds is a row of weight -1, an object's with no class or tree. A row whose key the
-    /// table holds is left as it was.
+    /// build begins, and a thing whose class, tree or position it changes, is a row of weight 1;
+    /// what it no longer holds is a row of weight -1, with no class, tree or position. A row whose
+    /// key the table holds is left as it was.
     ///
     /// After the commit, a large write-ahead log is truncated as [`Spice::write`] does.
     ///
     /// # Errors
-    /// [`Error::Sql`] when spice holds no such build, `nodes` or `edges` names one twice, or SQLite
-    /// refuses the transaction, and nothing is written then, or refuses the checkpoint after it.
+    /// [`Error::Sql`] when spice holds no such build, `nodes`, `edges` or `places` names one twice,
+    /// or SQLite refuses the transaction, and nothing is written then, or refuses the checkpoint after it.
     pub fn write_graph<'n>(
         &self,
         build: &str,
         recorded_ms: i64,
         nodes: impl IntoIterator<Item = (&'n str, Option<i64>, Option<i64>)>,
         edges: impl IntoIterator<Item = (&'n str, i64, &'n str)>,
+        places: impl IntoIterator<Item = (&'n str, [f64; 4])>,
     ) -> Result<(), Error> {
         let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let conn = &mut writer.conn;
@@ -120,6 +123,10 @@ impl Spice {
             for (src, field, dst) in edges {
                 edge.execute(params![src, field, dst])?;
             }
+            let mut place = tx.prepare("INSERT INTO now_place VALUES (?1, ?2, ?3, ?4, ?5)")?;
+            for (thing, [x, y, z, yaw]) in places {
+                place.execute(params![thing, x, y, z, yaw])?;
+            }
         }
         for change in CHANGES {
             tx.execute(
@@ -127,22 +134,24 @@ impl Spice {
                 params![valid_ms, recorded_ms, before],
             )?;
         }
-        tx.execute_batch("DROP TABLE now_node; DROP TABLE now_edge;")?;
+        tx.execute_batch("DROP TABLE now_node; DROP TABLE now_edge; DROP TABLE now_place;")?;
         tx.commit()?;
         truncate_log(conn)
     }
 }
 
-/// A build's objects and links, while it is compared with its line.
+/// A build's things, links and positions, while it is compared with its line.
 const NOW: &str = "\
     CREATE TEMP TABLE now_node (thing TEXT PRIMARY KEY, class INTEGER, tree INTEGER) WITHOUT ROWID; \
     CREATE TEMP TABLE now_edge (src TEXT, field INTEGER, dst TEXT, PRIMARY KEY (src, field, dst)) \
+    WITHOUT ROWID; \
+    CREATE TEMP TABLE now_place (thing TEXT PRIMARY KEY, x REAL, y REAL, z REAL, yaw REAL) \
     WITHOUT ROWID;";
 
 /// What a build changes in the tables of its `{line}`, at the `valid_ms` `?1` and the
-/// `recorded_ms` `?2`, against live as of `?3`: the objects it begins or changes, those it ends,
-/// the links it begins and those it ends.
-const CHANGES: [&str; 4] = [
+/// `recorded_ms` `?2`, against live as of `?3`: the things it begins or changes, those it ends,
+/// the links it begins and those it ends, and the positions it begins or changes and those it ends.
+const CHANGES: [&str; 6] = [
     "INSERT INTO {line}_node (thing, class, tree, valid_ms, recorded_ms, weight) \
      SELECT n.thing, n.class, n.tree, ?1, ?2, 1 FROM now_node n LEFT JOIN \
      (SELECT thing, class, tree, weight, max(valid_ms) FROM ryll_node WHERE valid_ms <= ?3 \
@@ -163,6 +172,17 @@ const CHANGES: [&str; 4] = [
      SELECT r.src, r.field, r.dst, ?1, ?2, -1 FROM ryll_edge r WHERE r.valid_ms <= ?3 \
      GROUP BY r.src, r.field, r.dst HAVING sum(r.weight) <> 0 AND NOT EXISTS \
      (SELECT 1 FROM now_edge n WHERE n.src = r.src AND n.field = r.field AND n.dst = r.dst) \
+     ON CONFLICT DO NOTHING",
+    "INSERT INTO {line}_place (thing, x, y, z, yaw, valid_ms, recorded_ms, weight) \
+     SELECT n.thing, n.x, n.y, n.z, n.yaw, ?1, ?2, 1 FROM now_place n LEFT JOIN \
+     (SELECT thing, x, y, z, yaw, weight, max(valid_ms) FROM ryll_place WHERE valid_ms <= ?3 \
+     GROUP BY thing) r ON r.thing = n.thing AND r.weight = 1 \
+     WHERE r.thing IS NULL OR (r.x, r.y, r.z, r.yaw) IS NOT (n.x, n.y, n.z, n.yaw) \
+     ON CONFLICT DO NOTHING",
+    "INSERT INTO {line}_place (thing, valid_ms, recorded_ms, weight) \
+     SELECT r.thing, ?1, ?2, -1 FROM \
+     (SELECT thing, weight, max(valid_ms) FROM ryll_place WHERE valid_ms <= ?3 GROUP BY thing) r \
+     WHERE r.weight = 1 AND NOT EXISTS (SELECT 1 FROM now_place n WHERE n.thing = r.thing) \
      ON CONFLICT DO NOTHING",
 ];
 

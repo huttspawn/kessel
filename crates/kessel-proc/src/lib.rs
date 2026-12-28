@@ -20,9 +20,9 @@
 //!   the client holds proves the name, and every value tag, as `spice_label` rows.
 //! - `eras` decodes the build's era specs into `spice_named_fact` rows, with its `spice_check`
 //!   record of the fields it left and the specs it could not decode.
-//! - `graph` finds the build's objects and every reference one makes to another in spice's rows,
-//!   and kessel-spice writes those the build begins, changes or ends in its line's node and edge
-//!   tables.
+//! - `graph` finds the build's objects, every reference one makes to another, and its areas,
+//!   rooms and placements in spice's rows, and kessel-spice writes those the build begins, changes
+//!   or ends in its line's node, edge and place tables.
 //! - `ryll` compares the build's decoded facts with those of the line's build before it and sends
 //!   what changed as `ryll_change` rows.
 //! - `views` writes the line's views file from the latest build's decoded facts, through a
@@ -37,6 +37,7 @@ mod eras;
 mod graph;
 mod labels;
 mod lookup3;
+mod places;
 mod ryll;
 mod views;
 
@@ -67,7 +68,7 @@ enum Run {
     Labels,
     /// Sends the build's era specs' decoded facts and their record.
     Eras,
-    /// Writes what the build changes in its line's objects and links.
+    /// Writes what the build changes in its line's objects, places and links.
     Graph,
     /// Sends what changed in the build's decoded facts since the line's build before it.
     Ryll,

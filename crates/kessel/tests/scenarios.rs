@@ -5,7 +5,8 @@
 //! FR-KESSEL-038's objects gone missing between builds, FR-KESSEL-048's rev 6 kinds kept and art
 //! left out, FR-KESSEL-050's area, room, data and script files read, and
 //! FR-KESSEL-070 to 072's eras: decoded in the load's flows, compared by ryll and published in the live line's
-//! views file, and FR-KESSEL-078's and 079's objects and links, by change.
+//! views file, FR-KESSEL-078's and 079's objects and links, by change, and FR-KESSEL-080's areas,
+//! rooms and placements with their positions.
 //!
 //! The settings are the repository's kessel.toml, its flow folder named by its full path, loaded
 //! once for the process, so every scenario runs in the load lanes it names and rannoch reads the
@@ -4365,15 +4366,22 @@ fn list(tag: u8, items: &[Vec<u8>]) -> Vec<u8> {
     held
 }
 
-/// The object named `fqn` of the GUID numbered `n`, holding `fields` in the first of [`FIELDS`].
-fn made(fqn: &str, n: u64, fields: &[Vec<u8>]) -> Vec<u8> {
+/// A stream of `fields`, each a field's id and what it holds, in order of id.
+fn stream(fields: &[(u64, Vec<u8>)]) -> Vec<u8> {
     let mut stream = [gom(CLASS), gom(fields.len() as u64)].concat();
     let mut last = 0;
-    for (id, held) in FIELDS.iter().zip(fields) {
+    for (id, held) in fields {
         stream.extend(gom(id - last));
         stream.extend(held);
         last = *id;
     }
+    stream
+}
+
+/// The object named `fqn` of the GUID numbered `n`, holding `fields` in the first of [`FIELDS`].
+fn made(fqn: &str, n: u64, fields: &[Vec<u8>]) -> Vec<u8> {
+    let fields: Vec<(u64, Vec<u8>)> = FIELDS.into_iter().zip(fields.iter().cloned()).collect();
+    let stream = stream(&fields);
     let mut object = stored_header(fqn, stream.len());
     object[..8].copy_from_slice(&guid(n).to_le_bytes());
     object[16..24].copy_from_slice(&CLASS.to_le_bytes());
@@ -4390,6 +4398,11 @@ fn made(fqn: &str, n: u64, fields: &[Vec<u8>]) -> Vec<u8> {
 
 /// The build numbered `n` of a made line, holding `objects`: its install is the scenario's next.
 fn made_build(world: &mut World, n: u32, objects: &[Vec<u8>]) {
+    made_build_with(world, n, objects, &[]);
+}
+
+/// As [`made_build`], a build that also holds `files`, each its path and its bytes.
+fn made_build_with(world: &mut World, n: u32, objects: &[Vec<u8>], files: &[(String, Vec<u8>)]) {
     let version = format!("apesVersion=1.0.{n}\ncodeChangelist={n}\ndbVersion={n}\n");
     let mut entries = vec![Entry::zstd(
         kessel_proc::lookup3(VERSION),
@@ -4399,6 +4412,9 @@ fn made_build(world: &mut World, n: u32, objects: &[Vec<u8>]) {
     for (at, object) in (0..).zip(objects) {
         let key = kessel_proc::lookup3(&bucket_path(at));
         entries.push(Entry::zstd(key, n, &bucket_of(object)));
+    }
+    for (path, bytes) in files {
+        entries.push(Entry::zstd(kessel_proc::lookup3(path), n, bytes));
     }
     let dir = fresh_dir();
     write_archive(&dir.join(GLOBAL), &entries);
@@ -4474,10 +4490,10 @@ fn loads_the_first_then_the_second(world: &mut World) {
     load_made(world, 1);
 }
 
-/// How many rows each of spice's and ryll's tables holds, and ryll's objects and links.
+/// How many rows each of spice's and ryll's tables holds, and ryll's things, links and positions.
 fn everything(world: &World) -> Vec<Value> {
     let mut all = table_counts(world);
-    for table in ["ryll_node", "ryll_edge"] {
+    for table in ["ryll_node", "ryll_edge", "ryll_place"] {
         let held = rows(world, &format!("SELECT * FROM {table}"));
         all.extend(held.into_iter().map(Value::from));
     }
@@ -4548,7 +4564,8 @@ fn no_pts_row_in_live(world: &mut World) {
         "SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c \
          ON c.name = 'valid_ms' WHERE m.type = 'table' AND m.name GLOB 'ryll_*' ORDER BY m.name",
     );
-    assert_eq!(dated, [[json!("ryll_edge")], [json!("ryll_node")]]);
+    let tables = ["ryll_edge", "ryll_node", "ryll_place"];
+    assert_eq!(dated, tables.map(|table| [json!(table)]));
     for table in dated {
         let table = table[0].as_str().unwrap();
         let sql = format!("SELECT count(*) FROM {table} WHERE valid_ms = {pts}");
@@ -4610,6 +4627,265 @@ fn walks_to_the_second(world: &mut World) {
         }
     }
     assert_eq!(reached, ["made.second"]);
+}
+
+// FR-KESSEL-080: where a build's things stand. Its area and room files are made here too.
+
+/// The ids of two made areas, and the 64-bit ids of the galaxy map's fields that hold an area's id
+/// and a codex entry.
+const PLANET: u64 = 0x4000_0000_0000_0a01;
+const FLASHPOINT: u64 = 0x4000_0000_0000_0a02;
+const LZ_AREA: u64 = 0x4000_0043_1183_c0e0;
+const LZ_CODEX: u64 = 0x4000_0043_5dee_bde1;
+
+/// A reference to the made object numbered `n`, as a field holds it.
+fn object_number(n: u64) -> Vec<u8> {
+    [vec![0x0F], gom(guid(n))].concat()
+}
+
+/// The galaxy map, numbered 90: a list of records, each naming an area and the object numbered.
+fn galaxy_map(records: &[(u64, u64)]) -> Vec<u8> {
+    let records: Vec<Vec<u8>> = (records.iter())
+        .map(|&(area, codex)| stream(&[(LZ_AREA, number(area)), (LZ_CODEX, object_number(codex))]))
+        .collect();
+    made("gmGlobalDataPrototype", 90, &[list(0x09, &records)])
+}
+
+/// `text` after its u32 length, which counts its NUL.
+fn sized(text: &str) -> Vec<u8> {
+    let length = u32::try_from(text.len() + 1).unwrap().to_le_bytes();
+    [&length, text.as_bytes(), &[0]].concat()
+}
+
+/// The file of the area `id`, whose rooms are `rooms` and whose assets are `paths`, numbered from
+/// 1: its path and its bytes.
+fn area_file(id: u64, rooms: &[&str], paths: &[&str]) -> (String, Vec<u8>) {
+    let count = |n: usize| u32::try_from(n).unwrap().to_le_bytes();
+    let mut bytes = sized("AREA_DAT_BINARY_FORMAT_");
+    bytes.resize(0x56, 0);
+    bytes.extend(count(rooms.len()));
+    bytes.extend(rooms.iter().flat_map(|room| sized(room)));
+    bytes.extend(count(paths.len()));
+    for (asset, path) in (1_u64..).zip(paths) {
+        bytes.extend(asset.to_le_bytes());
+        bytes.extend(sized(path));
+    }
+    let end = count(bytes.len());
+    bytes[0x24..0x28].copy_from_slice(&end);
+    (format!("/resources/world/areas/{id}/area.dat"), bytes)
+}
+
+/// An instance a made room places: its id, its asset's id, its parent's id or 0, its position and
+/// its yaw.
+type Instance = (u64, u64, u64, [f32; 3], f32);
+
+/// The file of `room` of the area `area`, placing `instances`: its path and its bytes.
+fn room_file(area: u64, room: &str, instances: &[Instance]) -> (String, Vec<u8>) {
+    let count = |n: usize| u32::try_from(n).unwrap().to_le_bytes();
+    let mut bytes = sized("ROOM_DAT_BINARY_FORMAT_");
+    bytes.extend(count(32));
+    bytes.extend(count(instances.len()));
+    for &(id, asset, parent, position, yaw) in instances {
+        let vector = |v: [f32; 3]| v.map(f32::to_le_bytes).concat();
+        let mut properties = Vec::new();
+        for (kind, key, value) in [
+            (5, 0x4086_5e7f_u32, parent.to_le_bytes().to_vec()),
+            (6, 0x4f77_e269, vector(position)),
+            (6, 0x8c64_af1e, vector([0.0, yaw, 0.0])),
+        ] {
+            properties.push(kind);
+            properties.extend(key.to_le_bytes());
+            properties.extend(value);
+        }
+        bytes.extend(0xABCD_1234_u32.to_le_bytes());
+        bytes.push(0);
+        bytes.extend(id.to_le_bytes());
+        bytes.extend(asset.to_le_bytes());
+        bytes.push(0);
+        bytes.extend(count(3));
+        bytes.extend(count(properties.len()));
+        bytes.push(0);
+        bytes.extend(properties);
+    }
+    (format!("/resources/world/areas/{area}/{room}.dat"), bytes)
+}
+
+/// The rows of the placement `thing` in `ryll_place`: x, y, z, yaw, `valid_ms` and weight.
+fn place_rows(world: &World, thing: &str) -> Vec<Vec<Value>> {
+    let sql = format!(
+        "SELECT x, y, z, yaw, valid_ms, weight FROM ryll_place WHERE thing = '{thing}' \
+         ORDER BY valid_ms"
+    );
+    rows(world, &sql)
+}
+
+/// The things a link of the made build goes to `thing` from.
+fn linked_from(world: &World, thing: &str) -> Vec<String> {
+    let sql = format!("SELECT DISTINCT src FROM ryll_edge WHERE dst = '{thing}' ORDER BY src");
+    let from = rows(world, &sql);
+    from.iter()
+        .map(|r| r[0].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[given(
+    "a build made for the test: a spawner names an NPC and an encounter names the spawner; an area's one room places the encounter at (10, 0, 5) with a yaw of 90 degrees, and a slot of the encounter whose parent is that instance and whose local position is (1, 0, 0); and the galaxy map names a codex entry for the area"
+)]
+fn a_build_that_places_an_npc(world: &mut World) {
+    let objects = [
+        made("npc.made.guard", 1, &[number(1)]),
+        made("spn.made.guard", 2, &[object_number(1)]),
+        made("enc.made.guards", 3, &[object_number(2)]),
+        made("cdx.planets.made", 4, &[number(1)]),
+        made("cdx.planets.other", 5, &[number(1)]),
+        // The second record's area has no file.
+        galaxy_map(&[(PLANET, 4), (FLASHPOINT, 5)]),
+    ];
+    let paths = [r"\enc\made\guards.enc", r"\a:enc.made.guards.spn_c"];
+    let instances = [
+        (71, 1, 0, [10.0, 0.0, 5.0], 90.0),
+        (72, 2, 71, [1.0, 0.0, 0.0], 0.0),
+    ];
+    let files = [
+        area_file(PLANET, &["Yard"], &paths),
+        room_file(PLANET, "yard", &instances),
+    ];
+    made_build_with(world, 1, &objects, &files);
+}
+
+#[when("kessel loads the build")]
+fn loads_the_build(world: &mut World) {
+    load_made(world, 0);
+}
+
+#[then(
+    "a walk back from the NPC reaches the spawner, the encounter, both placements, the room and the area"
+)]
+fn walks_back_to_the_area(world: &mut World) {
+    let (area, room) = (format!("area.{PLANET}"), format!("room.{PLANET}.Yard"));
+    for (thing, from) in [
+        ("npc.made.guard", vec!["spn.made.guard"]),
+        ("spn.made.guard", vec!["enc.made.guards"]),
+        ("enc.made.guards", vec!["placement.71", "placement.72"]),
+        ("placement.71", vec!["placement.72", &room]),
+        ("placement.72", vec![&room]),
+        (&room, vec![&area]),
+    ] {
+        assert_eq!(linked_from(world, thing), from, "{thing}");
+    }
+}
+
+#[then("the area links to the codex entry")]
+fn the_area_links_to_the_codex(world: &mut World) {
+    let codex = links(world, &format!("area.{PLANET}"), i64::MAX);
+    let codex: Vec<&Vec<Value>> = codex.iter().filter(|l| l[0] == json!(LZ_CODEX)).collect();
+    assert_eq!(codex, [&vec![json!(LZ_CODEX), json!("cdx.planets.made")]]);
+}
+
+#[then("the slot's placement stands at (10, 0, 4) with a yaw of 90 degrees")]
+fn the_slot_stands(world: &mut World) {
+    let row = &place_rows(world, "placement.72")[0];
+    for (is, want) in row.iter().zip([10.0, 0.0, 4.0, 90.0]) {
+        assert!((is.as_f64().unwrap() - want).abs() < 1e-9, "{row:?}");
+    }
+}
+
+#[given(
+    "two builds of one line made for the test, whose one room places two spawners in the first; in the second it places the first of them at another position and lacks the other"
+)]
+fn a_room_that_changes(world: &mut World) {
+    let objects = [
+        made("spn.made.moved", 1, &[number(PLANET)]),
+        made("spn.made.dropped", 2, &[number(1)]),
+    ];
+    let paths = [r"\spn\made\moved.spn_c", r"\spn\made\dropped.spn_c"];
+    let first = [
+        (71, 1, 0, [1.0, 2.0, 3.0], 0.0),
+        (72, 2, 0, [4.0, 5.0, 6.0], 0.0),
+    ];
+    let second = [(71, 1, 0, [1.0, 2.0, 7.0], 0.0)];
+    for (n, instances) in [(1, &first[..]), (2, &second[..])] {
+        let files = [
+            area_file(PLANET, &["yard"], &paths),
+            room_file(PLANET, "yard", instances),
+        ];
+        made_build_with(world, n, &objects, &files);
+    }
+}
+
+/// The rows of `ryll_node` and `ryll_edge` that are of `thing` or of a link to or from it, each
+/// its `valid_ms` and weight.
+fn thing_and_link_rows(world: &World, thing: &str) -> [Vec<Vec<Value>>; 2] {
+    let of = |table: &str, held: &str| {
+        let sql = format!("SELECT valid_ms, weight FROM {table} WHERE {held} ORDER BY valid_ms");
+        rows(world, &sql)
+    };
+    [
+        of("ryll_node", &format!("thing = '{thing}'")),
+        of("ryll_edge", &format!("'{thing}' IN (src, dst)")),
+    ]
+}
+
+#[then(
+    "the moved placement has a position for each build, and the first build's thing and link rows alone"
+)]
+fn the_moved_has_two_positions(world: &mut World) {
+    let [first, second] = valid(world);
+    let stands = |z: f64, at: i64| json!([1.0, 2.0, z, 0.0, at, 1]);
+    let got = json!(place_rows(world, "placement.71"));
+    assert_eq!(got, json!([stands(3.0, first), stands(7.0, second)]));
+    let begun = vec![json!(first), json!(1)];
+    let got = thing_and_link_rows(world, "placement.71");
+    // It is linked from its room and to its spawner.
+    assert_eq!(got, [vec![begun.clone()], vec![begun.clone(), begun]]);
+}
+
+#[then("the other placement, its links and its position end at the second build")]
+fn the_other_ends(world: &mut World) {
+    let [first, second] = valid(world);
+    let got = json!(place_rows(world, "placement.72"));
+    let ended = json!([null, null, null, null, second, -1]);
+    assert_eq!(got, json!([[4.0, 5.0, 6.0, 0.0, first, 1], ended]));
+    let (begun, ended) = (vec![json!(first), json!(1)], vec![json!(second), json!(-1)]);
+    let got = thing_and_link_rows(world, "placement.72");
+    let link_rows = vec![begun.clone(), begun.clone(), ended.clone(), ended.clone()];
+    assert_eq!(got, [vec![begun, ended], link_rows]);
+}
+
+#[given(
+    "a build made for the test that holds two areas' files: the galaxy map names a codex entry for the first only, and a phase names the second as the area it loads and the first as the area it exits to"
+)]
+fn a_build_of_a_flashpoint(world: &mut World) {
+    let objects = [
+        made(
+            "phs.made.flashpoint",
+            1,
+            &[number(FLASHPOINT), number(PLANET)],
+        ),
+        made("cdx.planets.made", 2, &[number(1)]),
+        galaxy_map(&[(PLANET, 2)]),
+    ];
+    let files = [PLANET, FLASHPOINT].map(|area| area_file(area, &[], &[]));
+    made_build_with(world, 1, &objects, &files);
+}
+
+#[then("the phase links to each area by the field that names it")]
+fn the_phase_links_to_each_area(world: &mut World) {
+    let areas = [
+        [json!(FIELDS[0]), json!(format!("area.{FLASHPOINT}"))],
+        [json!(FIELDS[1]), json!(format!("area.{PLANET}"))],
+    ];
+    assert_eq!(links(world, "phs.made.flashpoint", i64::MAX), areas);
+}
+
+#[then("a walk from the second area through the phase and the first area reaches the codex entry")]
+fn walks_from_the_flashpoint(world: &mut World) {
+    let (inside, outside) = (format!("area.{FLASHPOINT}"), format!("area.{PLANET}"));
+    assert_eq!(linked_from(world, &inside), ["phs.made.flashpoint"]);
+    let phase = links(world, "phs.made.flashpoint", i64::MAX);
+    assert!(phase.iter().any(|link| link[1] == json!(outside)));
+    let codex = [[json!(LZ_CODEX), json!("cdx.planets.made")]];
+    assert_eq!(links(world, &outside, i64::MAX), codex);
 }
 
 /// A made build of 200,000 links loads: 500 objects, each naming the 400 after it by GUID.
