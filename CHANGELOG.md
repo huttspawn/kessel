@@ -7,6 +7,10 @@ Versions follow [Cargo semver](https://doc.rust-lang.org/cargo/reference/semver.
 
 ## [Unreleased]
 
+### Changed
+
+- **rannoch v0.4.3 (#509)** -- rannoch keeps its time with jiff and no longer with chrono, which is deprecated and no longer maintained. No code of kessel's changes, and a store made before this is read as it was.
+
 ## [0.1.0] - 2026-12-23
 
 The first version of the rebuild that loads the real client. `kessel load` reads a build's archives into one SQLite store: every GOM object, area, room, script, string table and data file, decoded; a link for every reference one object makes to another; and the names the client's own hashes prove. A later build writes only what changed, and a test server build is kept beside live.

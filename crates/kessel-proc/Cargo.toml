@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 kessel-decode = { path = "../kessel-decode" }
 kessel-spice = { path = "../kessel-spice" }
-rannoch-processor = { git = "https://github.com/runlegion/rannoch", tag = "v0.4.2" }
+rannoch-processor = { git = "https://github.com/runlegion/rannoch", tag = "v0.4.3" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 # float_roundtrip: a real passes through rannoch's event JSON and must come back as the bits
 # its spice_value key hashed.
