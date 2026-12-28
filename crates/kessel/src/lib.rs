@@ -19,9 +19,9 @@
 //! which runs `check`. After it `labels`, then each of the build's domain events
 //! (`eras`), then `graph`, `ryll` and `views` run in the default lane, each taking `{"build"}`:
 //! labels names what the build holds where a hash proves the name, the domain steps record the
-//! build's decoded facts, graph writes what the build changes in its line's objects and the links
-//! between them, ryll records what changed in the facts, and the views step writes the line's views
-//! file in the folder the registry is given.
+//! build's decoded facts, graph writes what the build changes in its line's objects, areas, rooms
+//! and placements and the links between them, ryll records what changed in the facts, and the views
+//! step writes the line's views file in the folder the registry is given.
 
 mod build;
 mod kinds;

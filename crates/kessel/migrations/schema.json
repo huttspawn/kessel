@@ -1,5 +1,5 @@
 {
-  "version": 20261223000001,
+  "version": 20261227000001,
   "objects": [
     {
       "type": "index",
@@ -53,6 +53,11 @@
     },
     {
       "type": "table",
+      "name": "pts_place",
+      "sql": "CREATE TABLE \"pts_place\" (\"thing\" TEXT NOT NULL, \"x\" REAL, \"y\" REAL, \"z\" REAL, \"yaw\" REAL, \"volume\" INTEGER, \"valid_ms\" INTEGER NOT NULL, \"recorded_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"thing\", \"valid_ms\")) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
       "name": "ryll_change",
       "sql": "CREATE TABLE \"ryll_change\" (\"build\" TEXT NOT NULL, \"thing\" TEXT NOT NULL, \"name\" TEXT NOT NULL, \"change\" TEXT NOT NULL, \"before\" TEXT, \"after\" TEXT, \"recorded_ms\" INTEGER NOT NULL, PRIMARY KEY (\"build\", \"thing\", \"name\"))"
     },
@@ -65,6 +70,11 @@
       "type": "table",
       "name": "ryll_node",
       "sql": "CREATE TABLE \"ryll_node\" (\"thing\" TEXT NOT NULL, \"class\" INTEGER, \"tree\" INTEGER, \"valid_ms\" INTEGER NOT NULL, \"recorded_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"thing\", \"valid_ms\")) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "ryll_place",
+      "sql": "CREATE TABLE \"ryll_place\" (\"thing\" TEXT NOT NULL, \"x\" REAL, \"y\" REAL, \"z\" REAL, \"yaw\" REAL, \"volume\" INTEGER, \"valid_ms\" INTEGER NOT NULL, \"recorded_ms\" INTEGER NOT NULL, \"weight\" INTEGER NOT NULL, PRIMARY KEY (\"thing\", \"valid_ms\")) WITHOUT ROWID"
     },
     {
       "type": "table",
